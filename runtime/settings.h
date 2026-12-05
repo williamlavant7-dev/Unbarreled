@@ -101,6 +101,9 @@ typedef struct {
     float touch_pos[TOUCH_NCTL][2];
     float touch_scale[TOUCH_NCTL];
     bool touch_hidden[TOUCH_NCTL];
+    // the game release to play when there are game files of two (game_addresses/versions.h key, "": the main game
+    // folder's): read at start (runtime/main.c game_dir_for_version), chosen in General > Game version
+    char game_version[24];
 } Settings;
 
 

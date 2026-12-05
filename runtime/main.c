@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <unistd.h>
 
 #include "game_addresses.h"
@@ -387,6 +388,53 @@ static void first_start_build(const char *root) {
     }
 }
 
+// Game versions (General > Game version): the main game folder holds one release; game files of another release go in
+// a folder of their own inside versions/ in the data folder (versions/1.0.0/exefs, .../romfs: any folder name, the
+// build ID decides). Each folder keeps its own game code library (gamelib_load looks in the game folder), so both stay
+// built and switching is a restart.
+enum { MAX_GAME_VERSIONS = 8 };
+static struct { const GameVersion *v; char dir[1100]; } g_versions[MAX_GAME_VERSIONS];
+static int g_nversions;
+
+static void find_game_versions(const char *main_dir) {
+    g_nversions = 0;
+    const GameVersion *mv = game_version_of(main_dir);
+    if (mv) g_versions[g_nversions].v = mv, snprintf(g_versions[g_nversions++].dir, 1100, "%s", main_dir);
+    DIR *d = opendir("versions");  // (the data root is the working directory: rt_paths_init)
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d)) && g_nversions < MAX_GAME_VERSIONS;) {
+        if (e->d_name[0] == '.') continue;
+        char dir[1100];
+        snprintf(dir, sizeof dir, "versions/%s", e->d_name);
+        const GameVersion *v = game_version_of(dir);
+        bool seen = !v;
+        for (int i = 0; i < g_nversions && !seen; i++) seen = g_versions[i].v == v;
+        if (seen) continue;  // (unknown, or a release already found: the first one counts)
+        g_versions[g_nversions].v = v, snprintf(g_versions[g_nversions++].dir, 1100, "%s", dir);
+    }
+    closedir(d);
+}
+
+// The game folder to play from: the chosen release's (g_settings.game_version), else the main one.
+static const char *game_dir_for_version(const char *main_dir) {
+    find_game_versions(main_dir);
+    for (int i = 0; i < g_nversions; i++)
+        LOG("[game] game files of %s in %s\n", g_versions[i].v->label, g_versions[i].dir);
+    const char *want = g_settings.game_version;
+    if (!want[0]) return main_dir;
+    for (int i = 0; i < g_nversions; i++)
+        if (!strcmp(g_versions[i].v->key, want)) return g_versions[i].dir;
+    LOG("[game] the chosen game version (%s) has no game files here: playing the main game folder's\n", want);
+    return main_dir;
+}
+
+// For the menu: the releases found (keys and labels, the main folder's first) and the one being played.
+int rt_game_versions(const char *keys[], const char *labels[], int max) {
+    int n = 0;
+    for (; n < g_nversions && n < max; n++) keys[n] = g_versions[n].v->key, labels[n] = g_versions[n].v->label;
+    return n;
+}
+
 int main(int argc, char **argv) {
 #ifdef __APPLE__
     metal_hud_relaunch();
@@ -441,6 +489,8 @@ int main(int argc, char **argv) {
 #endif
     // The release's instructions: exefs/ and romfs/ next to dkcrrecomp.exe (the data folder) - or in extracted/ as before
     if (!strcmp(root, "extracted") && access("extracted/exefs/main", 0) != 0 && access("exefs/main", 0) == 0) root = ".";
+    settings_load();  // (the game version to play: before anything reads the game files)
+    root = game_dir_for_version(root);
     if (!game_version_of(root) && !skip_launcher && !getenv("LARECOMP_FORCE_LAUNCHER") && gamebuild_available()) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "DKCR Recomp",
                                  "Put your own Donkey Kong Country Returns HD game files next to dkcrrecomp.exe:\n"
@@ -452,7 +502,7 @@ int main(int argc, char **argv) {
     // turns DKCR's away, so with DKCR's files already in the game folder it is passed over and the game starts - a
     // double-click on the exe plays. LARECOMP_FORCE_LAUNCHER=1 still shows it.
     const GameVersion *gv = game_version_of(root);
-    bool dkcr_files = gv && !strcmp(gv->key, "dkcr") && !getenv("LARECOMP_FORCE_LAUNCHER");
+    bool dkcr_files = gv && !strncmp(gv->key, "dkcr", 4) && !getenv("LARECOMP_FORCE_LAUNCHER");
     if (dkcr_files) skip_launcher = true;
     for (bool title = !skip_launcher;;) {
         if (title && dkcr_files) title = false;  // ("Title screen" in game: the game again, as above)

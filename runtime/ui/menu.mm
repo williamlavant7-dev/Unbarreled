@@ -1000,6 +1000,7 @@ static void tab_recording(void) {
 }
 
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (rt.h's RT_REBOOT_GAME / RT_REBOOT_TITLE)
+extern "C" int rt_game_versions(const char *keys[], const char *labels[], int max);  // runtime/main.c
 
 // Reset and Quit (the bar's entries): a question over the bar, as Reset to vanilla's (user 2026-11-03). Reset: the game
 // boots again (the intro movie). Quit: back to the start screen ("Return to Launcher") or out to the desktop. B / Esc
@@ -1343,6 +1344,19 @@ static void general_draw(float scale) {
                        menus_only ? "The language of the menus. The game has no text in this language, so it stays English."
                                   : "The language of the menus and the game's text. The game's text changes after a restart."))
             settings_save();
+    }
+    {
+        // which release to play, when game files of two are there (runtime/main.c: versions/ in the data folder). The
+        // game code of each is loaded at start, so the choice applies from the next start.
+        const char *keys[8], *labels[8];
+        int n = rt_game_versions(keys, labels, 8), cur = 0;
+        for (int i = 1; i < n; i++)
+            if (!strcmp(g_settings.game_version, keys[i])) cur = i;
+        if (n > 1 && opt_choice("Game version", &cur, labels, n, 0,
+                                "Which release of the game to play. Changes after a restart.")) {
+            snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", cur ? keys[cur] : "");
+            settings_save();
+        }
     }
     if (!PLAT_TOUCH && opt_toggle("Pause on focus lost", &g_settings.pause_unfocused, false,
                                   "The game pauses while its window isn't in front."))

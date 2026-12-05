@@ -259,6 +259,7 @@ void settings_load(void) {
             for (int i = 0; i < 4; i++) if (!strcmp(val, sp[i])) g_settings.rec_speed = i;
         }
         else if (!strcmp(key, "record_name")) snprintf(g_settings.rec_prefix, sizeof g_settings.rec_prefix, "%s", val);
+        else if (!strcmp(key, "game_version")) snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", val);
         else if (!strcmp(key, "record_format")) g_settings.rec_container = !strcmp(val, "mkv");
         else if (!strcmp(key, "record_audio_bitrate")) {
             static const int k[] = {128, 192, 256, 320};
@@ -408,6 +409,7 @@ void settings_save(void) {
         fprintf(f, "record_cq = %d\n", g_settings.rec_cq >= 1 && g_settings.rec_cq <= 51 ? g_settings.rec_cq : 20);
         fprintf(f, "record_speed = %s\n", sp[g_settings.rec_speed >= 0 && g_settings.rec_speed < 4 ? g_settings.rec_speed : 1]);
         fprintf(f, "record_name = %s\n", g_settings.rec_prefix);
+        if (g_settings.game_version[0]) fprintf(f, "game_version = %s\n", g_settings.game_version);
         fprintf(f, "record_audio_bitrate = %d\n", k[ki]);
     }
     {

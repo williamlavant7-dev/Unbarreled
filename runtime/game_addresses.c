@@ -12,6 +12,10 @@ static const GameAddrs ga_dkcr = {
 #include "game_addresses/patches_dkcr.h"
 #include "game_addresses/runtime_dkcr.h"
 };
+static const GameAddrs ga_dkcr_v1_0_0 = {
+#include "game_addresses/patches_dkcr_v1_0_0.h"
+#include "game_addresses/runtime_dkcr_v1_0_0.h"
+};
 #undef GA_ADDR
 
 static const GameVersion versions[] = {

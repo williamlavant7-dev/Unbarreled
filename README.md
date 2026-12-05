@@ -47,6 +47,11 @@ Known issues:
    repository: `dkcrrecomp.exe`, the game code and every DLL it needs, with links to your game files. Double-click
    `dkcrrecomp.exe` to play. Run the script again after each build; your saves and settings stay in that folder.
 
+Both releases of the game work: the original (1.0.0) and the update (1.1.0). To have both, put the other release's
+`exefs` and `romfs` in a folder inside `versions` in the **DKCR Recomp** folder (for example `versions\1.0.0`), then
+pick one in Settings > General > Game version. The change applies the next time you start the game. Each release
+builds its own game code the first time.
+
 More detail: [docs/BUILD-windows.md](docs/BUILD-windows.md).
 
 Where files live: everything (saves, settings in `dkcrrecomp.ini`, the shader cache) is in the **DKCR Recomp** folder,

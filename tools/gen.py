@@ -614,7 +614,7 @@ def main():
             version = game_addresses.select_build_id(m.nso.build_id)
         except game_addresses.UnknownGameVersion as e:
             sys.exit(f'{args.name}: {e}')
-        lasgame = version != 'dkcr'
+        lasgame = not version.startswith('dkcr')  # (every DKCR release: versions.h)
         if lasgame:  # (DKCR has no code patches yet: tools/patches.py's sites are Link's Awakening's)
             import patches
             HOOKS, PATCHES = patches.HOOKS, patches.PATCHES
