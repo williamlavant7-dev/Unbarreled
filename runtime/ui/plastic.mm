@@ -78,7 +78,8 @@ struct PShape {
     float col[4];
     float col2[4];
     float p[4];  // radius, depth, gloss, kind
-    float q[4];  // ring width, slab: patch size / pill: edge darkening, wood (slab: boards' height; ring: on), -
+    float q[4];  // ring width, slab: patch size / pill: edge darkening, wood (slab: boards' height; ring: on),
+                 // slab: a rough plank (its seed) / pill: a barrel's staves (their width)
 };
 struct PFrame { float vp[2], mouse[2], scale, glare, has_bg, pad; };
 
@@ -181,6 +182,18 @@ float4 shade(float2 px, Shape s, float2 mouse, float scale, float glare, float l
         n = normalize(float3(g * u * 0.9, sqrt(max(1.0 - u * u, 0.0)) + 0.08));
     } else {  // ---- slab / pill: a raised piece with a rounded bevel
         d = sdbox(lp, hs, r);
+        if (kind == 0 && s.q.w > 0.0) {  // a rough plank: ragged ends, a V notch cut in its top and bottom edges
+            float side = lp.x > 0.0 ? 7.0 : 0.0;
+            float we = smoothstep(hs.x - 14.0 * px1, hs.x - 3.0 * px1, abs(lp.x));
+            d += (vnoise(float2(lp.y / (3.5 * px1), s.q.w * 13.0 + side)) - 0.5) * 7.0 * px1 * we;
+            if (hs.x > hs.y * 3.0) {
+                float nh = min(hs.y * 0.32, 7.0 * px1);
+                float n1 = (hash2(float2(s.q.w, 1.0)) - 0.5) * hs.x * 1.1, n2 = (hash2(float2(s.q.w, 2.0)) - 0.5) * hs.x * 1.1;
+                float t1 = (lp.y + hs.y) - (nh - abs(lp.x - n1) * 1.4);
+                float t2 = (hs.y - lp.y) - (nh * 0.8 - abs(lp.x - n2) * 1.4);
+                d = max(d, -min(t1, t2));
+            }
+        }
         g = sdgrad(lp, hs, r);
         float bev = kind == 0 ? depth * 1.2 : max(min(depth * 1.1, min(hs.x, hs.y) * 0.9), 1.0);
         u = 1.0 - clamp(-d / bev, 0.0, 1.0);
@@ -208,6 +221,11 @@ float4 shade(float2 px, Shape s, float2 mouse, float scale, float glare, float l
         base *= wood_k(wp, 0.0, px1);
     }
     if (kind == 0 && s.q.z > 0.0) base *= wood_k(px - s.rect.xy, s.q.z, px1);  // (boards of q.z, the grain along them)
+    if (kind == 2 && s.q.w > 0.0) {  // a barrel's end: staves of q.w running up and down, rounder toward the middle
+        base *= wood_k(float2(px.y - s.rect.y, px.x - s.rect.x), s.q.w, px1);
+        float bx = lp.x / hs.x;
+        base *= 0.72 + 0.28 * sqrt(max(1.0 - bx * bx, 0.0));
+    }
     float rim_line = 0.0;
     if (kind == 0 && s.q.y > 0.0) {  // the panel in soft patches of col / col2
         float2 pp = (px - s.rect.xy) / s.q.y;
@@ -286,6 +304,7 @@ static PShape piece_px(const void *data) {
     s.p[0] *= g_fbs, s.p[1] *= g_fbs, s.q[0] *= g_fbs;
     if ((int)s.p[3] == PK_SLAB) s.q[1] *= g_fbs;  // (the patches' size)
     s.q[2] *= g_fbs;  // (wood: the boards' height)
+    if ((int)s.p[3] == PK_PILL) s.q[3] *= g_fbs;  // (a barrel's staves)
     return s;
 }
 // the frame's values, from the target's size in pixels (mouse, scale: ImGui's units)
@@ -607,10 +626,10 @@ static void draw_cb(const ImDrawList *, const ImDrawCmd *cmd) {
 #endif
 
 void plastic_add(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, int kind, float depth, float gloss,
-                 ImVec4 col2, float ring, float extra, float wood) {
+                 ImVec4 col2, float ring, float extra, float wood, float rough) {
     if (b.x <= a.x || b.y <= a.y) return;
     PShape s = {{a.x, a.y, b.x, b.y}, {col.x, col.y, col.z, col.w}, {col2.x, col2.y, col2.z, col2.w},
-                {radius, depth, gloss, (float)kind}, {ring, extra, wood, 0}};
+                {radius, depth, gloss, (float)kind}, {ring, extra, wood, rough}};
     dl->AddCallback(draw_cb, &s, sizeof s);
     dl->AddCallback(ImDrawCallback_ResetRenderState, NULL);
 }
@@ -705,6 +724,92 @@ void plastic_sign(ImDrawList *dl, ImVec2 a, ImVec2 b, ImFont *font, float size, 
     plastic_text(dl, font, size, ImVec2(p.x + 2 * scale, p.y + 4 * scale), hex32(0x3A1E0A, 150), hex32(0x3A1E0A, 150), text,
                  4 * scale, hex32(0x3A1E0A, 150));  // (its shadow on the sign)
     plastic_text(dl, font, size, p, t.title, t.title2, text, 3.5f * scale, hex32(0x4A2208));
+    dl->PopClipRect();
+}
+
+// A jungle leaf from its stem at o, pointing at angle an (radians), len long and wid wide: a dark edge, the two halves
+// in a lit and a shaded green either side of its rib
+static void leaf(ImDrawList *dl, ImVec2 o, float an, float len, float wid, float alpha) {
+    const int N = 10;
+    float cs = cosf(an), sn = sinf(an);
+    auto at = [&](float x, float y) { return ImVec2(o.x + x * cs - y * sn, o.y + x * sn + y * cs); };
+    auto col = [&](unsigned rgb) { return hex32(rgb, (unsigned)(alpha * 255)); };
+    ImVec2 half[2][N + 1], edge[2 * N];
+    for (int sd = 0; sd < 2; sd++)
+        for (int i = 0; i <= N; i++) {
+            float t = (float)i / N, w = wid * powf(sinf(t * IM_PI), 0.75f) * (1 - 0.25f * t);  // (broad, then a long tip)
+            half[sd][i] = at(t * len, sd ? w : -w);
+        }
+    int k = 0;  // the outline: out along one side and back along the other
+    for (int i = 0; i <= N; i++) edge[k++] = half[0][i];
+    for (int i = N - 1; i >= 1; i--) edge[k++] = half[1][i];
+    dl->AddPolyline(edge, k, col(0x1E4A10), ImDrawFlags_Closed, fmaxf(2.2f, wid * 0.16f));
+    ImVec2 pts[N + 2];
+    unsigned fill[2] = {0x86CC3E, 0x4C9A26};
+    for (int sd = 0; sd < 2; sd++) {
+        int n = 0;
+        pts[n++] = o;
+        for (int i = 1; i < N; i++) pts[n++] = half[sd][i];
+        pts[n++] = at(len, 0);
+        dl->AddConvexPolyFilled(pts, n, col(fill[sd]));
+    }
+    dl->AddLine(o, at(len * 0.92f, 0), col(0x2E6E18), fmaxf(1.2f, wid * 0.09f));
+    for (int i = 1; i <= 3; i++)  // (veins off the rib on the lit half)
+        dl->AddLine(at(len * 0.22f * i, 0), at(len * (0.22f * i + 0.12f), -wid * 0.45f), col(0x5FA830), fmaxf(1.0f, wid * 0.06f));
+}
+
+// A button as a rough wooden plank (user 2026-12-05: a jungle sign - a plank with a barrel at its end, leaves behind)
+void plastic_plank(ImDrawList *dl, ImVec2 a, ImVec2 b, float badge, ImFont *font, float fs, const char *text, int state,
+                   float alpha, float scale) {
+    float h = b.y - a.y, cy = (a.y + b.y) * 0.5f, x0 = badge > 0 ? a.x + badge * 0.5f : a.x;
+    dl->PushClipRectFullScreen();
+    // leaves behind both ends: out from under the barrel, and up and down off the plank's right end
+    float L = h * 1.05f, W = h * 0.36f;
+    if (badge > 0) {
+        ImVec2 c(a.x + badge * 0.5f, cy);
+        leaf(dl, c, -IM_PI * 0.84f, badge * 0.5f + L * 0.55f, W, alpha);
+        leaf(dl, c, IM_PI * 0.80f, badge * 0.5f + L * 0.45f, W * 0.9f, alpha);
+        leaf(dl, ImVec2(c.x + badge * 0.15f, cy), -IM_PI * 0.62f, badge * 0.5f + L * 0.5f, W, alpha);
+    }
+    leaf(dl, ImVec2(b.x - h * 0.30f, cy), -IM_PI * 0.27f, L, W, alpha);
+    leaf(dl, ImVec2(b.x - h * 0.25f, cy + h * 0.1f), IM_PI * 0.25f, L * 0.9f, W * 0.9f, alpha);
+    // the plank: a lighter wood on the chosen one
+    static const unsigned wood[4] = {0x8A5226, 0xB06A30, 0xC97C36, 0xDE9244};  // (3: chosen, the cursor on it)
+    ImVec4 wc = hex(wood[state], alpha);
+    unsigned hsh = 7;
+    for (const char *c = text; *c; c++) hsh = hsh * 31 + (unsigned char)*c;
+    float seed = 1.0f + (float)(hsh % 97);  // (each name its own notches)
+    plastic_add(dl, ImVec2(x0, a.y), b, 4 * scale, wc, PK_SLAB, (state ? 6.0f : 4.5f) * scale, 0.5f, wc, 0, 0, h * 4,
+                seed);
+    float tx0 = badge > 0 ? a.x + badge * 1.02f : a.x;
+    if (badge > 0) {  // the barrel's end: staves in an iron hoop with rivets, DK on it
+        ImVec2 c(a.x + badge * 0.5f, cy), r(badge * 0.5f, badge * 0.5f);
+        ImVec2 p0(c.x - r.x, c.y - r.y), p1(c.x + r.x, c.y + r.y);
+        plastic_add(dl, p0, p1, badge * 0.5f, hex(0xA9652C, alpha), PK_PILL, 5 * scale, 0.8f, hex(0x8C9298, alpha),
+                    badge * 0.12f, 0.15f, 0, badge * 0.19f);
+        for (int i = 0; i < 8; i++) {
+            float an = (i + 0.5f) * IM_PI / 4, rr = badge * 0.44f;
+            ImVec2 q(c.x + cosf(an) * rr, c.y + sinf(an) * rr);
+            dl->AddCircleFilled(q, badge * 0.04f, hex32(0x3C4046, (unsigned)(alpha * 255)));
+            dl->AddCircleFilled(ImVec2(q.x - badge * 0.01f, q.y - badge * 0.01f), badge * 0.022f,
+                                hex32(0xC9CED4, (unsigned)(alpha * 255)));
+        }
+        float ds = badge * 0.52f;
+        ImVec2 dsz = font->CalcTextSizeA(ds, FLT_MAX, 0, "DK");
+        ImVec2 dp(c.x - dsz.x * 0.5f, c.y - dsz.y * 0.5f - badge * 0.02f);
+        ImU32 dark = hex32(0x3A1606, (unsigned)(alpha * 255));
+        plastic_text(dl, font, ds, dp, dark, dark, "DK", 4.2f * scale, dark);
+        plastic_text(dl, font, ds, dp, hex32(0xFF4630, (unsigned)(alpha * 255)), hex32(0xC8160C, (unsigned)(alpha * 255)),
+                     "DK", 2.4f * scale, hex32(0xFFD23F, (unsigned)(alpha * 255)));
+    }
+    // the name: yellow (pale on a resting plank) in a dark outline, its shadow on the wood
+    ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, text);
+    ImVec2 tp((tx0 + b.x - ts.x) * 0.5f, cy - ts.y * 0.5f - 1 * scale);
+    unsigned A = (unsigned)(alpha * 255);
+    plastic_text(dl, font, fs, ImVec2(tp.x + 1.5f * scale, tp.y + 2.5f * scale), hex32(0x2A1004, A / 2), hex32(0x2A1004, A / 2),
+                 text, 2.6f * scale, hex32(0x2A1004, A / 2));
+    ImU32 top = state ? hex32(0xFFF06A, A) : hex32(0xF2DEB4, A), bot = state ? hex32(0xF7B000, A) : hex32(0xD6B47C, A);
+    plastic_text(dl, font, fs, tp, top, bot, text, 2.8f * scale, hex32(0x4A2208, A));
     dl->PopClipRect();
 }
 

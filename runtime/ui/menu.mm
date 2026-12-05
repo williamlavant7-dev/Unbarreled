@@ -1562,7 +1562,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     }
     if (only == -1000) {
         const PlasticTheme &pt = plastic_theme();
-        float gap = 8 * scale, pad = 20 * scale, th = ImGui::GetFontSize() + 20 * scale, tabs_cut = 0;
+        // each tab a plank with a barrel at its left end (plastic_plank), its name a size up
+        const float kName = 1.2f;
+        float gap = 20 * scale, pad = 18 * scale, th = ImGui::GetFontSize() * kName + 22 * scale, tabs_cut = 0;
+        float badge = th * 1.3f;
 #if PLAT_TOUCH
         {   // the Settings window on a touch screen: a gear in the screen's corner for its title (a notch or a camera
             // hole sits mid-height, clear of it), the tabs beside it on the top row, short of the corner buttons
@@ -1578,24 +1581,24 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
 #endif
         float tw[16], text_w[16], total = 0, avail = ImGui::GetContentRegionAvail().x - 4 * scale - tabs_cut;
         for (int k = 0; k < ntabs; k++)  // (each tab also sits 2 px right of the cursor: counted, or the bar overflowed)
-            text_w[k] = ImGui::CalcTextSize(L(tabs[k].name)).x, total += text_w[k] + (k ? gap : 0) + 2 * scale;
+            text_w[k] = ImGui::CalcTextSize(L(tabs[k].name)).x * kName, total += text_w[k] + badge + (k ? gap : 0) + 2 * scale;
         // a narrow window: tighter tabs; still too wide: on a phone the bar scrolls sideways instead of squeezing them,
         // on the desktop the names (long ones: Russian, German) a little smaller
         const float min_pad = 12 * scale;
         bool scroll = PLAT_TOUCH && total + 2 * min_pad * ntabs > avail;
         if (scroll) pad = min_pad;
         else if (total + 2 * pad * ntabs > avail) pad = fmaxf((avail - total) / (2 * ntabs), 3 * scale);
-        float tfs = ImGui::GetFontSize();
+        float tfs = ImGui::GetFontSize() * kName;
         if (!scroll) {
-            float names = total - gap * (ntabs - 1) - 2 * scale * ntabs;
-            float room = avail - gap * (ntabs - 1) - (2 * pad + 2 * scale) * ntabs;
+            float names = total - gap * (ntabs - 1) - (2 * scale + badge) * ntabs;
+            float room = avail - gap * (ntabs - 1) - (2 * pad + 2 * scale + badge) * ntabs;
             if (names > room && names > 0) {
                 float k = fmaxf(room / names, 0.6f);
                 tfs *= k;
                 for (int i = 0; i < ntabs; i++) text_w[i] *= k;
             }
         }
-        for (int k = 0; k < ntabs; k++) tw[k] = text_w[k] + 2 * pad;
+        for (int k = 0; k < ntabs; k++) tw[k] = text_w[k] + badge + 2 * pad;
         if (scroll) {
             ImGui::BeginChild("##tabs", ImVec2(avail + 4 * scale, th + 6 * scale), ImGuiChildFlags_NavFlattened,
                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoBackground);
@@ -1632,15 +1635,9 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
             if (scroll && sel && shown_sel != t.id) shown_sel = t.id, ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeX);
             bool lit = (ImGui::IsItemFocused() && g.NavCursorVisible) || ImGui::IsItemHovered();
             bool hot = lit && !sel && t.on;
-            ImVec4 col = sel ? pt.tab_sel : hot ? pt.tab_hot : pt.tab;
-            if (sel && lit) col = ImVec4(col.x * 0.88f, col.y * 0.88f, col.z * 0.88f, col.w);  // (the cursor on it: deeper)
-            if (!t.on) col.w *= 0.45f;
-            plastic_pill(dl, ImVec2(p.x, p.y + (sel || hot ? 0 : 2 * scale)), ImVec2(p.x + tw[k], p.y + th - 2 * scale),
-                         10 * scale, col, (sel || hot ? 7 : 4) * scale, sel || hot ? 1.0f : 0.55f, scale, sel || hot);
-            ImU32 tc = sel || hot ? pt.text_sel : t.on ? pt.text : pt.text_dim;
-            ImVec2 ts(text_w[k], tfs);
-            dl->AddText(ImGui::GetFont(), tfs, ImVec2(p.x + (tw[k] - ts.x) * 0.5f, p.y + (th - ts.y) * 0.5f - (sel ? 2 : 1) * scale),
-                        tc, L(t.name));
+            float lift = sel || hot ? 0 : 2 * scale;
+            plastic_plank(dl, ImVec2(p.x, p.y + lift), ImVec2(p.x + tw[k], p.y + th - 2 * scale + lift), badge,
+                          ImGui::GetFont(), tfs, L(t.name), sel ? (lit ? 3 : 2) : hot ? 1 : 0, t.on ? 1.0f : 0.45f, scale);
             if (ImGui::IsItemFocused()) focused_tab = t.id;
             else if (focused_tab == t.id) focused_tab = -99;
             ImGui::EndDisabled();
@@ -1735,27 +1732,27 @@ bool menu_reset_corner(float bx, float scale, ImFont *font, ImFont *font_big, bo
 // page's too).
 static const char *g_bar_names[BAR_N] = {LN("Settings"), LN("Reset"), LN("Quit"), ""};
 // an entry's tab at x, y (w x ph), its name in the current font at size fs
+static float bar_badge(float ph) { return ph * 1.3f; }  // (an entry's barrel, as the tabs')
 static void bar_entry(ImDrawList *dl, float x, float y, float w, float ph, float pad, float fs, bool sel, bool hot,
                       const char *name, float scale) {
-    // (as the Settings window's tabs: tabs_body - the user wants the bar's look to match Settings, 2026-11-03)
-    const PlasticTheme &pt = plastic_theme();
-    ImVec4 col = sel ? pt.tab_sel : hot ? pt.row_mark : pt.tab;
-    if (sel && hot) col = ImVec4(col.x * 0.88f, col.y * 0.88f, col.z * 0.88f, col.w);
-    plastic_pill(dl, ImVec2(x, y + (sel ? 0 : 2 * scale)), ImVec2(x + w, y + ph - 2 * scale), 10 * scale, col,
-                 (sel ? 7 : 4) * scale, sel ? 1.0f : 0.55f, scale, sel);
-    dl->AddText(ImGui::GetFont(), fs, ImVec2(x + pad, y + (ph - fs) * 0.5f - (sel ? 2 : 1) * scale),
-                sel ? pt.text_sel : pt.text, name);
+    // (as the Settings window's tabs: tabs_body - the user wants the bar's look to match Settings, 2026-11-03; w takes
+    // in the barrel: bar_badge)
+    (void)pad;
+    float lift = sel ? 0 : 2 * scale;
+    plastic_plank(dl, ImVec2(x, y + lift), ImVec2(x + w, y + ph - 2 * scale + lift), bar_badge(ph), ImGui::GetFont(), fs, name,
+                  sel ? (hot ? 3 : 2) : hot ? 1 : 0, 1.0f, scale);
 }
 
 // The bar as a picture at the cursor, as wide as width at most, Settings lit: the start screen's note on opening the
 // menu (launcher.mm menu_tip) shows what opens. In the current font, shrunk to fit.
 void menu_bar_picture(float width, float scale) {
     float fs = ImGui::GetFontSize(), natural = 0;
-    for (int e = 0; e < BAR_CLOSE; e++) natural += ImGui::CalcTextSize(L(g_bar_names[e])).x + (2 * 22 + 10) * scale;
+    for (int e = 0; e < BAR_CLOSE; e++)
+        natural += ImGui::CalcTextSize(L(g_bar_names[e])).x + (2 * 22 + 20) * scale + bar_badge(fs + 20 * scale);
     natural += 2 * 30 * scale + fs + 20 * scale;  // (the frame's insets and the X)
     float k = fminf(1.0f, width / natural), s = scale * k, w = natural * k;
     fs *= k;
-    float in = 30 * s, ph = fs + 20 * s, pad = 22 * s, gap = 10 * s, bh = ph + 2 * in;
+    float in = 30 * s, ph = fs + 20 * s, pad = 22 * s, gap = 20 * s, bh = ph + 2 * in;
     ImVec2 a = ImGui::GetCursorScreenPos();
     a.x += (width - w) * 0.5f;
     ImGui::Dummy(ImVec2(width, bh));
@@ -1763,7 +1760,7 @@ void menu_bar_picture(float width, float scale) {
     plastic_panel(dl, a, ImVec2(a.x + w, a.y + bh), s);
     float x = a.x + in, y = a.y + in;
     for (int e = 0; e < BAR_CLOSE; e++) {
-        float ew = ImGui::CalcTextSize(L(g_bar_names[e])).x * k + 2 * pad;
+        float ew = ImGui::CalcTextSize(L(g_bar_names[e])).x * k + 2 * pad + bar_badge(ph);
         bar_entry(dl, x, y, ew, ph, pad, fs, e == BAR_SETTINGS, false, L(g_bar_names[e]), s);
         x += ew + gap;
     }
@@ -1815,12 +1812,12 @@ static void bar_draw(ImGuiIO &io, float scale) {
     static ImVec2 last_mouse(-1, -1);  // (not io.MouseDelta: none for the mouse's first move)
     bool mouse_moved = io.MousePos.x != last_mouse.x || io.MousePos.y != last_mouse.y;
     last_mouse = io.MousePos;
-    float x = wp.x + in, y = wp.y + in, pad = 22 * scale, gap = 10 * scale;
+    float x = wp.x + in, y = wp.y + in, pad = 22 * scale, gap = 20 * scale;
     // too wide for the bar (eight entries: long names - Russian, German - on a phone's larger menu): tighter entries,
     // then the names a little smaller, as the Settings tabs do (tabs_body)
     float text_w[BAR_CLOSE], names_w = 0, tfs = fs;
     for (int k = 0; k < BAR_CLOSE; k++) names_w += text_w[k] = ImGui::CalcTextSize(L(g_bar_names[k])).x;
-    float room = ws.x - 2 * in - ph - gap * BAR_CLOSE;  // (the close X and the gaps)
+    float room = ws.x - 2 * in - ph - (gap + bar_badge(ph)) * BAR_CLOSE;  // (the close X, the gaps and the barrels)
     if (names_w + 2 * pad * BAR_CLOSE > room) pad = fmaxf((room - names_w) / (2 * BAR_CLOSE), 8 * scale);
     if (names_w + 2 * pad * BAR_CLOSE > room && names_w > 0) {
         float k = fmaxf((room - 2 * pad * BAR_CLOSE) / names_w, 0.6f);
@@ -1828,7 +1825,7 @@ static void bar_draw(ImGuiIO &io, float scale) {
         for (float &t : text_w) t *= k;
     }
     for (int k = 0; k < BAR_CLOSE; k++) {
-        float tw = text_w[k], w = tw + 2 * pad;
+        float tw = text_w[k], w = tw + 2 * pad + bar_badge(ph);
         ImGui::SetCursorScreenPos(ImVec2(x, y));
         ImGui::PushID(k);
         bool clicked = ImGui::InvisibleButton("##entry", ImVec2(w, ph), ImGuiButtonFlags_PressedOnClick);

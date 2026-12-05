@@ -24,9 +24,14 @@ enum PlasticKind { PK_SLAB = 0, PK_INSET = 1, PK_PILL = 2, PK_RING = 3 };
 // a piece at [a, b] (pixels), drawn into dl at this point of its commands (so: under what's added after it).
 // depth: the bevel's width, and the drop shadow's reach; gloss 0..1; ring: the frame's width (PK_RING) or a rim's in col2
 // (PK_PILL); extra: PK_PILL the fill's darkening toward the rim, PK_SLAB the size of its patches of col / col2 (pixels);
-// wood: PK_SLAB boards this tall with grain along them, PK_RING (any > 0) grain along each side
+// wood: PK_SLAB boards this tall with grain along them, PK_RING (any > 0) grain along each side; rough: PK_SLAB a
+// rough plank (ragged ends, notched edges; the value seeds them), PK_PILL a barrel's end (staves this wide)
 void plastic_add(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, int kind, float depth, float gloss,
-                 ImVec4 col2 = ImVec4(0, 0, 0, 0), float ring = 0, float extra = 0, float wood = 0);
+                 ImVec4 col2 = ImVec4(0, 0, 0, 0), float ring = 0, float extra = 0, float wood = 0, float rough = 0);
+// a button as a rough wooden plank, a barrel badge at its left end (badge: its diameter; 0: none), leaves behind it,
+// its name in yellow on it (state 0 resting, 1 under the cursor, 2 chosen, 3 chosen with the cursor on it; alpha: faded when off)
+void plastic_plank(ImDrawList *dl, ImVec2 a, ImVec2 b, float badge, ImFont *font, float fs, const char *text, int state,
+                   float alpha, float scale);
 // a rounded row / button / tab in the theme's rim (lit: the selection's rim)
 void plastic_pill(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, float depth, float gloss, float scale,
                   bool lit);
