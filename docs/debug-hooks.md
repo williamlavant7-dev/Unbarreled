@@ -260,6 +260,7 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | `LARECOMP_VK_NO_GMEM` | 1 | Don't bind the guest heap to shaders as storage buffers. |
 | `LARECOMP_VK_GMEM_LAZY` | 0 / 1 | Import the game's memory window to the GPU in 16 MB chunks as the game binds them. Default on (DKCR maps its memory sparsely across the window), except with the Linux dma-buf heap. |
 | `LARECOMP_VK_GMEM_REMEMBER` | 1 | Import the chunks shaders reached last run (`cache/gmem_chunks.txt`) at the start. Off by default: with DKCR it led to device losses. |
+| `LARECOMP_VK_GMEM_PREFETCH` | 0 | Turn off importing ahead: by default a helper thread imports the chunks earlier runs imported (`cache/gmem_prefetch.txt`) as soon as the game maps them, up to a quarter of the RAM, so the render thread doesn't stop for them mid-frame. The GPU still sees each chunk only once the game binds it. |
 | `LARECOMP_OVERLAP_SNAP` | 1 | Copy storage buffers the CPU rewrites into a ring past the game's memory. Off by default: DKCR maps memory anywhere in the window, over the ring. |
 | `LARECOMP_VK_NO_HOST_IMPORT` | 1 | Act as if the driver can't import host memory (tests the copy path on any GPU). |
 | `LARECOMP_VK_HOST_IMPORT` | 1 | Android: import the guest heap even on a phone with under 10 GB of RAM (by default those use the copy path, issue #693). |

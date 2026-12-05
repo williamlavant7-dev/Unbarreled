@@ -40,7 +40,7 @@ static VkDescriptorSetLayout gmem_chunk_layout(void);
 static void gc_scan_pointers(const uint32_t *w, uint64_t bytes);
 static bool gc_lazy;
 static int gc_imported;
-static uint64_t gc_imported_bytes, stat_gc_misses;
+static uint64_t gc_imported_bytes, stat_gc_misses, stat_gc_prefetched;
 static uint64_t gmem_heap_size(void);
 static void gc_frame(void);
 static uint64_t stat_upload_bytes;
@@ -1101,7 +1101,7 @@ void vk_prof_frame(uint64_t frame, uint64_t present_ns) {
 void renderer_slow_counters(uint64_t *submits, uint64_t *gpu_wait_ns, uint64_t *imports) {
     *submits = __atomic_load_n(&cum_submits, __ATOMIC_RELAXED);
     *gpu_wait_ns = __atomic_load_n(&cum_wait, __ATOMIC_RELAXED);
-    *imports = (uint64_t)__atomic_load_n(&gc_imported, __ATOMIC_RELAXED);
+    *imports = (uint64_t)__atomic_load_n(&gc_imported, __ATOMIC_RELAXED) - __atomic_load_n(&stat_gc_prefetched, __ATOMIC_RELAXED);  // (made ahead: no wait)
 }
 
 // LARECOMP_LOG_SKIPS=1: the skipped draws and dispatches of each stats interval by reason, and the top offenders
@@ -1249,8 +1249,8 @@ const char *renderer_stats(void) {
         memset(prof_end_line, 0, sizeof prof_end_line);
         n = strlen(stats_text);
         if (gc_shift) {
-            snprintf(stats_text + n, sizeof stats_text - n, " | heap chunks %d imported (%llu MB), %llu misses", gc_imported,
-                     (unsigned long long)gc_imported_bytes >> 20, (unsigned long long)stat_gc_misses);
+            snprintf(stats_text + n, sizeof stats_text - n, " | heap chunks %d imported (%llu MB, %llu made ahead), %llu misses", gc_imported,
+                     (unsigned long long)gc_imported_bytes >> 20, (unsigned long long)stat_gc_prefetched, (unsigned long long)stat_gc_misses);
             n = strlen(stats_text);
             if (gc_lazy) {
                 snprintf(stats_text + n, sizeof stats_text - n, ", pointer scans %llu (%.2f MB), %llu skipped",
@@ -4413,7 +4413,7 @@ static void gc_remember(int k) {
     gc_remembered_save();
 }
 static int gc_imported;
-static uint64_t gc_imported_bytes, stat_gc_misses;
+static uint64_t gc_imported_bytes, stat_gc_misses, stat_gc_prefetched;
 
 static bool gmem_lazy(void) {
     static int lazy = -1;
@@ -4495,6 +4495,144 @@ static uint64_t gmem_heap_size(void) {
 
 static bool host_import(uint64_t off, uint64_t size, VkBuffer *buf, VkDeviceMemory *mem, bool bda);
 
+// Chunks imported ahead, on a helper thread (lazy mode). One import takes the driver 20-110 ms (pinning the chunk's
+// pages: touching them first didn't help), and the render thread did each one mid-frame the first time a draw reached
+// the chunk: from the title screen to the file select, ~30 frames of 25-80 ms (RTX 3060, Windows). The chunks a run
+// imports are scattered over the heap but the same each run, so each one is listed, in order, in
+// cache/gmem_prefetch.txt; the next run imports the listed chunks on the helper as soon as the game has mapped them,
+// and gc_import takes a ready import over instead of making one. The shaders see a chunk only once gc_import has
+// taken it, as before (the chunk tables are unchanged): unlike LARECOMP_VK_GMEM_REMEMBER, which put ~160 chunks in
+// them at the start. LARECOMP_VK_GMEM_PREFETCH=0: off.
+static struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, refused; uint8_t state; } gc_pre[GC_MAX];  // (state below)
+enum { PRE_NONE, PRE_BUSY, PRE_READY, PRE_TAKEN };
+static pthread_mutex_t gc_pre_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gc_pre_done = PTHREAD_COND_INITIALIZER;
+static int gc_pre_order[GC_MAX], gc_pre_n;  // (the listed chunks, in the order a run first imported them)
+static uint8_t gc_pre_listed[GC_MAX];
+static uint64_t gc_pre_epoch;               // (vk_exec_reset: imports made before it are of the old pages)
+// What the helper may pin: a quarter of the RAM, with the chunks imported already (gc_imported_bytes) and its own not
+// taken yet (gc_pre_bytes). The list is every chunk any run imported, which can be more than one session needs, and an
+// 8 GB laptop is where lazy chunks matter most (issue #205): 2 GB there, all of it on 16 GB.
+static uint64_t gc_pre_budget, gc_pre_bytes;
+
+static void *gc_pre_thread(void *arg) {
+    (void)arg;
+    uint64_t seen = 0;
+    pthread_mutex_lock(&gc_pre_lock);
+    for (;;) {
+        uint64_t gen = kernel_window_gen();
+        if (gen == seen) {  // (nothing newly mapped: nothing more can import)
+            pthread_mutex_unlock(&gc_pre_lock);
+            usleep(50000);
+            pthread_mutex_lock(&gc_pre_lock);
+            continue;
+        }
+        seen = gen;
+        for (int i = 0; i < gc_pre_n; i++) {
+            int k = gc_pre_order[i];
+            uint64_t off = (uint64_t)k << gc_shift, size = 1ull << gc_shift;
+            if (off + size > HEAP_MAX) size = HEAP_MAX - off;
+            // (refused: not mapped yet, tried again once the game has mapped more; gc[k].buf only ever goes from unset
+            // to set off a reset, so a stale read here costs one import at most)
+            if (gc_pre[k].state != PRE_NONE || gc_pre[k].refused == gen + 1 || off >= gmem_heap_size() || gc[k].buf) continue;
+            if (__atomic_load_n(&gc_imported_bytes, __ATOMIC_RELAXED) + gc_pre_bytes + size > gc_pre_budget) break;
+            gc_pre[k].state = PRE_BUSY;
+            gc_pre[k].size = size;
+            gc_pre_bytes += size;
+            uint64_t epoch = gc_pre_epoch;
+            pthread_mutex_unlock(&gc_pre_lock);
+            VkBuffer buf;
+            VkDeviceMemory mem;
+            plat_os_write_begin(HEAP_BASE + off, size);
+            bool ok = host_import_ptr((void *)(uintptr_t)(HEAP_BASE + off), size, &buf, &mem, true) == VK_SUCCESS;
+            plat_os_write_end();
+            pthread_mutex_lock(&gc_pre_lock);
+            if (epoch != gc_pre_epoch) {  // (a reboot meanwhile: its pages are gone)
+                if (ok) { vkDestroyBuffer(g_vk.dev, buf, NULL); vkFreeMemory(g_vk.dev, mem, NULL); }
+                gc_pre[k].state = PRE_NONE;
+                gc_pre_bytes -= size;
+            } else if (ok) {
+                gc_pre[k].buf = buf; gc_pre[k].mem = mem;
+                gc_pre[k].state = PRE_READY;
+            } else {
+                gc_pre[k].state = PRE_NONE;
+                gc_pre_bytes -= size;
+                gc_pre[k].refused = gen + 1;
+            }
+            pthread_cond_broadcast(&gc_pre_done);
+        }
+    }
+    return NULL;
+}
+
+// Started at the first chunk import (gc_lazy and gc_shift decided), with the list from the last run.
+static void gc_pre_start(void) {
+    static bool started;
+    if (started || !gc_lazy || !gc_shift) return;
+    started = true;
+    const char *e = getenv("LARECOMP_VK_GMEM_PREFETCH");
+    if (e && !atoi(e)) { gc_pre_n = -1; return; }
+    FILE *f = fopen("cache/gmem_prefetch.txt", "r");
+    if (f) {
+        char line[64];
+        while (fgets(line, sizeof line, f)) {
+            int k = (int)(strtoull(line, NULL, 16) >> gc_shift);
+            if (k >= 0 && k < gc_n && !gc_pre_listed[k]) { gc_pre_listed[k] = 1; gc_pre_order[gc_pre_n++] = k; }
+        }
+        fclose(f);
+    }
+    if (!gc_pre_n) return;
+    PlatSysInfo si = {0};
+    plat_system_info(&si);
+    gc_pre_budget = si.ram ? si.ram / 4 : 2ull << 30;
+    LOG("[vk] guest heap: %d chunks the last run imported (cache/gmem_prefetch.txt): imported ahead as the game maps them\n", gc_pre_n);
+    pthread_t t;
+    if (pthread_create(&t, NULL, gc_pre_thread, NULL) == 0) pthread_detach(t);
+}
+
+// A chunk gc_import is about to import for the first time: its import made ahead, if there is one (waited for if under
+// way).
+static bool gc_pre_take(int k, uint64_t size, VkBuffer *buf, VkDeviceMemory *mem) {
+    gc_pre_start();
+    if (gc_pre_n < 0 || !gc_pre_listed[k]) return false;  // (gc_pre_listed: the render thread's alone)
+    pthread_mutex_lock(&gc_pre_lock);
+    while (gc_pre[k].state == PRE_BUSY) pthread_cond_wait(&gc_pre_done, &gc_pre_lock);
+    bool got = gc_pre[k].state == PRE_READY && gc_pre[k].size == size;
+    if (got) { *buf = gc_pre[k].buf; *mem = gc_pre[k].mem; }
+    else if (gc_pre[k].state == PRE_READY) { vkDestroyBuffer(g_vk.dev, gc_pre[k].buf, NULL); vkFreeMemory(g_vk.dev, gc_pre[k].mem, NULL); }
+    if (gc_pre[k].state == PRE_READY) gc_pre_bytes -= gc_pre[k].size;
+    gc_pre[k].state = PRE_TAKEN;  // (imported here from now on: once more only if the heap grows into it)
+    pthread_mutex_unlock(&gc_pre_lock);
+    return got;
+}
+// A chunk gc_import imported that isn't listed: listed for the next run (and the helper, which reads the list under the
+// lock).
+static void gc_pre_note(int k) {
+    if (gc_pre_n < 0 || gc_pre_listed[k]) return;
+    pthread_mutex_lock(&gc_pre_lock);
+    gc_pre_listed[k] = 1;
+    gc_pre_order[gc_pre_n++] = k;
+    gc_pre[k].state = PRE_TAKEN;
+    pthread_mutex_unlock(&gc_pre_lock);
+    mkdir("cache", 0755);
+    FILE *f = fopen("cache/gmem_prefetch.txt", "a");
+    if (f) { fprintf(f, "%llx\n", (unsigned long long)((uint64_t)k << gc_shift)); fclose(f); }
+}
+
+// vk_exec_reset (a reboot): the imports made ahead are of the old pages. The list stays: the same layout next boot.
+static void gc_pre_reset(void) {
+    pthread_mutex_lock(&gc_pre_lock);
+    gc_pre_epoch++;
+    for (int k = 0; k < GC_MAX; k++) {
+        if (gc_pre[k].state == PRE_READY) { vkDestroyBuffer(g_vk.dev, gc_pre[k].buf, NULL); vkFreeMemory(g_vk.dev, gc_pre[k].mem, NULL); }
+        if (gc_pre[k].state != PRE_BUSY) memset(&gc_pre[k], 0, sizeof gc_pre[k]);
+        else gc_pre[k].refused = 0;
+    }
+    gc_pre_bytes = 0;  // (the helper's import under way, if any, takes its size off when it sees the new epoch)
+    for (int k = 0; k < GC_MAX; k++) if (gc_pre[k].state == PRE_BUSY) gc_pre_bytes += gc_pre[k].size;
+    pthread_mutex_unlock(&gc_pre_lock);
+}
+
 // Lazy mode: chunk k imported (again, if the heap grew into it since). False: not mapped yet / the import failed.
 static bool gc_import(int k) {
     uint64_t off = (uint64_t)k << gc_shift, heap = gmem_heap_size();
@@ -4511,7 +4649,11 @@ static bool gc_import(int k) {
     if (gc[k].refused == gen) return false;
     VkBuffer buf;
     VkDeviceMemory mem;
-    if (!host_import(off, size, &buf, &mem, true)) {
+    if (!gc[k].buf && gc_pre_take(k, size, &buf, &mem)) {
+        stat_gc_prefetched++;
+    } else if (host_import(off, size, &buf, &mem, true)) {
+        gc_pre_note(k);
+    } else {
         gc[k].refused = gen;
         static int warned;
         if (warned++ < 8) LOG("[vk] guest heap chunk %d (%llu MB at +%llu MB): import failed\n", k, (unsigned long long)size >> 20, (unsigned long long)off >> 20);
@@ -5810,7 +5952,8 @@ void vk_exec_reset(void) {
         if (gc[k].buf) { vkDestroyBuffer(g_vk.dev, gc[k].buf, NULL); vkFreeMemory(g_vk.dev, gc[k].mem, NULL); }
         memset(&gc[k], 0, sizeof gc[k]);
     }
-    gc_imported = 0; gc_scanned = 0; gc_imported_bytes = 0; gc_gen++;  // (gc_remembered stays: the same heap layout next boot)
+    gc_pre_reset();
+    gc_imported = 0; gc_scanned = 0; gc_imported_bytes = 0; stat_gc_prefetched = 0; gc_gen++;  // (gc_remembered stays: the same heap layout next boot)
     gc_remembered_heap = 0;  // (imported again at the next boot's first chunk set)
     if (gc_miss) { memset(gc_miss, 0, sizeof(uint32_t) * GC_MAX); memset(gc_miss + GC_MAX, 0xFF, sizeof(uint32_t) * GC_MAX); }
     for (int i = 0; i < VC_TAB; i++)  // (the vertex cache: copies of the old pages)
