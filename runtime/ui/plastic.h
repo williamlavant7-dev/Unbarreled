@@ -35,8 +35,9 @@ void plastic_plank(ImDrawList *dl, ImVec2 a, ImVec2 b, float badge, ImFont *font
 // a rounded row / button / tab in the theme's rim (lit: the selection's rim)
 void plastic_pill(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, float depth, float gloss, float scale,
                   bool lit);
-// a big panel: the paper slab in its frame (the menu window, popups, the start screen's windows)
-void plastic_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale);
+// a big panel: the paper slab in its frame (the menu window, popups, the start screen's windows); a small one gets a
+// slimmer frame without the rope, unless full_frame (a question that should look like the Settings window)
+void plastic_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale, bool full_frame = false);
 // the paper filling the screen a..b, no frame (phones and tablets: a menu page)
 void plastic_panel_full(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale);
 // text with a dark outline (o: its width; 0 none), filled with a gradient top -> bottom

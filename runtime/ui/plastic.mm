@@ -661,9 +661,9 @@ void plastic_pill(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, 
     }
 }
 
-void plastic_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale) {
+void plastic_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale, bool full_frame) {
     const PlasticTheme &t = plastic_theme();
-    float small = fminf(b.x - a.x, b.y - a.y) < 420 * scale ? 0.7f : 1.0f;  // (popups: a slimmer frame)
+    float small = !full_frame && fminf(b.x - a.x, b.y - a.y) < 420 * scale ? 0.7f : 1.0f;  // (popups: a slimmer frame)
     float fw = 34 * scale * small, in = 4 * scale * small;
     dl->PushClipRectFullScreen();
     // (a soft sheen: the dark paper stays close to its own colour)

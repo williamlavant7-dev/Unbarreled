@@ -991,71 +991,111 @@ static void tab_mods(bool in_game) {
 }
 
 // Reset and Quit (the bar's entries): a question over the bar, as Reset to vanilla's (user 2026-11-03). Reset: the game
-// boots again (the intro movie). Quit: back to the start screen ("Return to Launcher") or out to the desktop. B / Esc
-// is Cancel, where the cursor starts.
+// boots again (the intro movie). Quit: back to the start screen ("Return to Launcher") or out to the desktop. In the
+// Settings window's look (user 2026-12-05): its rope-tied frame, the title on a wooden sign, the choices as the bar's
+// planks. Left / right move the cursor (it starts on Cancel), A / Enter picks, B / Esc is Cancel.
+enum { ASK_CANCEL, ASK_RESET, ASK_LAUNCHER, ASK_QUIT };
+static float bar_badge(float ph);
+static void bar_entry(ImDrawList *dl, float x, float y, float w, float ph, float pad, float fs, bool sel, bool hot,
+                      const char *name, float scale);
 static void ask_popup(float scale) {
     if (g_ask >= 0 && !ImGui::IsPopupOpen("##ask")) ImGui::OpenPopup("##ask");
-    ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    if (!ImGui::BeginPopupModal("##ask", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar |
-                                                   ImGuiWindowFlags_NoMove))
-        return;
     bool quit = g_ask == BAR_QUIT;
-    // LARECOMP_MENU_ASK=cancel / launcher / reset (test): presses that button a few frames after the question opens
-    static const char *test = getenv("LARECOMP_MENU_ASK");
-    static int frames;
-    frames++;
-    bool test_cancel = test && frames == 30 && !strcmp(test, "cancel");
-    bool test_launcher = test && frames == 30 && !strcmp(test, "launcher");
-    bool test_reset = test && frames == 30 && !strcmp(test, "reset");
-    ImGui::PushFont(g_menu_font_big);
-    ImGui::TextColored(plastic_col(plastic_theme().title), "%s", quit ? L("Quit") : L("Reset Game"));
-    ImGui::PopFont();
-    ImGui::Spacing();
-    ImGui::TextUnformatted(L("Progress since your last save is lost."));
-    ImGui::Spacing();
-    ImGui::Spacing();
-    ImVec2 bs(260 * scale, 0);  // (all one width: the longest label's, "Return to Launcher" ran past its button)
-    for (const char *s : {L("Cancel"), L("Reset"), L("Return to Launcher"), L("Quit")})
-        bs.x = fmaxf(bs.x, ImGui::CalcTextSize(s).x + 2 * ImGui::GetStyle().FramePadding.x + 16 * scale);
-    bool done = false;
-    if (ImGui::Button(L("Cancel"), bs) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false) || test_cancel) {
-        menu_sfx_play(MENU_SFX_CANCEL);
-        done = true;
-    }
-    ImGui::SetItemDefaultFocus();
-    if (!quit) {
-        ImGui::SameLine();
-        if (ImGui::Button(L("Reset"), bs) || test_reset) {
-            LOG("[menu] reset: the game boots again\n");
-            settings_save();
-            rt_request_reboot(RT_REBOOT_GAME);
-            done = true;
-            set_open(false);
-        }
-    } else {
-        ImGui::SameLine();
-        if (ImGui::Button(L("Return to Launcher"), bs) || test_launcher) {
-            LOG("[menu] quit: back to the start screen\n");
-            settings_save();
-            rt_request_reboot(RT_REBOOT_TITLE);
-            done = true;
-            set_open(false);
-        }
+    int ids[3], n = 0;
+    ids[n++] = ASK_CANCEL;
+    if (!quit) ids[n++] = ASK_RESET;
+    else {
+        ids[n++] = ASK_LAUNCHER;
 #if !PLAT_TOUCH  // (phone apps don't quit themselves)
-        ImGui::SameLine();
-        if (ImGui::Button(L("Quit"), bs)) {
-            LOG("[menu] quit: to the desktop\n");
-            settings_save();
-            SDL_Event q = {};
-            q.type = SDL_EVENT_QUIT;
-            SDL_PushEvent(&q);
-            done = true;
-        }
+        ids[n++] = ASK_QUIT;
 #endif
     }
-    if (done) g_ask = -1, frames = 0, ImGui::CloseCurrentPopup();
+    static const char *const names[] = {LN("Cancel"), LN("Reset"), LN("Return to Launcher"), LN("Quit")};
+    ImGuiIO &io = ImGui::GetIO();
+    ImGui::PushFont(g_menu_font);
+    float fs = ImGui::GetFontSize(), ph = fs + 20 * scale, badge = bar_badge(ph), pad = 22 * scale, gap = 20 * scale;
+    float pw[3], row = (n - 1) * gap;  // (each its name's width, as the bar's)
+    for (int k = 0; k < n; k++) row += pw[k] = ImGui::CalcTextSize(L(names[ids[k]])).x + 2 * pad + badge;
+    const char *msg = L("Progress since your last save is lost.");
+    ImVec2 ms = ImGui::CalcTextSize(msg);
+    std::string title = i18n_upper(quit ? L("Quit") : L("Reset Game"));
+    ImGui::PushFont(g_menu_font_big);
+    float tfs = ImGui::GetFontSize() * 1.45f;  // (the Settings window's sign)
+    ImGui::PopFont();
+    float tw = g_menu_font_big->CalcTextSizeA(tfs, FLT_MAX, 0, title.c_str()).x, sh = tfs + 26 * scale;
+    float in = 84 * scale;
+    float w = fmaxf(fmaxf(row, ms.x), tw + 120 * scale) + 2 * in;
+    float top = sh - 8 * scale + 30 * scale, h = top + ms.y + 44 * scale + ph + in;
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
+    if (!ImGui::BeginPopupModal("##ask", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                                   ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav)) {
+        ImGui::PopFont();
+        return;
+    }
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImVec2 wp = ImGui::GetWindowPos();
+    plastic_panel(dl, wp, ImVec2(wp.x + w, wp.y + h), scale, true);
+    ImVec2 sa(wp.x + 14 * scale + 34 * scale, wp.y - 8 * scale);  // (over the frame's top left, as Settings')
+    plastic_sign(dl, sa, ImVec2(sa.x + tw + 120 * scale, sa.y + sh), g_menu_font_big, tfs, title.c_str(), scale);
+    const PlasticTheme &pt = plastic_theme();
+    dl->AddText(ImGui::GetFont(), fs, ImVec2(wp.x + (w - ms.x) * 0.5f, wp.y + top), pt.text, msg);
+
+    static int cur;  // (the cursor: an index into ids)
+    static int frames;
+    frames++;
+    // LARECOMP_MENU_ASK=cancel / launcher / reset (test): picks that choice a few frames after the question opens
+    static const char *test = getenv("LARECOMP_MENU_ASK");
+    int pick = -1;
+    if (test && frames == 30)
+        pick = !strcmp(test, "launcher") ? ASK_LAUNCHER : !strcmp(test, "reset") ? ASK_RESET : !strcmp(test, "cancel") ? ASK_CANCEL : -1;
+    auto pressed = [](ImGuiKey a, ImGuiKey b, ImGuiKey c) {
+        return ImGui::IsKeyPressed(a) || ImGui::IsKeyPressed(b) || ImGui::IsKeyPressed(c);
+    };
+    int step = pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight, ImGuiKey_RightArrow) ? 1
+               : pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow) ? -1 : 0;
+    if (step && cur + step >= 0 && cur + step < n) cur += step, menu_sfx_play(MENU_SFX_CURSOR);
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) || ImGui::IsKeyPressed(ImGuiKey_Space, false))
+        pick = ids[cur];
+    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        pick = ASK_CANCEL;
+    static ImVec2 last_mouse(-1, -1);
+    bool mouse_moved = io.MousePos.x != last_mouse.x || io.MousePos.y != last_mouse.y;
+    last_mouse = io.MousePos;
+    float x = wp.x + (w - row) * 0.5f, y = wp.y + h - in - ph;
+    for (int k = 0; k < n; k++) {
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        ImGui::PushID(k);
+        bool clicked = ImGui::InvisibleButton("##choice", ImVec2(pw[k], ph));
+        ImGui::PopID();
+        bool hot = ImGui::IsItemHovered();
+        if (hot && mouse_moved && cur != k) cur = k, menu_sfx_play(MENU_SFX_CURSOR);
+        if (clicked) pick = ids[k];
+        bar_entry(dl, x, y, pw[k], ph, pad, fs, k == cur, hot, L(names[ids[k]]), scale);
+        x += pw[k] + gap;
+    }
+    ImGui::PopFont();
+
+    if (pick == ASK_CANCEL) menu_sfx_play(MENU_SFX_CANCEL);
+    else if (pick == ASK_RESET) {
+        LOG("[menu] reset: the game boots again\n");
+        settings_save();
+        rt_request_reboot(RT_REBOOT_GAME);
+        set_open(false);
+    } else if (pick == ASK_LAUNCHER) {
+        LOG("[menu] quit: back to the start screen\n");
+        settings_save();
+        rt_request_reboot(RT_REBOOT_TITLE);
+        set_open(false);
+    } else if (pick == ASK_QUIT) {
+        LOG("[menu] quit: to the desktop\n");
+        settings_save();
+        SDL_Event q = {};
+        q.type = SDL_EVENT_QUIT;
+        SDL_PushEvent(&q);
+    }
+    if (pick >= 0) g_ask = -1, frames = 0, cur = 0, ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
