@@ -615,9 +615,12 @@ def main():
         except game_addresses.UnknownGameVersion as e:
             sys.exit(f'{args.name}: {e}')
         lasgame = not version.startswith('dkcr')  # (every DKCR release: versions.h)
-        if lasgame:  # (DKCR has no code patches yet: tools/patches.py's sites are Link's Awakening's)
+        if lasgame:  # (tools/patches.py's sites are Link's Awakening's)
             import patches
             HOOKS, PATCHES = patches.HOOKS, patches.PATCHES
+        else:  # DKCR's own (every release: their addresses are in its patches_dkcr*.h table)
+            import patches_dkcr
+            HOOKS, PATCHES = patches_dkcr.HOOKS, patches_dkcr.PATCHES
         label, build_id = game_addresses.VERSIONS[version]
         print(f'{args.name}: game version {label} (build {build_id[:16]}), address table {version}', file=sys.stderr)
     starts = m.boundaries()

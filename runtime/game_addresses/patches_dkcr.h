@@ -1,5 +1,6 @@
-// Donkey Kong Country Returns HD: no addresses yet. These are Link's Awakening's names (LAS features still compile
-// against them) with every value 0: DKCR has no code patches (tools/patches.py), so nothing hooks these sites.
+// Donkey Kong Country Returns HD 1.1.0. Most names are Link's Awakening's (LAS features still compile against them)
+// with every value 0: tools/patches.py isn't used for DKCR, so nothing hooks these sites. DKCR's own are at the end
+// (tools/patches_dkcr.py).
 // Remove a name once the LAS feature that uses it is removed; add DKCR's own addresses as they are found.
 // An X-macro list (no include guard): included with GA_ADDR(name, value) defined (runtime/game_addresses.h).
 
@@ -151,3 +152,9 @@ GA_ADDR(EFFECT_BONE_SITE,                 0x0)
 GA_ADDR(EFFECT_BONE_SKIP,                 0x0)
 GA_ADDR(TEXT_RATE_SITE,                   0x0)
 GA_ADDR(TEXT_SNAP_SITE,                   0x0)
+// DKCR: every write of a Unity camera's aspect (tools/patches_dkcr.py)
+GA_ADDR(CAMERA_ASPECT_SITES_0,            0x7000b9b080)
+GA_ADDR(CAMERA_ASPECT_SITES_1,            0x7000b9dca4)
+GA_ADDR(CAMERA_ASPECT_SITES_2,            0x7000ba91b0)
+GA_ADDR(CAMERA_ASPECT_SITES_3,            0x7000ba98bc)
+GA_ADDR(CAMERA_ASPECT_SITES_4,            0x7001a609f4)

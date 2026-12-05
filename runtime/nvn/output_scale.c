@@ -1158,6 +1158,7 @@ void output_scale_log(unsigned long long frame, double dw, double dh, const OutS
     psx = o->sx, psy = o->sy, pdw = dw, pdh = dh;
 }
 
+static volatile double g_shape;  // the last frame's shape (0: no frame yet)
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o) {
     double fit = fmin(dw / 1920.0, dh / 1080.0);
     static double forced = -1, wide_test = -1;
@@ -1213,4 +1214,14 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
         o->vw = 1920.0 * wide_test * f2; o->vh = 1080.0 * f2;
     }
     o->vx = (dw - o->vw) / 2; o->vy = (dh - o->vh) / 2;
+    g_shape = shape;
+}
+
+// The aspect Unity's cameras are given (tools/patches_dkcr.py: every write of Camera+0x4e0): 16:9 times the picture's
+// shape, so a wider picture shows more to the sides instead of stretching. Other aspects (a camera drawing into a
+// texture of its own shape) are left alone, and so is an aspect already widened.
+float rt_dkcr_aspect(float aspect) {
+    double shape = g_shape;
+    if (shape <= 0 || fabsf(aspect - 16.0f / 9.0f) > 0.01f) return aspect;
+    return (float)(aspect * shape);
 }
