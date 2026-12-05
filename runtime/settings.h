@@ -77,7 +77,7 @@ typedef struct {
     bool remember_window; // the window opens at the size it was closed at (runtime/paths.c rt_window_remember)
     int window_w, window_h; // that size, in points (0: none saved yet)
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language
-    int prompts;         // PROMPTS_*: button glyphs in our menus (auto = follow the controller SDL reports)
+    int prompts;         // PROMPTS_*: button glyphs in our menus and the game's (runtime/nvn/texpatch.c; auto = follow the controller SDL reports)
     // Button layout "Xbox / PlayStation": on Xbox / PlayStation pads the game's A and B swap (A on the bottom button; X / Y
     // keep the Switch's positions), and our menus confirm with the bottom button (runtime/ui/pad_nav.mm)
     bool face_by_label;

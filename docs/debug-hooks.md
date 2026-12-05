@@ -138,6 +138,8 @@ Use it with `LARECOMP_INPUT` (to get into a save) and `LARECOMP_SAVE_DIR` (so th
 | `LARECOMP_HOOKSHOT_LOG` | 1 | Log hookshot hits and each shot's direction before and after the 8-direction aim. |
 | `LARECOMP_BLUR_REMOVAL` | 0 / 1 | Override the blur removal setting. |
 | `LARECOMP_PROMPTS` | `xbox`, `playstation`, `nintendo`, other = auto | Force the button icon style. |
+| `LARECOMP_PROMPTS_UNTIL` | frame | `LARECOMP_PROMPTS` only until that frame, then the setting (tests a live change). |
+| `LARECOMP_TEXPATCH_ANY` | 1 | Redraw the game's button sheets even when their data hash isn't one we know (a new game release: the log prints each candidate's hash for `runtime/nvn/texpatch.c`). |
 | `LARECOMP_NO_BUFF` | 0 / 1 | Force the "no buff drops" option on or off. |
 | `LARECOMP_ESCAPE` | 0 / 1 | Force the Escape Bottle on or off (also in vanilla). |
 | `LARECOMP_HINT_SHEET` | 0 / 1 | Force the Hint Sheet on or off. |

@@ -1,0 +1,631 @@
+// The game's own button prompts in the controller's style: edits made to its button sheets as they are uploaded.
+// The labelling is LAS Recomp's (its texpatch.c, taken out with Link's Awakening's features): a known glyph keeps the
+// game's button shape and shading, only its label is redrawn (Xbox letters with a system font, PlayStation symbols as
+// simple geometry), and changed 4x4 blocks are re-encoded to the texture's own format.
+//
+// DKCR draws its prompts from two sheets (stored bottom row first, as Unity uploads textures): the controls sheet
+// (white buttons with a black ring: the menus' text, "PRESS L + R" on the title screen, the controls pages) and the
+// in-level sheet (grey buttons, the prompts drawn in levels). 1.1.0 has them as ASTC 4x4 (1008x1680, 1536x1536), 1.0.0
+// at half the size as BC3 (504x840, 768x768). They are recognised by size, format and the hash of their
+// data (k_sheets), so nothing of the game's is read here.
+// Each glyph's face is found by look inside its box: the largest light area not touching the box's edge, and the dark
+// pixels it encloses are the label.
+//
+// Labels follow the controller bindings (runtime/hle/bindings.c; by position unless remapped): each Switch button's
+// glyph names the controller button now driving it. Defaults: Switch A (east) = Xbox B / circle, B (south) = Xbox A /
+// cross, X (north) = Y / triangle, Y (west) = X / square; L / R = LB / RB, L1 / R1; ZL / ZR = LT / RT, L2 / R2;
+// Plus / Minus = Menu / View, Options / Create. Stick, d-pad and SL / SR glyphs stay.
+#include "texpatch.h"
+
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../input_bind.h"
+#include "../paths.h"
+#include "../platform.h"
+#include "../rt.h"
+#include "../settings.h"
+#include "astc.h"
+#include "bc.h"
+#include "tegra.h"
+
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "../../third_party/imgui/imstb_truetype.h"
+
+enum { R_A = 1, R_B, R_X, R_Y, R_L, R_R, R_ZL, R_ZR, R_PLUS, R_MINUS };
+enum { STYLE_NINTENDO, STYLE_XBOX, STYLE_PS };
+// labels: R_A..R_MINUS = the button that role is on by default; or these
+enum { L_LS = 32, L_RS, L_DUP, L_DDOWN, L_DLEFT, L_DRIGHT, L_OTHER };
+
+// A glyph: its face's box in the stored image (x0, y0 inclusive, x1, y1 exclusive; row 0 = the picture's bottom)
+typedef struct { uint16_t x0, y0, x1, y1; uint8_t role; } Glyph;
+typedef struct {
+    const char *name;
+    uint16_t w, h, format;  // (0x87: ASTC 4x4 sRGB, 0x48: BC3 sRGB)
+    uint64_t hash;          // FNV-1a of level 0's stored bytes
+    const Glyph *glyphs;    // (div: 2 for a half-size copy of a sheet's layout)
+    int nglyphs, div;
+} Sheet;
+
+static const Glyph k_controls[] = {
+    {43, 1554, 122, 1634, R_X},   {212, 1554, 292, 1634, R_Y},  {381, 1554, 460, 1634, R_B},  {551, 1554, 630, 1634, R_A},
+    {40, 1386, 122, 1469, R_ZL},  {210, 1386, 292, 1469, R_ZR}, {376, 1392, 460, 1463, R_L},  {546, 1392, 630, 1463, R_R},
+    {717, 1220, 796, 1300, R_PLUS}, {717, 884, 796, 964, R_MINUS},
+};
+static const Glyph k_level[] = {
+    {84, 1362, 170, 1448, R_X},   {340, 1362, 426, 1448, R_Y},  {596, 1362, 682, 1448, R_B},  {854, 1362, 940, 1448, R_A},
+    {82, 1102, 170, 1188, R_ZL},  {340, 1102, 428, 1188, R_ZR}, {597, 1109, 683, 1183, R_L},  {855, 1109, 940, 1183, R_R},
+    {1070, 286, 1156, 372, R_X},  {1212, 286, 1298, 372, R_Y},  // (the "X / Y" star)
+};
+static const Glyph k_level_v100[] = {  // (1.0.0's: the same grid at half the size, a Plus button in place of the star)
+    {42, 681, 85, 724, R_X},     {170, 681, 214, 724, R_Y},   {299, 681, 342, 724, R_B},   {427, 681, 471, 724, R_A},
+    {41, 551, 86, 595, R_ZL},    {171, 551, 215, 595, R_ZR},  {298, 554, 343, 592, R_L},   {427, 554, 472, 593, R_R},
+    {41, 295, 85, 338, R_PLUS},
+};
+#define GLYPHS(g) g, (int)(sizeof g / sizeof *g)
+static const Sheet k_sheets[] = {
+    {"controls sheet", 1008, 1680, 0x87, 0x32503bf9fe4b6548ull, GLYPHS(k_controls), 1},  // 1.1.0
+    {"level sheet", 1536, 1536, 0x87, 0xb465798f9cdda410ull, GLYPHS(k_level), 1},
+    {"controls sheet", 504, 840, 0x48, 0xf53e7271a685316cull, GLYPHS(k_controls), 2},  // 1.0.0
+    {"level sheet", 768, 768, 0x48, 0xb9e34a7fb692d297ull, GLYPHS(k_level_v100), 1},
+};
+#define NSHEETS ((int)(sizeof k_sheets / sizeof *k_sheets))
+
+static uint64_t fnv64(const uint8_t *p, uint64_t n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (uint64_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+
+static int identify(const NvnTexture *t) {
+    if (!t->addr || t->depth > 1) return -1;
+    for (int i = 0; i < NSHEETS; i++) {
+        const Sheet *s = &k_sheets[i];
+        if (t->width != s->w || t->height != s->h || t->format != s->format) continue;
+        LevelLayout l0 = tegra_level(&t->layout, 0);
+        uint64_t n = (uint64_t)l0.wb * l0.hb * 16;  // (level 0's blocks, stored)
+        uint64_t h = fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, n);
+        bool known = s->hash == h;
+        static int nlog;
+        if (nlog++ < 32) LOG("[texpatch] %s candidate (%ux%u, %u levels) hash %016llx: %s\n", s->name, t->width, t->height,
+                             t->levels, (unsigned long long)h, known ? "known" : "not known");
+        if (known || getenv("LARECOMP_TEXPATCH_ANY")) return i;
+    }
+    return -1;
+}
+
+int texpatch_marker(const NvnTexture *t) {
+    int id = identify(t);
+    return id >= 0 ? id + 1 : -1;
+}
+
+static int prompt_style(void) {
+    // LARECOMP_PROMPTS=nintendo|xbox|playstation: test override, until frame LARECOMP_PROMPTS_UNTIL (then the setting)
+    static int env = -2;
+    static long until;
+    if (env == -2) {
+        const char *e = getenv("LARECOMP_PROMPTS");
+        env = !e ? -1 : !strcmp(e, "xbox") ? PROMPTS_XBOX : !strcmp(e, "playstation") ? PROMPTS_PLAYSTATION :
+              !strcmp(e, "nintendo") ? PROMPTS_NINTENDO : PROMPTS_AUTO;
+        until = getenv("LARECOMP_PROMPTS_UNTIL") ? atol(getenv("LARECOMP_PROMPTS_UNTIL")) : -1;
+    }
+    extern uint64_t renderer_present_count(void);
+    int p = env >= 0 && (until < 0 || (long)renderer_present_count() < until) ? env : g_settings.prompts;
+    if (p == PROMPTS_XBOX) return STYLE_XBOX;
+    if (p == PROMPTS_PLAYSTATION) return STYLE_PS;
+    if (p == PROMPTS_NINTENDO) return STYLE_NINTENDO;
+#if PLAT_TOUCH
+    // (Auto: while the on-screen controls are up the player presses those - Switch letters - not the controller's)
+    extern bool touch_visible(void);  // runtime/ui/mobile/touch_controls.mm
+    if (touch_visible()) return STYLE_NINTENDO;
+#endif
+    extern int input_pad_family(void);  // runtime/hle/input.c: the controller SDL reports
+    int f = input_pad_family();
+    return f == 1 ? STYLE_XBOX : f == 2 ? STYLE_PS : STYLE_NINTENDO;
+}
+
+// The label a glyph of `role` gets: whichever button is bound to that Switch input now
+static int prompt_label(int role) {
+    static const int8_t slot[] = {[R_A] = BIND_A, [R_B] = BIND_B, [R_X] = BIND_X, [R_Y] = BIND_Y, [R_L] = BIND_L,
+                                  [R_R] = BIND_R, [R_ZL] = BIND_ZL, [R_ZR] = BIND_ZR, [R_PLUS] = BIND_PLUS,
+                                  [R_MINUS] = BIND_MINUS};
+    if (role < R_A || role > R_MINUS) return role;
+    switch (bind_prompt_host(slot[role])) {
+    case 1 /* east */: return R_A;
+    case 0 /* south */: return R_B;
+    case 3 /* north */: return R_X;
+    case 2 /* west */: return R_Y;
+    case 9 /* left shoulder */: return R_L;
+    case 10 /* right shoulder */: return R_R;
+    case PADB_LTRIGGER: return R_ZL;
+    case PADB_RTRIGGER: return R_ZR;
+    case 6 /* start */: return R_PLUS;
+    case 4 /* back */: return R_MINUS;
+    case 7: return L_LS;
+    case 8: return L_RS;
+    case 11: return L_DUP;
+    case 12: return L_DDOWN;
+    case 13: return L_DLEFT;
+    case 14: return L_DRIGHT;
+    default: return L_OTHER;
+    }
+}
+
+static uint32_t labels_hash(void) {
+    uint32_t h = 0;
+    for (int r = R_A; r <= R_MINUS; r++) h = h * 41 + (uint32_t)(prompt_label(r) - r + 64);
+    return h;
+}
+
+// (a Nintendo-style glyph is only redrawn when its button was remapped)
+static bool restyled(int role, int style) { return style != STYLE_NINTENDO || prompt_label(role) != role; }
+
+uint32_t texpatch_generation(void) {  // (a rebind re-uploads the sheets, like a style change)
+    return 1 + (uint32_t)prompt_style() + (labels_hash() << 2);
+}
+
+// ------------------------------------------------------------------ block encoders (BC3, ASTC 4x4)
+static void bc4_encode(const uint8_t v[16], uint8_t *b) {
+    int lo = 255, hi = 0;
+    for (int i = 0; i < 16; i++) { if (v[i] < lo) lo = v[i]; if (v[i] > hi) hi = v[i]; }
+    uint64_t bits = 0;
+    if (hi == lo) { b[0] = b[1] = (uint8_t)hi; }
+    else {
+        int pal[8] = {hi, lo};
+        for (int i = 1; i < 7; i++) pal[i + 1] = ((7 - i) * hi + i * lo + 3) / 7;
+        b[0] = (uint8_t)hi; b[1] = (uint8_t)lo;
+        for (int i = 0; i < 16; i++) {
+            int best = 0, be = 1 << 30;
+            for (int k = 0; k < 8; k++) { int e = abs(pal[k] - v[i]); if (e < be) { be = e; best = k; } }
+            bits |= (uint64_t)best << (3 * i);
+        }
+    }
+    for (int i = 0; i < 6; i++) b[2 + i] = (uint8_t)(bits >> (8 * i));
+}
+
+static void rgb565(uint16_t c, int o[3]) {
+    int r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+    o[0] = r << 3 | r >> 2; o[1] = g << 2 | g >> 4; o[2] = b << 3 | b >> 2;
+}
+
+static uint16_t to565(const uint8_t *p) { return (uint16_t)((p[0] >> 3) << 11 | (p[1] >> 2) << 5 | p[2] >> 3); }
+
+static void bc1_encode4(const uint8_t px[16][4], uint8_t *b) {  // (BC3's colour: always the 4-colour mode)
+    int bi = 0, bj = 0, bd = -1;  // the two most distant colours of the block as endpoints
+    for (int i = 0; i < 16; i++)
+        for (int j = i + 1; j < 16; j++) {
+            int d = 0;
+            for (int k = 0; k < 3; k++) d += (px[i][k] - px[j][k]) * (px[i][k] - px[j][k]);
+            if (d > bd) { bd = d; bi = i; bj = j; }
+        }
+    uint16_t c0 = to565(px[bi]), c1 = to565(px[bj]);
+    if (c0 < c1) { uint16_t t = c0; c0 = c1; c1 = t; }
+    int c[4][3];
+    rgb565(c0, c[0]); rgb565(c1, c[1]);
+    for (int k = 0; k < 3; k++) { c[2][k] = (2 * c[0][k] + c[1][k]) / 3; c[3][k] = (c[0][k] + 2 * c[1][k]) / 3; }
+    uint32_t idx = 0;
+    for (int i = 0; i < 16; i++) {
+        int best = 0, be = 1 << 30;
+        for (int s = 0; s < 4; s++) {
+            int e = 0;
+            for (int k = 0; k < 3; k++) e += (c[s][k] - px[i][k]) * (c[s][k] - px[i][k]);
+            if (e < be) { be = e; best = s; }
+        }
+        idx |= (uint32_t)best << (2 * i);
+    }
+    b[0] = (uint8_t)c0; b[1] = (uint8_t)(c0 >> 8); b[2] = (uint8_t)c1; b[3] = (uint8_t)(c1 >> 8);
+    for (int i = 0; i < 4; i++) b[4 + i] = (uint8_t)(idx >> (8 * i));
+}
+
+// One endpoint pair (the block's two most different texels), 2-bit weights (block mode 0x42: 11 + 2 + 4 + 64 endpoint
+// + 32 weight bits). Only blocks we change are re-encoded.
+static void put_bits(uint8_t *b, int at, int n, uint32_t v) {
+    for (int i = 0; i < n; i++) if (v >> i & 1) b[(at + i) >> 3] |= (uint8_t)(1 << ((at + i) & 7));
+}
+
+static void astc_encode4(const uint8_t px[16][4], bool srgb, uint8_t *b) {
+    int bi = 0, bj = 0, bd = -1;
+    for (int i = 0; i < 16; i++)
+        for (int j = i + 1; j < 16; j++) {
+            int d = 0;
+            for (int k = 0; k < 4; k++) d += (px[i][k] - px[j][k]) * (px[i][k] - px[j][k]);
+            if (d > bd) { bd = d; bi = i; bj = j; }
+        }
+    const uint8_t *e0 = px[bi], *e1 = px[bj];
+    if (e1[0] + e1[1] + e1[2] < e0[0] + e0[1] + e0[2]) { const uint8_t *t = e0; e0 = e1; e1 = t; }  // (no blue contraction)
+    memset(b, 0, 16);
+    put_bits(b, 0, 11, 0x42);
+    put_bits(b, 13, 4, 12);
+    for (int k = 0; k < 4; k++) { put_bits(b, 17 + 16 * k, 8, e0[k]); put_bits(b, 25 + 16 * k, 8, e1[k]); }
+    static const int wq[4] = {0, 21, 43, 64};
+    for (int i = 0; i < 16; i++) {
+        int best = 0, be = 1 << 30;
+        for (int q = 0; q < 4; q++) {
+            int e = 0;
+            for (int k = 0; k < 4; k++) {
+                int c0 = srgb && k < 3 ? (e0[k] << 8 | 0x80) : e0[k] * 257, c1 = srgb && k < 3 ? (e1[k] << 8 | 0x80) : e1[k] * 257;
+                int v = ((c0 * (64 - wq[q]) + c1 * wq[q] + 32) >> 6) >> 8;
+                e += (v - px[i][k]) * (v - px[i][k]);
+            }
+            if (e < be) { be = e; best = q; }
+        }
+        if (best & 1) b[(127 - 2 * i) >> 3] |= (uint8_t)(1 << ((127 - 2 * i) & 7));  // weights: bit-reversed from the top
+        if (best & 2) b[(126 - 2 * i) >> 3] |= (uint8_t)(1 << ((126 - 2 * i) & 7));
+    }
+}
+
+// ------------------------------------------------------------------ labels
+static stbtt_fontinfo g_font;
+static bool g_font_ok;
+static uint8_t *g_font_data;
+
+static void try_font(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    g_font_data = malloc((size_t)n);
+    if (fread(g_font_data, 1, (size_t)n, f) == (size_t)n && stbtt_InitFont(&g_font, g_font_data, stbtt_GetFontOffsetForIndex(g_font_data, 0)))
+        g_font_ok = true;
+    else { free(g_font_data); g_font_data = NULL; }
+    fclose(f);
+}
+
+static void load_font(void) {  // a bold system font for the letters (none of the game's fonts are needed)
+    static const char *const paths[] = {
+        "/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/Library/Fonts/Arial Bold.ttf", "C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/segoeuib.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    };
+    for (unsigned i = 0; i < sizeof paths / sizeof *paths && !g_font_ok; i++) try_font(paths[i]);
+    char own[1100];  // none of the system's: the bundled DejaVu Sans Bold (third_party/fonts/DejaVu, in every release)
+    if (!g_font_ok && rt_resource("DejaVuSans-Bold.ttf", "third_party/fonts/DejaVu/DejaVuSans-Bold.ttf", own, sizeof own)) try_font(own);
+    if (!g_font_ok) LOG("[texpatch] no system font for the button letters: Xbox letters stay Nintendo's\n");
+}
+
+#define CV 256  // label canvas (drawn large, then fitted into the glyph)
+
+static float sat(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static float seg_dist(float px, float py, float ax, float ay, float bx, float by) {
+    float vx = bx - ax, vy = by - ay, wx = px - ax, wy = py - ay;
+    float t = sat((wx * vx + wy * vy) / (vx * vx + vy * vy + 1e-6f));
+    float dx = wx - t * vx, dy = wy - t * vy;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+typedef struct { float ax, ay, bx, by; } Seg;
+
+static void draw_segs(float *cv, const Seg *s, int n, float r) {  // round-capped strokes
+    for (int y = 0; y < CV; y++)
+        for (int x = 0; x < CV; x++) {
+            float d = 1e9f;
+            for (int i = 0; i < n; i++) { float e = seg_dist(x + 0.5f, y + 0.5f, s[i].ax, s[i].ay, s[i].bx, s[i].by); if (e < d) d = e; }
+            float a = sat(r - d + 0.5f);
+            if (a > cv[y * CV + x]) cv[y * CV + x] = a;
+        }
+}
+
+static void draw_ring(float *cv, float cx, float cy, float rad, float th) {
+    for (int y = 0; y < CV; y++)
+        for (int x = 0; x < CV; x++) {
+            float d = hypotf(x + 0.5f - cx, y + 0.5f - cy);
+            float a = sat(th / 2 - fabsf(d - rad) + 0.5f);
+            if (a > cv[y * CV + x]) cv[y * CV + x] = a;
+        }
+}
+
+static void draw_rect(float *cv, float x0, float y0, float x1, float y1, float th) {
+    Seg s[4] = {{x0, y0, x1, y0}, {x1, y0, x1, y1}, {x1, y1, x0, y1}, {x0, y1, x0, y0}};
+    draw_segs(cv, s, 4, th / 2);
+}
+
+static bool draw_text(float *cv, const char *text) {
+    if (!g_font_ok) return false;
+    float sc = stbtt_ScaleForPixelHeight(&g_font, 200);
+    float x = 8;
+    for (const char *p = text; *p; p++) {
+        int adv, lsb, x0, y0, x1, y1;
+        stbtt_GetCodepointHMetrics(&g_font, *p, &adv, &lsb);
+        stbtt_GetCodepointBitmapBox(&g_font, *p, sc, sc, &x0, &y0, &x1, &y1);
+        int w = x1 - x0, h = y1 - y0, ox = (int)x + x0, oy = 200 + y0;
+        if (w > 0 && h > 0) {
+            unsigned char *bm = malloc((size_t)w * h);
+            stbtt_MakeCodepointBitmap(&g_font, bm, w, h, w, sc, sc, *p);
+            for (int yy = 0; yy < h; yy++)
+                for (int xx = 0; xx < w; xx++) {
+                    int X = ox + xx, Y = oy + yy;
+                    if (X >= 0 && X < CV && Y >= 0 && Y < CV) { float a = bm[yy * w + xx] / 255.0f; if (a > cv[Y * CV + X]) cv[Y * CV + X] = a; }
+                }
+            free(bm);
+        }
+        x += adv * sc;
+        if (p[1]) x += stbtt_GetCodepointKernAdvance(&g_font, p[0], p[1]) * sc;
+    }
+    return true;
+}
+
+// The new label `role` (R_* / L_*, canvas coverage). symbol = true: a square pictogram (fitted by its size, not cap
+// height).
+static bool draw_label(int role, int style, float *cv, bool *symbol) {
+    memset(cv, 0, sizeof(float) * CV * CV);
+    *symbol = role == R_PLUS || role == R_MINUS || (style == STYLE_PS && role <= R_Y) || role >= L_DUP;
+    if (role >= L_DUP && role <= L_DRIGHT) {  // d-pad: an arrow (drawn pointing up, then turned)
+        static const float up[3][4] = {{128, 228, 128, 40}, {128, 34, 46, 116}, {128, 34, 210, 116}};
+        Seg s[3];
+        for (int i = 0; i < 3; i++) {
+            float p[4];
+            for (int k = 0; k < 4; k += 2) {
+                float x = up[i][k] - 128, y = up[i][k + 1] - 128;
+                float rx = role == L_DUP ? x : role == L_DDOWN ? -x : role == L_DLEFT ? y : -y;
+                float ry = role == L_DUP ? y : role == L_DDOWN ? -y : role == L_DLEFT ? -x : x;
+                p[k] = rx + 128, p[k + 1] = ry + 128;
+            }
+            s[i] = (Seg){p[0], p[1], p[2], p[3]};
+        }
+        draw_segs(cv, s, 3, 16);
+        return true;
+    }
+    if (role == L_OTHER) { draw_ring(cv, 128, 128, 40, 80); return true; }  // a paddle / extra button: a dot
+    if (role == L_LS || role == L_RS)
+        return draw_text(cv, style == STYLE_PS ? (role == L_LS ? "L3" : "R3") : (role == L_LS ? "LS" : "RS"));
+    if (style == STYLE_NINTENDO && role == R_PLUS) {
+        Seg s[2] = {{128, 40, 128, 216}, {40, 128, 216, 128}};
+        draw_segs(cv, s, 2, 18);
+        return true;
+    }
+    if (style == STYLE_NINTENDO && role == R_MINUS) {
+        Seg s[1] = {{40, 128, 216, 128}};
+        draw_segs(cv, s, 1, 18);
+        return true;
+    }
+    if (role == R_PLUS) {  // Menu / Options: three bars
+        Seg s[3] = {{48, 64, 208, 64}, {48, 128, 208, 128}, {48, 192, 208, 192}};
+        draw_segs(cv, s, 3, 15);
+        return true;
+    }
+    if (role == R_MINUS) {
+        if (style == STYLE_XBOX) {  // View: two overlapping windows
+            draw_rect(cv, 92, 40, 220, 140, 22);
+            for (int y = 104; y < 228; y++) for (int x = 24; x < 164; x++) cv[y * CV + x] = 0;  // (front window hides the back)
+            draw_rect(cv, 36, 116, 152, 216, 22);
+        } else {  // Create / Share: three rays
+            Seg s[3] = {{128, 40, 128, 140}, {48, 92, 104, 164}, {208, 92, 152, 164}};
+            draw_segs(cv, s, 3, 15);
+            Seg d[1] = {{128, 206, 128, 206}};
+            draw_segs(cv, d, 1, 20);
+        }
+        return true;
+    }
+    if (style == STYLE_PS && role <= R_Y) {
+        if (role == R_A) draw_ring(cv, 128, 128, 96, 26);  // east: circle
+        else if (role == R_B) { Seg s[2] = {{44, 44, 212, 212}, {212, 44, 44, 212}}; draw_segs(cv, s, 2, 14); }  // south: cross
+        else if (role == R_X) { Seg s[3] = {{128, 30, 226, 200}, {226, 200, 30, 200}, {30, 200, 128, 30}}; draw_segs(cv, s, 3, 13); }  // north: triangle
+        else draw_rect(cv, 44, 44, 212, 212, 26);  // west: square
+        return true;
+    }
+    static const char *const xbox[] = {"", "B", "A", "Y", "X", "LB", "RB", "LT", "RT"};
+    static const char *const ps[] = {"", "", "", "", "", "L1", "R1", "L2", "R2"};
+    static const char *const nin[] = {"", "A", "B", "X", "Y", "L", "R", "ZL", "ZR"};
+    if (role > R_ZR) return false;
+    return draw_text(cv, style == STYLE_XBOX ? xbox[role] : style == STYLE_PS ? ps[role] : nin[role]);
+}
+
+static int luma(const uint8_t *p) { return (p[0] * 3 + p[1] * 6 + p[2]) / 10; }
+
+// Relabel one glyph of the sheet image (W wide, RGBA8, stored upside down): g's face box, widened by a margin so the
+// face doesn't touch the edge. The face (F) is the largest light area inside not touching the edge; the label (Lb) is
+// what F encloses. The label and its fringe are painted over from the face's own shading along each row (the faces
+// are shaded top to bottom), then the new label is composited in the old one's colour.
+static void relabel(uint8_t *img, int W, int H, const Glyph *g, int div, int style, uint8_t *dirty, int bw) {
+    int M = 6 / div;
+    int x0 = g->x0 / div - M, y0 = g->y0 / div - M, x1 = (g->x1 + div - 1) / div + M, y1 = (g->y1 + div - 1) / div + M;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > W) x1 = W;
+    if (y1 > H) y1 = H;
+    int w = x1 - x0, h = y1 - y0, n = w * h;
+    uint8_t *px = malloc((size_t)n * 4), *S = calloc((size_t)n, 1),
+            *Lb = calloc((size_t)n, 1), *R = calloc((size_t)n, 1);
+    uint16_t *id = calloc((size_t)n, sizeof *id);
+    int *stack = malloc(sizeof(int) * (size_t)n * 4);
+    float *cv = malloc(sizeof(float) * CV * CV);
+    for (int y = 0; y < h; y++) memcpy(px + y * w * 4, img + ((y1 - 1 - y) * W + x0) * 4, (size_t)w * 4);  // (upright)
+    // light areas: number them, keep the largest not touching the edge
+    int nid = 0, best = 0, best_n = 0;
+    for (int i = 0; i < n; i++) {
+        if (id[i] || luma(px + i * 4) <= 100 || px[i * 4 + 3] <= 127) continue;
+        if (nid == 65535) goto done;
+        int me = ++nid, cnt = 0, sp = 0;
+        bool edge = false;
+        id[i] = (uint16_t)me, stack[sp++] = i;
+        while (sp) {
+            int j = stack[--sp], x = j % w, y = j / w;
+            cnt++;
+            edge |= x == 0 || y == 0 || x == w - 1 || y == h - 1;
+            const int nb[4] = {x > 0 ? j - 1 : -1, x < w - 1 ? j + 1 : -1, y > 0 ? j - w : -1, y < h - 1 ? j + w : -1};
+            for (int k = 0; k < 4; k++)
+                if (nb[k] >= 0 && !id[nb[k]] && luma(px + nb[k] * 4) > 100 && px[nb[k] * 4 + 3] > 127) {
+                    id[nb[k]] = (uint16_t)me;
+                    stack[sp++] = nb[k];
+                }
+        }
+        if (!edge && cnt > best_n) { best_n = cnt; best = me; }
+    }
+    if (best_n < 400 / (div * div)) goto done;
+    // S: the face and what it encloses (not reachable from the edge without crossing the face)
+    {
+        uint8_t *out = calloc((size_t)n, 1);
+        int sp = 0;
+        for (int i = 0; i < n; i++) {
+            int x = i % w, y = i / w;
+            if ((x == 0 || y == 0 || x == w - 1 || y == h - 1) && id[i] != best) { out[i] = 1; stack[sp++] = i; }
+        }
+        while (sp) {
+            int j = stack[--sp], x = j % w, y = j / w;
+            const int nb[4] = {x > 0 ? j - 1 : -1, x < w - 1 ? j + 1 : -1, y > 0 ? j - w : -1, y < h - 1 ? j + w : -1};
+            for (int k = 0; k < 4; k++)
+                if (nb[k] >= 0 && !out[nb[k]] && id[nb[k]] != best) { out[nb[k]] = 1; stack[sp++] = nb[k]; }
+        }
+        for (int i = 0; i < n; i++) { S[i] = !out[i]; Lb[i] = S[i] && id[i] != best; }
+        free(out);
+    }
+    int sx0 = w, sy0 = h, sx1 = -1, sy1 = -1, lx0 = w, ly0 = h, lx1 = -1, ly1 = -1;
+    float lab[4] = {0};
+    int nl = 0;
+    for (int i = 0; i < n; i++) {
+        int x = i % w, y = i / w;
+        if (S[i]) { if (x < sx0) sx0 = x; if (x > sx1) sx1 = x; if (y < sy0) sy0 = y; if (y > sy1) sy1 = y; }
+        if (!Lb[i]) continue;
+        if (x < lx0) lx0 = x;
+        if (x > lx1) lx1 = x;
+        if (y < ly0) ly0 = y;
+        if (y > ly1) ly1 = y;
+        if (luma(px + i * 4) < 80) { for (int k = 0; k < 4; k++) lab[k] += px[i * 4 + k]; nl++; }
+    }
+    if (lx1 < 0 || !nl) goto done;
+    for (int k = 0; k < 4; k++) lab[k] /= nl;
+    // painted over: the label, and face pixels within 2 of it (its anti-aliased fringe) that aren't at the face's edge
+    for (int i = 0; i < n; i++) {
+        if (!S[i]) continue;
+        int x = i % w, y = i / w, near = Lb[i], in = 1;
+        for (int dy = -2; dy <= 2 && !near; dy++)
+            for (int dx = -2; dx <= 2 && !near; dx++) {
+                int xx = x + dx, yy = y + dy;
+                near = xx >= 0 && yy >= 0 && xx < w && yy < h && Lb[yy * w + xx];
+            }
+        for (int dy = -1; dy <= 1 && in; dy++)
+            for (int dx = -1; dx <= 1 && in; dx++) {
+                int xx = x + dx, yy = y + dy;
+                in = xx >= 0 && yy >= 0 && xx < w && yy < h && S[yy * w + xx];
+            }
+        R[i] = (uint8_t)(near && (in || Lb[i]));
+    }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            if (!R[y * w + x]) continue;
+            int l = x, r = x;
+            while (l >= 0 && (!S[y * w + l] || R[y * w + l])) { if (!S[y * w + l]) { l = -1; break; } l--; }
+            while (r < w && (!S[y * w + r] || R[y * w + r])) { if (!S[y * w + r]) { r = w; break; } r++; }
+            uint8_t *p = px + (y * w + x) * 4;
+            if (l >= 0 && r < w) {
+                float t = (float)(x - l) / (float)(r - l);
+                for (int k = 0; k < 4; k++) p[k] = (uint8_t)lroundf(px[(y * w + l) * 4 + k] * (1 - t) + px[(y * w + r) * 4 + k] * t);
+            } else if (l >= 0 || r < w) {
+                memcpy(p, px + (y * w + (l >= 0 ? l : r)) * 4, 4);
+            } else {  // (no face on this row beside it: the nearest one above or below)
+                for (int d = 1; d < h; d++) {
+                    int yy = y - d >= 0 && S[(y - d) * w + x] && !R[(y - d) * w + x] ? y - d :
+                             y + d < h && S[(y + d) * w + x] && !R[(y + d) * w + x] ? y + d : -1;
+                    if (yy >= 0) { memcpy(p, px + (yy * w + x) * 4, 4); break; }
+                }
+            }
+        }
+    {
+        bool symbol;
+        int role = g->role;
+        if (!draw_label(prompt_label(role), style, cv, &symbol)) goto done;
+        // fit the new label: text at the old label's height (narrower than the face), symbols by the old label's size
+        int cx0 = CV, cy0 = CV, cx1 = -1, cy1 = -1;
+        for (int i = 0; i < CV * CV; i++)
+            if (cv[i] > 0.02f) {
+                int x = i % CV, y = i / CV;
+                if (x < cx0) cx0 = x;
+                if (x > cx1) cx1 = x;
+                if (y < cy0) cy0 = y;
+                if (y > cy1) cy1 = y;
+            }
+        if (cx1 < 0) goto done;
+        float lw = (float)(lx1 - lx0 + 1), lh = (float)(ly1 - ly0 + 1), iw = (float)(sx1 - sx0 + 1), ih = (float)(sy1 - sy0 + 1);
+        float cw = (float)(cx1 - cx0 + 1), ch = (float)(cy1 - cy0 + 1);
+        float tcx = (lx0 + lx1 + 1) / 2.0f, tcy = (ly0 + ly1 + 1) / 2.0f, th;
+        if (symbol) {
+            float s = fmaxf(lw, lh);
+            if (role == R_PLUS || role == R_MINUS) s = lw;  // ("-" has almost no height)
+            s = fminf(s, fminf(iw, ih) * 0.62f);
+            th = s * ch / fmaxf(cw, ch);
+            tcx = (sx0 + sx1 + 1) / 2.0f, tcy = (sy0 + sy1 + 1) / 2.0f;
+        } else {
+            th = role == R_PLUS || role == R_MINUS ? fminf(lw, ih * 0.6f) : lh;  // (remapped Plus / Minus: by "+"'s width)
+            if (th * cw / ch > iw * 0.72f) th = iw * 0.72f * ch / cw;
+        }
+        float tw = th * cw / ch, k = ch / th;  // canvas pixels per glyph pixel
+        float bx0 = tcx - tw / 2, by0 = tcy - th / 2;
+        for (int y = (int)floorf(by0); y <= (int)ceilf(by0 + th); y++)
+            for (int x = (int)floorf(bx0); x <= (int)ceilf(bx0 + tw); x++) {
+                if (x < 0 || y < 0 || x >= w || y >= h || !S[y * w + x]) continue;
+                float a = 0;  // 4x4 samples of the canvas over this pixel
+                for (int sy = 0; sy < 4; sy++)
+                    for (int sx = 0; sx < 4; sx++) {
+                        float u = cx0 + (x + (sx + 0.5f) / 4 - bx0) * k, v = cy0 + (y + (sy + 0.5f) / 4 - by0) * k;
+                        int iu = (int)u, iv = (int)v;
+                        if (iu >= cx0 && iv >= cy0 && iu <= cx1 && iv <= cy1) a += cv[iv * CV + iu];
+                    }
+                a /= 16;
+                if (a <= 0) continue;
+                uint8_t *p = px + (y * w + x) * 4;
+                for (int c = 0; c < 4; c++) p[c] = (uint8_t)lroundf(p[c] + (lab[c] - p[c]) * a);
+            }
+    }
+    // write back (stored upside down), marking changed blocks
+    for (int y = 0; y < h; y++) {
+        int sy = y1 - 1 - y;
+        uint8_t *d = img + (sy * W + x0) * 4;
+        for (int x = 0; x < w; x++)
+            if (memcmp(d + x * 4, px + (y * w + x) * 4, 4)) {
+                memcpy(d + x * 4, px + (y * w + x) * 4, 4);
+                dirty[(sy / 4) * bw + (x0 + x) / 4] = 1;
+            }
+    }
+done:
+    free(px); free(S); free(Lb); free(R); free(id); free(stack); free(cv);
+}
+
+void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
+    if (id < 0 || id >= NSHEETS || lv) return;
+    const Sheet *s = &k_sheets[id];
+    if (s->w != w || s->h != h) return;
+    int style = prompt_style();
+    bool any = false;
+    for (int i = 0; i < s->nglyphs; i++) any |= restyled(s->glyphs[i].role, style);
+    if (!any) return;  // (the game's own look)
+    static pthread_once_t font_once = PTHREAD_ONCE_INIT;
+    pthread_once(&font_once, load_font);
+    bool srgb = true, astc = s->format == 0x87;
+    uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    uint8_t *lin = malloc((size_t)bw * bh * 16), *img = malloc((size_t)w * h * 4), *dirty = calloc((size_t)bw * bh, 1);
+    for (uint32_t y = 0; y < bh; y++) memcpy(lin + (size_t)y * bw * 16, blocks + (size_t)y * row, bw * 16);
+    if (astc) astc_decode_ldr(lin, w, h, 4, 4, srgb, img);
+    else bc_decode(BC3, lin, w, h, img);
+    for (int i = 0; i < s->nglyphs; i++)
+        if (restyled(s->glyphs[i].role, style)) relabel(img, (int)w, (int)h, &s->glyphs[i], s->div, style, dirty, (int)bw);
+    int nd = 0;
+    for (uint32_t by = 0; by < bh; by++)
+        for (uint32_t bx = 0; bx < bw; bx++) {
+            if (!dirty[by * bw + bx]) continue;
+            uint8_t px[16][4];
+            for (int i = 0; i < 16; i++) {
+                uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                if (x >= w) x = w - 1;
+                if (y >= h) y = h - 1;
+                memcpy(px[i], img + ((size_t)y * w + x) * 4, 4);
+            }
+            uint8_t *b = blocks + (size_t)by * row + bx * 16;
+            if (astc) astc_encode4(px, srgb, b);
+            else {
+                uint8_t a[16];
+                for (int i = 0; i < 16; i++) a[i] = px[i][3];
+                bc4_encode(a, b), bc1_encode4(px, b + 8);
+            }
+            nd++;
+        }
+    static int nlog;
+    if (nlog++ < 16) LOG("[texpatch] %s: prompts redrawn (%s style, %d blocks)\n", s->name,
+                         style == STYLE_XBOX ? "Xbox" : style == STYLE_PS ? "PlayStation" : "Nintendo", nd);
+    free(lin), free(img), free(dirty);
+}
