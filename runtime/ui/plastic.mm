@@ -29,7 +29,7 @@ const PlasticTheme &plastic_theme(void) {
     static bool init;
     if (!init) {
         init = true;
-        // DKCR Recomp's jungle look (our own art, drawn by the shader; user 2026-12-05: a wooden notice board): a
+        // Unbarreled's jungle look (our own art, drawn by the shader; user 2026-12-05: a wooden notice board): a
         // board of dark wooden planks in a light wooden frame tied with rope at the corners, the page's title on a
         // wooden sign nailed over the frame in chunky orange letters (plastic_sign); rows are words on the board,
         // orange, the selected one white on a darker band; buttons and tabs wooden planks with a teal zig-zag trim

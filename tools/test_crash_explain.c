@@ -37,7 +37,7 @@ static const char *const not_drivers[] = {
     "/home/rigdon/libvulkan_builds/dkcrgame.so",
     "/mnt/vulkan.games/dkcrgame.so",
     "C:\\Users\\Sam\\Desktop\\LAS Recomp\\extracted\\dkcrgame.dll",
-    "/home/rigdon/LAS Recomp/dkcrrecomp",
+    "/home/rigdon/LAS Recomp/unbarreled",
     "/usr/lib/libvulkan.so.1",           // the Vulkan loader, not a driver
     "/system/lib64/libvulkan.so",
     "C:\\Windows\\System32\\vulkan-1.dll",

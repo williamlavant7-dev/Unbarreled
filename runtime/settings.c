@@ -21,19 +21,20 @@
 
 #define SETTINGS_FILE settings_file()
 
-// LARECOMP_SETTINGS=<path>: another settings file (test runs never touch the player's dkcrrecomp.ini). A data folder
-// from before the rename has larecomp.ini: it becomes dkcrrecomp.ini the first time the settings are read.
+// LARECOMP_SETTINGS=<path>: another settings file (test runs never touch the player's unbarreled.ini). A data folder
+// from before a rename has dkcrrecomp.ini (DKCR Recomp) or larecomp.ini (LAS Recomp): it becomes unbarreled.ini the first
+// time the settings are read.
 static const char *settings_file(void) {
     const char *e = getenv("LARECOMP_SETTINGS");
     if (e && *e) return e;
     static bool moved;
     if (!moved) {
         moved = true;
-        FILE *f = fopen("dkcrrecomp.ini", "r");
+        FILE *f = fopen("unbarreled.ini", "r");
         if (f) fclose(f);
-        else rename("larecomp.ini", "dkcrrecomp.ini");
+        else if (rename("dkcrrecomp.ini", "unbarreled.ini") != 0) rename("larecomp.ini", "unbarreled.ini");
     }
-    return "dkcrrecomp.ini";
+    return "unbarreled.ini";
 }
 
 const char *const g_screen_filters[N_SCREEN_FILTERS] = {LN("Off"), LN("Game Boy"), LN("Game Boy Color"),
@@ -398,7 +399,7 @@ void settings_mod_set(const char *name, bool on) {
 
 void settings_save(void) {
 #if PLAT_TOUCH
-    // Written to larecomp.ini.tmp, then put in its place: a phone ends apps in the background at any moment (the app
+    // Written to unbarreled.ini.tmp, then put in its place: a phone ends apps in the background at any moment (the app
     // saves then too: vulkan/device.c), and a file cut short there lost every setting. One writer at a time. (From
     // Nycolazs's LASRecomp-Android-Plus via mamcjr's LASRecompAndroid, MIT.)
     static atomic_flag lock = ATOMIC_FLAG_INIT;
@@ -411,7 +412,7 @@ void settings_save(void) {
     FILE *f = fopen(SETTINGS_FILE, "w");
     if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
 #endif
-    fprintf(f, "# DKCR Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
+    fprintf(f, "# Unbarreled settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     fprintf(f, "volume = %.2f\n", g_settings.volume);

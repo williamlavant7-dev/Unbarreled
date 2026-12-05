@@ -97,7 +97,7 @@ static bool writable(const char *dir) {
 
 static void fail(const char *msg) {
     fprintf(stderr, "%s\n", msg);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "DKCR Recomp", msg, NULL);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Unbarreled", msg, NULL);
     exit(1);
 }
 
@@ -110,8 +110,9 @@ bool rt_dev_mode(void) { return g_dev; }
 #define NOTE_FROM ".lasrecomp_move_from"        // in a move's destination: the old folder, still to be emptied
 #define MARK_PARTIAL ".lasrecomp_incomplete"    // in a move's destination until its copy was checked
 // What a data folder holds (and a move takes along). Logs stay where they are.
-static const char *const DATA_ENTRIES[] = {"save", "rando", "dkcrrecomp.ini", "larecomp.ini", "fonts",
-                                           "gamecontrollerdb.txt", "cache", "extracted"};  // (larecomp.ini: before the rename)
+static const char *const DATA_ENTRIES[] = {"save", "rando", "unbarreled.ini", "dkcrrecomp.ini", "larecomp.ini", "fonts",
+                                           "gamecontrollerdb.txt", "cache", "extracted"};  // (dkcrrecomp / larecomp.ini:
+                                                                                           //  before the renames)
 #define N_ENTRIES (sizeof DATA_ENTRIES / sizeof *DATA_ENTRIES)
 static char g_home[1024];  // the platform's folder (where POINTER_FILE lives)
 
@@ -329,6 +330,57 @@ static void finish_moves(const char *root, void (*progress)(int, double)) {
     }
 }
 
+#ifdef _WIN32
+// Renamed from DKCR Recomp: a release unzipped into a new "Unbarreled" folder beside the old "DKCR Recomp" one starts
+// without saves. The first start there copies the old folder's saves and settings in (copied, not linked or moved: the
+// old folder stays as it was; settings.c renames its dkcrrecomp.ini).
+static bool copy_plain(const char *s, const char *d) {
+    if (is_dir(s)) {
+        if (mkdir(d, 0755) != 0 && !is_dir(d)) return false;
+        DIR *dir = opendir(s);
+        if (!dir) return false;
+        bool ok = true;
+        struct dirent *e;
+        while (ok && (e = readdir(dir))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            char cs[1400], cd[1400];
+            join(cs, sizeof cs, s, e->d_name);
+            join(cd, sizeof cd, d, e->d_name);
+            ok = copy_plain(cs, cd);
+        }
+        closedir(dir);
+        return ok;
+    }
+    FILE *in = fopen(s, "rb"), *out = in ? fopen(d, "wb") : NULL;
+    bool ok = in && out;
+    char buf[65536];
+    size_t k;
+    while (ok && (k = fread(buf, 1, sizeof buf, in)) > 0) ok = fwrite(buf, 1, k, out) == k;
+    if (in) ok &= !ferror(in), fclose(in);
+    if (out) ok &= fclose(out) == 0;
+    return ok;
+}
+static void import_renamed(const char *root) {
+    char p[1100], parent[1100], old[1200], from[1300], to[1300];
+    join(p, sizeof p, root, "save");
+    if (exists(p)) return;
+    snprintf(parent, sizeof parent, "%s", root);
+    char *s = strrchr(parent, '/'), *b = strrchr(parent, '\\');
+    if (b > s) s = b;
+    if (!s) return;
+    *s = 0;
+    join(old, sizeof old, parent, "DKCR Recomp");
+    join(from, sizeof from, old, "save");
+    if (same_dir(old, root) || !is_dir(from)) return;
+    join(to, sizeof to, root, "save");
+    bool ok = copy_plain(from, to);
+    join(from, sizeof from, old, "dkcrrecomp.ini");
+    join(to, sizeof to, root, "dkcrrecomp.ini");
+    if (ok && exists(from) && !exists(to)) ok = copy_plain(from, to);
+    fprintf(stderr, "[paths] saves and settings from %s copied in%s\n", old, ok ? "" : " (some failed)");
+}
+#endif
+
 void rt_paths_init(void) {
     if (!getcwd(g_start, sizeof g_start)) g_start[0] = 0;
     exe_dir(g_exe_dir, sizeof g_exe_dir);
@@ -345,14 +397,14 @@ void rt_paths_init(void) {
         while (pointer_root(g_home, ptr, sizeof ptr)) {  // another folder chosen on the start screen
             if (ptr[0] && is_dir(ptr) && writable(ptr)) { snprintf(root, sizeof root, "%s", ptr); break; }
             char msg[1400];
-            if (!ptr[0]) snprintf(msg, sizeof msg, "DKCR Recomp's data folder isn't available any more.\n\nIf it's on a "
+            if (!ptr[0]) snprintf(msg, sizeof msg, "Unbarreled's data folder isn't available any more.\n\nIf it's on a "
                                   "drive that isn't connected, connect it and try again.");  // (iOS: no path to show)
-            else snprintf(msg, sizeof msg, "DKCR Recomp's data folder isn't available:\n%s\n\nIf it's on a drive that isn't "
+            else snprintf(msg, sizeof msg, "Unbarreled's data folder isn't available:\n%s\n\nIf it's on a drive that isn't "
                           "connected, connect it and try again.", ptr);
             const SDL_MessageBoxButtonData b[] = {{SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Try again"},
                                                   {0, 1, "Use the default folder"},
                                                   {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 2, "Quit"}};
-            const SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, NULL, "DKCR Recomp", msg, 3, b, NULL};
+            const SDL_MessageBoxData box = {SDL_MESSAGEBOX_WARNING, NULL, "Unbarreled", msg, 3, b, NULL};
             int k = 2;
             if (!SDL_ShowMessageBox(&box, &k)) fprintf(stderr, "%s\n", msg);
             if (k == 2) exit(1);
@@ -367,17 +419,20 @@ void rt_paths_init(void) {
     char msg[1400];
     if (!is_dir(root) || !writable(root) || chdir(root) != 0) {
 #ifdef _WIN32
-        snprintf(msg, sizeof msg, "DKCR Recomp can't write to its folder:\n%s\n\nIt keeps game files, saves and seeds "
-                 "next to the program. Move the \"DKCR Recomp\" folder somewhere you can write to (e.g. Documents or "
+        snprintf(msg, sizeof msg, "Unbarreled can't write to its folder:\n%s\n\nIt keeps game files, saves and seeds "
+                 "next to the program. Move the \"Unbarreled\" folder somewhere you can write to (e.g. Documents or "
                  "Desktop, not Program Files) and start it again.", root);
 #else
-        snprintf(msg, sizeof msg, "DKCR Recomp can't write to its data folder:\n%s", root);
+        snprintf(msg, sizeof msg, "Unbarreled can't write to its data folder:\n%s", root);
 #endif
         fail(msg);
     }
     if (!getcwd(g_root, sizeof g_root)) snprintf(g_root, sizeof g_root, "%s", root);
     fprintf(stderr, "[paths] data: %s\n", g_root);
     if (!g_dev && !(env && *env)) finish_moves(g_root, NULL);
+#ifdef _WIN32
+    if (!g_dev && !(env && *env)) import_renamed(g_root);
+#endif
 }
 
 const char *rt_data_root(void) { return g_root; }
@@ -391,7 +446,7 @@ bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n) {
     }
     if (dev_rel) {
         snprintf(c[2], sizeof c[2], "%s" SEP "%s", g_start, dev_rel);
-        snprintf(c[3], sizeof c[3], "%s" SEP ".." SEP "%s", g_exe_dir, dev_rel);  // build/dkcrrecomp -> repo root
+        snprintf(c[3], sizeof c[3], "%s" SEP ".." SEP "%s", g_exe_dir, dev_rel);  // build/unbarreled -> repo root
     }
     for (int i = 0; i < 4; i++)
         if (c[i][0] && exists(c[i])) return (size_t)snprintf(out, n, "%s", c[i]) < n;  // (as is: a venv python must stay a link)
@@ -524,11 +579,11 @@ static bool has_entries(const char *dir) {
     return false;
 }
 
-// DKCR Recomp's own data: its settings (written by every PLAY since Beta 3), a move's note, or saves with seeds or game
+// Unbarreled's own data: its settings (written by every PLAY since Beta 3), a move's note, or saves with seeds or game
 // files beside them. One of DATA_ENTRIES alone is not (#736): another program's cache/, fonts/ or save/ was taken as
 // ours, used as the data folder with no Move offered, and taken along by a later move.
 static bool has_own_data(const char *dir) {
-    static const char *const own[] = {"dkcrrecomp.ini", "larecomp.ini", NOTE_TO, NOTE_FROM};
+    static const char *const own[] = {"unbarreled.ini", "dkcrrecomp.ini", "larecomp.ini", NOTE_TO, NOTE_FROM};
     char p[1100];
     for (size_t i = 0; i < sizeof own / sizeof *own; i++) {
         join(p, sizeof p, dir, own[i]);
@@ -552,11 +607,11 @@ static bool empty_dir(const char *dir) {
     bool empty = true;
     while (empty && (e = readdir(d))) {
         const char *n = e->d_name;
-        size_t k = strlen(n);  // (DKCR Recomp's own logs too - a start there before: logs stay where they are, and an
-                               //  SD card's app folder on Android held one, so the data went into "DKCR Recomp" in it)
+        size_t k = strlen(n);  // (Unbarreled's own logs too - a start there before: logs stay where they are, and an
+                               //  SD card's app folder on Android held one, so the data went into "Unbarreled" in it)
         empty = !strcmp(n, ".") || !strcmp(n, "..") || !strcmp(n, ".DS_Store") || !strcmp(n, ".localized") ||
                 !strcmp(n, "desktop.ini") || !strcmp(n, "Thumbs.db") ||
-                ((!strncmp(n, "lasrecomp", 9) || !strncmp(n, "dkcrrecomp", 10)) && k > 4 && !strcmp(n + k - 4, ".log"));
+                ((!strncmp(n, "lasrecomp", 9) || !strncmp(n, "dkcrrecomp", 10) || !strncmp(n, "unbarreled", 10)) && k > 4 && !strcmp(n + k - 4, ".log"));
     }
     closedir(d);
     return empty;
@@ -582,7 +637,7 @@ static unsigned long long entries_size(const char *dir) {
     return n;
 }
 
-// DKCR Recomp's data (an unfinished copy too), or nothing yet
+// Unbarreled's data (an unfinished copy too), or nothing yet
 static bool usable_dir(const char *dir) {
     char p[1100];
     join(p, sizeof p, dir, MARK_PARTIAL);
@@ -597,12 +652,12 @@ void rt_data_target(const char *picked, RtDataTarget *t) {
         snprintf(t->refuse, sizeof t->refuse, LN("That folder can't be opened."));
         return;
     }
-    // the folder itself when it's empty, DKCR Recomp's data, or the platform's folder; otherwise a "DKCR Recomp"
+    // the folder itself when it's empty, Unbarreled's data, or the platform's folder; otherwise a "Unbarreled"
     // folder in it
     if (same_dir(r, g_home) || usable_dir(r)) snprintf(t->path, sizeof t->path, "%s", r);
-    else join(t->path, sizeof t->path, r, "DKCR Recomp");
+    else join(t->path, sizeof t->path, r, "Unbarreled");
     join(p, sizeof p, t->path, MARK_PARTIAL);
-    // (the platform's folder is DKCR Recomp's own: anything of ours in it is data)
+    // (the platform's folder is Unbarreled's own: anything of ours in it is data)
     t->has_data = (same_dir(t->path, g_home) ? has_entries(t->path) : has_own_data(t->path)) && !exists(p);
     t->bytes = entries_size(g_root);
     t->free = free_space(r);
@@ -613,7 +668,7 @@ void rt_data_target(const char *picked, RtDataTarget *t) {
     else if (within(t->path, root)) snprintf(t->refuse, sizeof t->refuse, LN("That folder is inside the data folder."));
     else if (within(root, t->path)) snprintf(t->refuse, sizeof t->refuse, LN("That folder holds the data folder."));
     else if (in_app(r)) snprintf(t->refuse, sizeof t->refuse, LN("That folder is inside the app."));
-    else if (!writable(r)) snprintf(t->refuse, sizeof t->refuse, LN("DKCR Recomp can't write to that folder."));
+    else if (!writable(r)) snprintf(t->refuse, sizeof t->refuse, LN("Unbarreled can't write to that folder."));
     else if (!same_dir(t->path, g_home) && !usable_dir(t->path))
         snprintf(t->refuse, sizeof t->refuse, LN("Choose an empty folder."));
 }
@@ -792,7 +847,7 @@ static bool prepare_target(const char *to, char *err, size_t n) {
     char p[1100];
     mkdirs(to);
     if (!is_dir(to) || !writable(to)) {
-        snprintf(err, n, LN("DKCR Recomp can't write to %s."), to);
+        snprintf(err, n, LN("Unbarreled can't write to %s."), to);
         return false;
     }
     join(p, sizeof p, to, MARK_PARTIAL);
@@ -824,7 +879,7 @@ bool rt_data_move(const char *to, void (*progress)(int step, double frac), char 
     }
     if (has_entries(abs_to)) {  // (never merged into what's there: another program's cache/ either)
         bool ours = same_dir(abs_to, g_home) || has_own_data(abs_to);
-        snprintf(err, n, "%s", ours ? LN("That folder already has DKCR Recomp data.") : LN("Choose an empty folder."));
+        snprintf(err, n, "%s", ours ? LN("That folder already has Unbarreled data.") : LN("Choose an empty folder."));
         return false;
     }
     SDL_SetAtomicInt(&g_move_cancel, 0);

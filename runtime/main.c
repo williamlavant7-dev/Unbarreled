@@ -1,4 +1,4 @@
-// DKCR Recomp entry: load modules, set up the kernel, run nn::init::Start on the main thread.
+// Unbarreled entry: load modules, set up the kernel, run nn::init::Start on the main thread.
 #include <SDL3/SDL.h>
 #include "platform.h"
 #if defined(__ANDROID__) || PLAT_IOS
@@ -283,7 +283,7 @@ static void log_startup_info(void) {
     char ram[32] = "RAM unknown";
     if (si.ram && tenths % 10) snprintf(ram, sizeof ram, "%llu.%llu GB RAM", tenths / 10, tenths % 10);
     else if (si.ram) snprintf(ram, sizeof ram, "%llu GB RAM", tenths / 10);
-    fprintf(stderr, "[info] DKCR Recomp %s, %s, %s%s, %s%s%s\n", larecomp_version(), si.os[0] ? si.os : "unknown OS",
+    fprintf(stderr, "[info] Unbarreled %s, %s, %s%s, %s%s%s\n", larecomp_version(), si.os[0] ? si.os : "unknown OS",
             si.cpu[0] ? si.cpu : "unknown CPU", cores, ram, si.package ? ", " : "", si.package ? si.package : "");
 }
 
@@ -298,12 +298,14 @@ static void metal_hud_relaunch(void) {
     char path[1100], dir[900];
     const char *e = getenv("LARECOMP_SETTINGS");
     if (e && *e) snprintf(path, sizeof path, "%s", e);
-    else if (rt_data_root_early(dir, sizeof dir)) snprintf(path, sizeof path, "%s/dkcrrecomp.ini", dir);
-    else snprintf(path, sizeof path, "dkcrrecomp.ini");  // (dev mode: the starting directory)
+    else if (rt_data_root_early(dir, sizeof dir)) snprintf(path, sizeof path, "%s/unbarreled.ini", dir);
+    else snprintf(path, sizeof path, "unbarreled.ini");  // (dev mode: the starting directory)
     FILE *f = fopen(path, "r");
-    if (!f) {  // (not renamed yet: settings.c renames larecomp.ini on its first read, after this)
+    // (not renamed yet: settings.c renames dkcrrecomp.ini / larecomp.ini on its first read, after this)
+    for (int i = 0; !f && i < 2; i++) {
         char *slash = strrchr(path, '/');
-        snprintf(slash ? slash + 1 : path, sizeof path - (size_t)(slash ? slash + 1 - path : 0), "larecomp.ini");
+        snprintf(slash ? slash + 1 : path, sizeof path - (size_t)(slash ? slash + 1 - path : 0), "%s",
+                 i == 0 ? "dkcrrecomp.ini" : "larecomp.ini");
         f = fopen(path, "r");
     }
     if (!f) return;
@@ -343,7 +345,7 @@ static void fs_draw(double f, const char *step) {
     float s = 2.0f, cw = SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * s;
     SDL_SetRenderScale(fs_ren, s, s);
     SDL_SetRenderDrawColor(fs_ren, 255, 214, 90, 255);
-    const char *title = "DKCR Recomp - first start";
+    const char *title = "Unbarreled - first start";
     SDL_RenderDebugText(fs_ren, (w / s - SDL_strlen(title) * cw / s) / 2, 40 / s, title);
     SDL_SetRenderDrawColor(fs_ren, 230, 230, 230, 255);
     const char *a = "Building the game code from your game files.";
@@ -367,7 +369,7 @@ static bool fs_cancelled(void) { return fs_quit; }
 
 static void first_start_build(const char *root) {
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
-    fs_win = SDL_CreateWindow("DKCR Recomp", 760, 300, 0);
+    fs_win = SDL_CreateWindow("Unbarreled", 760, 300, 0);
     fs_ren = fs_win ? SDL_CreateRenderer(fs_win, NULL) : NULL;
     if (fs_ren) SDL_SetRenderVSync(fs_ren, 1);
     fs_draw(0, "Starting...");
@@ -382,8 +384,8 @@ static void first_start_build(const char *root) {
     if (!ok) {
         LOG("[main] first start: the game code couldn't be built: %s\n", why);
         char msg[700];
-        SDL_snprintf(msg, sizeof msg, "The game code couldn't be built:\n%s\n\nDetails are in dkcrrecomp.log next to the program.", why);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "DKCR Recomp", msg, NULL);
+        SDL_snprintf(msg, sizeof msg, "The game code couldn't be built:\n%s\n\nDetails are in unbarreled.log next to the program.", why);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Unbarreled", msg, NULL);
         exit(1);
     }
 }
@@ -485,16 +487,16 @@ int main(int argc, char **argv) {
         return iosexport_run_cli(arg_kit, root) ? 0 : 1;
     }
 #else
-    if (build_ios) { fprintf(stderr, "the iOS export isn't in this build of DKCR Recomp\n"); return 1; }
+    if (build_ios) { fprintf(stderr, "the iOS export isn't in this build of Unbarreled\n"); return 1; }
 #endif
-    // The release's instructions: exefs/ and romfs/ next to dkcrrecomp.exe (the data folder) - or in extracted/ as before
+    // The release's instructions: exefs/ and romfs/ next to unbarreled.exe (the data folder) - or in extracted/ as before
     if (!strcmp(root, "extracted") && access("extracted/exefs/main", 0) != 0 && access("exefs/main", 0) == 0) root = ".";
     settings_load();  // (the game version to play: before anything reads the game files)
     root = game_dir_for_version(root);
     if (!game_version_of(root) && !skip_launcher && !getenv("LARECOMP_FORCE_LAUNCHER") && gamebuild_available()) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "DKCR Recomp",
-                                 "Put your own Donkey Kong Country Returns HD game files next to dkcrrecomp.exe:\n"
-                                 "the exefs and romfs folders. Then start DKCR Recomp again.", NULL);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Unbarreled",
+                                 "Put your own Donkey Kong Country Returns HD game files next to unbarreled.exe:\n"
+                                 "the exefs and romfs folders. Then start Unbarreled again.", NULL);
         return 0;
     }
     if (game_version_of(root) && !gamelib_present(root) && gamebuild_available()) first_start_build(root);

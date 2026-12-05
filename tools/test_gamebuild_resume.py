@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory() as temporary:
     os.environ['LARECOMP_CC'] = compiler
     if os.name == 'nt':
         stub=tmp/'stub.c'; stub.write_text('int fixture_export;\n')
-        subprocess.run(cc+[str(stub),'-shared','-Wl,--out-implib,'+str(resources/'build/dkcrrecomp.dll.a'),
+        subprocess.run(cc+[str(stub),'-shared','-Wl,--out-implib,'+str(resources/'build/unbarreled.dll.a'),
                            '-o',str(tmp/'stub.dll')],check=True)
     objects=[]
     for source in ('runtime/gamebuild.c','runtime/zipfile.c',str(MINIZ/'miniz.c')):

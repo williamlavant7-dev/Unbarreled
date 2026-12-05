@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory() as temporary:
     if os.name == 'nt':  # (find_tools wants the exe's import library; the iOS link doesn't use it)
         (resources/'build').mkdir()
         stub = tmp/'stub.c'; stub.write_text('int fixture_export;\n')
-        subprocess.run(cc+[str(stub), '-shared', '-Wl,--out-implib,'+str(resources/'build/dkcrrecomp.dll.a'),
+        subprocess.run(cc+[str(stub), '-shared', '-Wl,--out-implib,'+str(resources/'build/unbarreled.dll.a'),
                            '-o', str(tmp/'stub.dll')], check=True)
     obj = tmp/'gamebuild.o'
     subprocess.run(cc+['-std=gnu11', '-fPIC', '-Iruntime', '-DGAMELIB_ID="fixture"', '-DGAMELIB_IOS_ID="fixture-ios"',

@@ -1,5 +1,5 @@
-DKCR Recomp - mods
-==================
+Unbarreled - mods
+=================
 
 Put each mod in its own folder here, with a "romfs" folder inside it:
 
