@@ -6,8 +6,10 @@
 // DKCR draws its prompts from two sheets (stored bottom row first, as Unity uploads textures): the controls sheet
 // (white buttons with a black ring: the menus' text, "PRESS L + R" on the title screen, the controls pages) and the
 // in-level sheet (grey buttons, the prompts drawn in levels). 1.1.0 has them as ASTC 4x4 (1008x1680, 1536x1536), 1.0.0
-// at half the size as BC3 (504x840, 768x768). They are recognised by size, format and the hash of their
-// data (k_sheets), so nothing of the game's is read here.
+// at half the size as BC3 (504x840, 768x768). Each comes twice: blinking prompts (the "X / Y" star of the cutscenes'
+// skip) alternate between the controls sheet and a pressed-look copy of it, and 1.0.0 has a second level sheet with
+// the star. They are recognised by size, format and the hash of their data (k_sheets), so nothing of the game's is
+// read here.
 // Each glyph's face is found by look inside its box: the largest light area not touching the box's edge, and the dark
 // pixels it encloses are the label.
 //
@@ -69,9 +71,12 @@ static const Glyph k_level_v100[] = {  // (1.0.0's: the same grid at half the si
 #define GLYPHS(g) g, (int)(sizeof g / sizeof *g)
 static const Sheet k_sheets[] = {
     {"controls sheet", 1008, 1680, 0x87, 0x32503bf9fe4b6548ull, GLYPHS(k_controls), 1},  // 1.1.0
+    {"pressed controls sheet", 1008, 1680, 0x87, 0xb428b9e64402170dull, GLYPHS(k_controls), 1},
     {"level sheet", 1536, 1536, 0x87, 0xb465798f9cdda410ull, GLYPHS(k_level), 1},
     {"controls sheet", 504, 840, 0x48, 0xf53e7271a685316cull, GLYPHS(k_controls), 2},  // 1.0.0
+    {"pressed controls sheet", 504, 840, 0x48, 0x2e1efa159ed04b7bull, GLYPHS(k_controls), 2},
     {"level sheet", 768, 768, 0x48, 0xb9e34a7fb692d297ull, GLYPHS(k_level_v100), 1},
+    {"level sheet", 768, 768, 0x48, 0x2eefb6ef4a25f351ull, GLYPHS(k_level), 2},  // (1.0.0's other one, with the star)
 };
 #define NSHEETS ((int)(sizeof k_sheets / sizeof *k_sheets))
 
