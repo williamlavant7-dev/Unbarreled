@@ -13,6 +13,7 @@
 #include "../bc.h"
 #include "record.h"
 #include "../astc.h"
+#include "../workpool.h"
 #include "../tex_hash.h"
 #include "../renderer.h"
 #include "../texpatch.h"
@@ -663,6 +664,20 @@ static void upload_pending(TexBackend *b) {
                 rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
 }
 
+// ASTC decoded on the CPU (GPUs without ASTC: desktop NVIDIA / AMD) in bands of block rows across the helper threads
+// (workpool.h). On one thread a 2048x2048 texture with its mips took 80-85 ms of the render thread, mid-frame: five
+// frames lost each time the title screen's clouds and the file select loaded theirs.
+typedef struct { const uint8_t *blocks; uint8_t *out; uint32_t w, h, bw, bh, rows; bool srgb; } AstcBands;
+static void astc_band(void *arg, int i) {
+    const AstcBands *a = arg;
+    astc_decode_ldr_rows(a->blocks, a->w, a->h, a->bw, a->bh, a->srgb, a->out, (uint32_t)i * a->rows, (uint32_t)(i + 1) * a->rows);
+}
+static void astc_decode_parallel(const uint8_t *blocks, uint32_t w, uint32_t h, uint32_t bw, uint32_t bh, bool srgb, uint8_t *out) {
+    AstcBands a = {blocks, out, w, h, bw, bh, 16, srgb};  // (16 block rows a piece: 64+ texel rows, ~0.5 ms or more)
+    uint32_t by = (h + bh - 1) / bh;
+    wp_parallel((int)((by + a.rows - 1) / a.rows), astc_band, &a);
+}
+
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
 static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (!t->addr || t->target == 10) return;
@@ -748,7 +763,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
                 if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, brow);
                 VkSpan s = vk_transient((uint64_t)l.w * l.h * (b->cpu_bc ? bc_texel_bytes(b->cpu_bc) : 4), 16);
                 if (b->cpu_bc) bc_decode(b->cpu_bc, blocks, l.w, l.h, s.ptr);
-                else astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
+                else astc_decode_parallel(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
                 free(blocks);
                 VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
                                         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},

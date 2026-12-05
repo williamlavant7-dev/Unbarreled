@@ -10,6 +10,9 @@
 // Error / illegal blocks and HDR content decode to magenta (FF 00 FF FF).
 void astc_decode_ldr(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh,
                      bool srgb, uint8_t *rgba_out);
+// The same for block rows row0 .. row1 - 1 only (the rest of rgba_out untouched): pieces that can run in parallel.
+void astc_decode_ldr_rows(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh,
+                          bool srgb, uint8_t *rgba_out, uint32_t row0, uint32_t row1);
 
 // One block -> bw*bh*4 bytes (rows of bw texels). Returns false for an error block (output magenta).
 bool astc_decode_block(const uint8_t block[16], uint32_t bw, uint32_t bh, bool srgb, uint8_t *rgba_out);

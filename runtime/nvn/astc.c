@@ -504,10 +504,16 @@ error:
 
 void astc_decode_ldr(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh,
                      bool srgb, uint8_t *rgba_out) {
+    astc_decode_ldr_rows(blocks, width, height, bw, bh, srgb, rgba_out, 0, ~0u);
+}
+
+void astc_decode_ldr_rows(const uint8_t *blocks, uint32_t width, uint32_t height, uint32_t bw, uint32_t bh,
+                          bool srgb, uint8_t *rgba_out, uint32_t row0, uint32_t row1) {
     if (bw < 4 || bh < 4 || bw > 12 || bh > 12) return;
     uint32_t bx = (width + bw - 1) / bw, by = (height + bh - 1) / bh;
+    if (row1 > by) row1 = by;
     uint8_t tmp[12 * 12 * 4];
-    for (uint32_t j = 0; j < by; j++) {
+    for (uint32_t j = row0; j < row1; j++) {
         for (uint32_t i = 0; i < bx; i++) {
             const uint8_t *src = blocks + 16 * ((size_t)j * bx + i);
             uint32_t x0 = i * bw, y0 = j * bh;
