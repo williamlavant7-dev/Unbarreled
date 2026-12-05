@@ -129,10 +129,33 @@ const char *loader_symbol_at(uint64_t addr, uint64_t *offset) {
     return best;
 }
 
+// A global (strong) definition of name in a module other than skip, in load order (main first), or 0.
+static uint64_t find_strong_elsewhere(const char *name, const Module *skip) {
+    for (int mi = 0; mi < g_nmodules; mi++) {
+        Module *o = &g_modules[mi];
+        if (o == skip) continue;
+        for (uint64_t i = 1; i < o->nsyms; i++) {
+            Elf64Sym *t = sym(o, i);
+            if (t->shndx && (t->info >> 4) == 1 && !strcmp(symname(o, t), name)) return o->base + t->value;
+        }
+    }
+    return 0;
+}
+
 static uint64_t resolve(Module *m, uint32_t symidx) {
     Elf64Sym *s = sym(m, symidx);
     const char *name = symname(m, s);
-    if (s->shndx) return m->base + s->value;
+    if (s->shndx) {
+        // As rtld: a module's weak definition gives way to a strong one elsewhere. The SDK's libc++ has weak
+        // operator new / delete (through malloc / free); the game's own (Unity's memory manager) replace them for the
+        // SDK's code too. Bound to its own, the SDK freed a std::string buffer the game had allocated into the wrong
+        // heap: DKCR 1.0.0, whose malloc is an nn::mem::StandardAllocator, stopped in CentralHeap::Free at start.
+        if ((s->info >> 4) == 2) {
+            uint64_t a = find_strong_elsewhere(name, m);
+            if (a) return a;
+        }
+        return m->base + s->value;
+    }
     HostFn impl = hle_lookup_impl(name);
     if (impl) return hle_register(name, impl);  // host implementation wins over the guest SDK's
     uint64_t a = loader_find_symbol(name);
