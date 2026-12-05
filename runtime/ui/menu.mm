@@ -729,6 +729,13 @@ static void tab_display(void) {
     opt_toggle("VSync", &g_settings.vsync, true,
                "Shows each image in step with your display, with no tearing. Off shows images as soon as they're "
                "ready: a little less delay, but lines can tear across the picture.");
+    {   // (runtime/hle/vi.c rt_frame_hz: the game's vsync and frame step; changes at once)
+        static const char *rates[] = {LN("60 fps"), LN("120 fps")};
+        int ri = g_settings.frame_rate == 120 ? 1 : 0;
+        if (opt_choice("Frame rate", &ri, rates, 2, 0,
+                       "How many frames a second the game runs. 120 is smoother but needs a faster PC."))
+            g_settings.frame_rate = ri ? 120 : 60;
+    }
     {   // on / off, and its corner under it (user 2026-11-12): show_fps is the corner shown (or off), fps_corner the one
         // it comes back to
         static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
