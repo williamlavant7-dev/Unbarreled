@@ -299,24 +299,45 @@ static int row(const char *label, const std::string &value_en, bool changed, con
         if (dh > g_desc_max) g_desc_max = dh;
     }
 
-    // the row: a plastic pill in its rim; selected (cursor or mouse), it stands up in the selection colour (text_sel).
-    // Actions are buttons (text_button), warnings red ones (a red row too: a duplicate binding).
+    // the row: words on the board (user 2026-12-05: as a wooden notice board), orange with a dark outline; selected
+    // (cursor or mouse) white on a darker band. Actions are buttons, plastic pills (text_button), warnings red ones (a
+    // red row too: a duplicate binding); touch screens' cards stay pills too.
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const PlasticTheme &pt = plastic_theme();
     float pad = 16 * g_scale, fs = ImGui::GetFontSize();
     bool sel = hov || foc, button = g_row_button;
+    {  // LARECOMP_MENU_ROW=<n> (test): the page's nth row (from 0) drawn as selected
+        static const int test_row = getenv("LARECOMP_MENU_ROW") ? atoi(getenv("LARECOMP_MENU_ROW")) : -1;
+        static int frame = -1, n;
+        if (test_row >= 0) {
+            if (frame != ImGui::GetFrameCount()) frame = ImGui::GetFrameCount(), n = 0;
+            sel |= n++ == test_row;
+        }
+    }
     g_row_button = false;
     ImVec4 col = sel ? pt.row_sel : mark ? pt.row_mark : warn ? pt.danger : button ? pt.button : pt.row;
     if (off) col = sel ? pt.row_mark : ImVec4(col.x, col.y, col.z, col.w * 0.5f);  // (greyed out, the cursor on it: ochre)
     float dep = (sel ? 7 : button ? 6 : 3.5f) * g_scale;
-    plastic_pill(dl, ImVec2(p.x + 3 * g_scale, p.y + 1 * g_scale), ImVec2(p.x + w - 8 * g_scale, p.y + h - 3 * g_scale),
-                 cards ? fminf(h * 0.5f, fs * 0.9f) : h * 0.5f, col, dep, sel || button ? 1.0f : 0.6f, g_scale, sel && !off);
+    bool flat = !cards && !button && !(warn && !sel);
+    if (!flat)
+        plastic_pill(dl, ImVec2(p.x + 3 * g_scale, p.y + 1 * g_scale), ImVec2(p.x + w - 8 * g_scale, p.y + h - 3 * g_scale),
+                     cards ? fminf(h * 0.5f, fs * 0.9f) : h * 0.5f, col, dep, sel || button ? 1.0f : 0.6f, g_scale, sel && !off);
+    else if (sel || mark)
+        plastic_add(dl, ImVec2(p.x + 3 * g_scale, p.y + 2 * g_scale), ImVec2(p.x + w - 8 * g_scale, p.y + h - 3 * g_scale),
+                    h * 0.3f, ImVec4(pt.inset.x, pt.inset.y, pt.inset.z, sel ? 0.70f : 0.40f), PK_INSET, 5 * g_scale, 0);
+    // (flat rows: outlined text, the label in the titles' orange)
+    ImU32 ink = IM_COL32(0x3A, 0x1C, 0x08, 255);
+    auto put = [&](ImFont *f, float size, ImVec2 at, ImU32 c, const char *txt, bool label) {
+        if (!flat) { dl->AddText(f, size, at, c, txt); return; }
+        bool orange = label && !sel && !off;
+        plastic_text(dl, f, size, at, orange ? pt.title : c, orange ? pt.title2 : c, txt, 2.2f * g_scale, ink);
+    };
     float lpad = cards ? card_pad : h * 0.66f;  // (the label clear of the pill's rounded end)
     std::string t = upper && !cards ? i18n_upper(label_shown) : std::string(label_shown);
     float ty = p.y + (h - fs) * 0.5f - 1 * g_scale;
     if (value_below) ty = p.y + h - fs * 1.4f - 12 * g_scale;  // (the value's own line, at the card's foot)
     bool light = !off && (sel || button);
-    ImU32 on_col = sel ? pt.text_sel : pt.text_button;  // (text on the selection / on a button)
+    ImU32 on_col = sel ? (flat ? IM_COL32_WHITE : pt.text_sel) : pt.text_button;  // (text on the selection / a button)
     ImU32 label_col = off ? pt.text_dim : light ? on_col : pt.text;
     if (cards) {  // (the label at the card's top, its description under it; a row's label: below, clear of the value)
         float top = p.y + 12 * g_scale;
@@ -346,7 +367,7 @@ static int row(const char *label, const std::string &value_en, bool changed, con
     if (!value.empty()) {
         float vw = ImGui::CalcTextSize(value.c_str()).x, vx = right - vw;
         ImU32 vc = off ? pt.text_dim : light ? on_col : changed ? pt.value_changed : pt.value;
-        dl->AddText(ImVec2(vx, ty), vc, value.c_str());
+        put(ImGui::GetFont(), fs, ImVec2(vx, ty), vc, value.c_str(), false);
         right = vx;
         g_value_x = vx, g_value_cy = ty + fs * 0.52f;
     }
@@ -356,7 +377,7 @@ static int row(const char *label, const std::string &value_en, bool changed, con
         if (lw > room && room > 0) lfs = fmaxf(fs * 0.78f, fs * room / lw);
         float lty = ty + (fs - lfs) * 0.55f;
         if (lw * lfs / fs <= room || room <= 0) {
-            dl->AddText(ImGui::GetFont(), lfs, ImVec2(p.x + lpad, lty), label_col, t.c_str());
+            put(ImGui::GetFont(), lfs, ImVec2(p.x + lpad, lty), label_col, t.c_str(), true);
         } else {
             const char *end = t.c_str() + t.size();
             float ew = ImGui::GetFont()->CalcTextSizeA(lfs, FLT_MAX, 0, "...").x;
@@ -367,7 +388,7 @@ static int row(const char *label, const std::string &value_en, bool changed, con
             static std::unordered_map<std::string, bool> cut_logged;  // (test: names too long for their row, once each)
             bool &logged = cut_logged[t];
             if (!logged && getenv("LARECOMP_I18N_MISSING")) logged = true, fprintf(stderr, "[i18n] cut: \"%s\"\n", t.c_str());
-            dl->AddText(ImGui::GetFont(), lfs, ImVec2(p.x + lpad, lty), label_col, cut.c_str());
+            put(ImGui::GetFont(), lfs, ImVec2(p.x + lpad, lty), label_col, cut.c_str(), true);
         }
     }
     if (dup) ImGui::PopID();

@@ -467,7 +467,7 @@ static void style_init(void) {
     ImGuiStyle &s = ImGui::GetStyle();
     ImGui::StyleColorsDark();
     s.WindowRounding = 14; s.FrameRounding = 8; s.GrabRounding = 8; s.TabRounding = 8; s.ChildRounding = 10;
-    s.WindowPadding = ImVec2(28, 24); s.FramePadding = ImVec2(14, 8); s.ItemSpacing = ImVec2(14, 12);
+    s.WindowPadding = ImVec2(46, 40); s.FramePadding = ImVec2(14, 8); s.ItemSpacing = ImVec2(14, 12);
     s.WindowBorderSize = 0; s.ScrollbarSize = 18;
     ImVec4 *c = s.Colors;
     ImVec4 gold(0.93f, 0.76f, 0.33f, 1), gold_dim(0.62f, 0.49f, 0.20f, 1), green(0.15f, 0.36f, 0.25f, 1);
@@ -525,8 +525,8 @@ static void style_parchment(ImGuiStyle &s) {
     c[ImGuiCol_PlotHistogram] = c[ImGuiCol_PlotHistogramHovered] = t.row_sel;
     c[ImGuiCol_NavCursor] = clear;  // (the pieces show the cursor themselves)
     c[ImGuiCol_Separator] = ImVec4(t.ring.x, t.ring.y, t.ring.z, 0.40f);
-    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0.22f);  // (a dark groove; the grab in the rims' khaki gold)
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(t.ring.x, t.ring.y, t.ring.z, 0.85f);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0.22f);  // (a dark groove; the grab in the frame's light wood)
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(t.frame.x, t.frame.y, t.frame.z, 0.90f);
     c[ImGuiCol_ScrollbarGrabHovered] = c[ImGuiCol_ScrollbarGrabActive] = t.row_sel;
     c[ImGuiCol_TextSelectedBg] = ImVec4(t.row_sel.x, t.row_sel.y, t.row_sel.z, 0.35f);
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.10f, 0.06f, 0.02f, 0.40f);
@@ -2259,9 +2259,18 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             // (an icon for the title; Settings': tabs_body)
             float page_indent = page != BAR_SETTINGS ? menu_page_corner(only[page], scale) : 0;
 #else
-            ImGui::PushFont(g_font_big);
-            ImGui::TextColored(plastic_col(plastic_theme().title), "%s", L(titles[page]));
-            ImGui::PopFont();
+            {  // the title on a wooden sign over the frame's top left, the page below it
+                ImGui::PushFont(g_font_big);
+                float fs = ImGui::GetFontSize() * 1.45f;
+                std::string tt = i18n_upper(L(titles[page]));
+                float tw = g_font_big->CalcTextSizeA(fs, FLT_MAX, 0, tt.c_str()).x, sh = fs + 26 * scale;
+                ImVec2 c = ImGui::GetCursorScreenPos(), wp = ImGui::GetWindowPos();
+                ImVec2 sa(c.x + 14 * scale, wp.y - 8 * scale);
+                plastic_sign(ImGui::GetWindowDrawList(), sa, ImVec2(sa.x + tw + 120 * scale, sa.y + sh), g_font_big, fs,
+                             tt.c_str(), scale);
+                ImGui::Dummy(ImVec2(tw, sa.y + sh - c.y + 4 * scale));
+                ImGui::PopFont();
+            }
 #endif
             bool back = false;
             {

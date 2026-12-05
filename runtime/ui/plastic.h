@@ -1,5 +1,5 @@
-// The settings menus' look (runtime/ui/plastic.mm): a jungle-green panel in a wooden frame, wooden plank rows, tabs
-// and buttons, recessed wells. Each piece is drawn by our own small shader (Metal, or Vulkan: runtime/nvn/vulkan/
+// The settings menus' look (runtime/ui/plastic.mm): a board of wooden planks in a light wooden frame tied with rope,
+// the title on a wooden sign, wooden plank tabs and buttons, recessed wells. Each piece is drawn by our own small shader (Metal, or Vulkan: runtime/nvn/vulkan/
 // plastic_vk.c) as an ImGui draw callback, under the text drawn after it. Used by the in-game menu and the start
 // screen's Settings / game files windows; nothing runs while they're closed.
 #pragma once
@@ -8,11 +8,12 @@
 struct PlasticTheme {
     ImVec4 panel, panel2, inset, frame, frame_inner, row, row_sel, row_mark, row_hot, button, danger, tab, tab_sel, tab_hot;
     ImVec4 ring, ring_sel;  // the rims round rows, buttons and tabs (ring_sel: on the selection)
-    ImU32 text, text_dim, text_sel, text_button, section, value, value_changed, warn, title, arrow;
+    ImU32 text, text_dim, text_sel, text_button, section, value, value_changed, warn, title, title2, arrow;
     float ring_w;   // a rim's width (design pixels)
     float edge;     // rows, buttons and tabs darken toward their rim by this much
     float pill_gloss;  // their gloss, scaled
     float mottle;   // the panel's patches of panel / panel2: their size (design pixels; 0: a flat panel)
+    float boards;   // the panel's wooden boards: their height (design pixels; 0: no wood)
     float dim;      // the game behind the menu: black at this alpha
     float glare;    // over a dark scene the pieces come down by up to this much
 };
@@ -22,9 +23,10 @@ static inline ImVec4 plastic_col(ImU32 c) { return ImGui::ColorConvertU32ToFloat
 enum PlasticKind { PK_SLAB = 0, PK_INSET = 1, PK_PILL = 2, PK_RING = 3 };
 // a piece at [a, b] (pixels), drawn into dl at this point of its commands (so: under what's added after it).
 // depth: the bevel's width, and the drop shadow's reach; gloss 0..1; ring: the frame's width (PK_RING) or a rim's in col2
-// (PK_PILL); extra: PK_PILL the fill's darkening toward the rim, PK_SLAB the size of its patches of col / col2 (pixels)
+// (PK_PILL); extra: PK_PILL the fill's darkening toward the rim, PK_SLAB the size of its patches of col / col2 (pixels);
+// wood: PK_SLAB boards this tall with grain along them, PK_RING (any > 0) grain along each side
 void plastic_add(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, int kind, float depth, float gloss,
-                 ImVec4 col2 = ImVec4(0, 0, 0, 0), float ring = 0, float extra = 0);
+                 ImVec4 col2 = ImVec4(0, 0, 0, 0), float ring = 0, float extra = 0, float wood = 0);
 // a rounded row / button / tab in the theme's rim (lit: the selection's rim)
 void plastic_pill(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, float depth, float gloss, float scale,
                   bool lit);
@@ -32,6 +34,11 @@ void plastic_pill(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, 
 void plastic_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale);
 // the paper filling the screen a..b, no frame (phones and tablets: a menu page)
 void plastic_panel_full(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale);
+// text with a dark outline (o: its width; 0 none), filled with a gradient top -> bottom
+void plastic_text(ImDrawList *dl, ImFont *font, float size, ImVec2 pos, ImU32 top, ImU32 bottom, const char *text,
+                  float o, ImU32 outline);
+// a page's title: a wooden sign (a..b) with nails, the text in the title's orange
+void plastic_sign(ImDrawList *dl, ImVec2 a, ImVec2 b, ImFont *font, float size, const char *text, float scale);
 // a well (recessed) - the panes, text fields
 void plastic_well(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale);
 // a progress bar: a recessed track, the done part a pill (frac 0..1; below 0, ImGui::ProgressBar's -time * speed: a

@@ -29,15 +29,16 @@ const PlasticTheme &plastic_theme(void) {
     static bool init;
     if (!init) {
         init = true;
-        // DKCR Recomp's jungle look (our own art, in the style of the game's menus): a deep jungle-green panel in
-        // patches, in a dark wooden frame with a light wood edge; rows, buttons and tabs are wooden planks with a teal
-        // zig-zag trim (plastic_pill), the selection banana yellow with a bright yellow trim and dark brown text;
-        // titles and section heads banana yellow. Cream text on the planks keeps 4.5:1.
-        t.panel = hex(0x1E3B1C, 0.88f);   // (the patches: panel <-> panel2)
-        t.panel2 = hex(0x29502A, 0.88f);
-        t.inset = hex(0x15301A, 0.80f);
-        t.frame = hex(0x5A3214);
-        t.frame_inner = hex(0xC98B3E);
+        // DKCR Recomp's jungle look (our own art, drawn by the shader; user 2026-12-05: a wooden notice board): a
+        // board of dark wooden planks in a light wooden frame tied with rope at the corners, the page's title on a
+        // wooden sign nailed over the frame in chunky orange letters (plastic_sign); rows are words on the board,
+        // orange, the selected one white on a darker band; buttons and tabs wooden planks with a teal zig-zag trim
+        // (plastic_pill), the selection banana yellow with dark brown text.
+        t.panel = hex(0x6A3B1C, 0.97f);
+        t.panel2 = hex(0x6A3B1C, 0.97f);
+        t.inset = hex(0x2A1408, 0.42f);
+        t.frame = hex(0xE2A866);
+        t.frame_inner = hex(0xB97A3E);
         t.row = hex(0x8A5025);
         t.row_sel = hex(0xF2C230);
         t.row_mark = hex(0x6A3E1C);  // (the category shown beside its list, the cursor elsewhere; a tab under the mouse)
@@ -57,12 +58,14 @@ const PlasticTheme &plastic_theme(void) {
         t.value = hex32(0xFFF5E1);
         t.value_changed = hex32(0xFFE9A0);
         t.warn = hex32(0xF2A48C);
-        t.title = hex32(0xFFD23F);
+        t.title = hex32(0xFFC23A);   // (titles: an orange gradient, title -> title2)
+        t.title2 = hex32(0xF05A14);
         t.arrow = hex32(0xFFD23F);
         t.ring_w = 4.0f;
         t.pill_gloss = 0.18f;  // (a soft sheen: a bright one washed out the cream text)
         t.edge = 0.08f;
-        t.mottle = 190.0f;
+        t.mottle = 0.0f;
+        t.boards = 58.0f;
         t.dim = 0.45f;
         t.glare = 0.14f;
     }
@@ -75,7 +78,7 @@ struct PShape {
     float col[4];
     float col2[4];
     float p[4];  // radius, depth, gloss, kind
-    float q[4];  // ring width, slab: patch size / pill: edge darkening, -, -
+    float q[4];  // ring width, slab: patch size / pill: edge darkening, wood (slab: boards' height; ring: on), -
 };
 struct PFrame { float vp[2], mouse[2], scale, glare, has_bg, pad; };
 
@@ -107,6 +110,27 @@ float vnoise(float2 p) {
     float2 u = f * f * (3.0 - 2.0 * f);
     float a = hash2(i), b = hash2(i + float2(1.0, 0.0)), c = hash2(i + float2(0.0, 1.0)), d = hash2(i + float2(1.0, 1.0));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+// wood: a brightness factor for grain running along x at p (pixels; boards ph tall, each its own shade and grain;
+// ph <= 0: one board), and its seams (one design pixel px1)
+float wood_k(float2 p, float ph, float px1) {
+    float row = ph > 0.0 ? floor(p.y / ph) : 0.0;
+    float fy = ph > 0.0 ? p.y - row * ph : 1e4;
+    float h = hash2(float2(row, 3.7));
+    float x = p.x + h * 700.0;
+    float g = vnoise(float2(x / (110.0 * px1), p.y / (6.0 * px1) + row * 7.0)) * 0.6 +
+              vnoise(float2(x / (30.0 * px1), p.y / (2.4 * px1) + row * 3.0)) * 0.4;
+    float k = (0.90 + 0.16 * (h - 0.5)) * (0.86 + 0.24 * smoothstep(0.30, 0.80, g));
+    float ln = vnoise(float2(x / (260.0 * px1), p.y / (1.4 * px1) + row * 11.0));  // (fine dark lines)
+    k *= 1.0 - 0.14 * smoothstep(0.62, 0.92, ln);
+    if (ph > 0.0) {  // a seam: a dark groove, a lit lip under it
+        float gr = 1.0 - smoothstep(1.0 * px1, 2.6 * px1, fy);
+        float lip = smoothstep(2.2 * px1, 3.2 * px1, fy) * (1.0 - smoothstep(3.6 * px1, 5.0 * px1, fy));
+        float top = 1.0 - smoothstep(0.0, 1.8 * px1, ph - fy);
+        k *= 1.0 - 0.55 * max(gr, top * 0.6);
+        k *= 1.0 + 0.10 * lip;
+    }
+    return k;
 }
 
 // premultiplied colour of the piece (and its shadow) at pixel px
@@ -179,6 +203,11 @@ float4 shade(float2 px, Shape s, float2 mouse, float scale, float glare, float l
     if (cov <= 0.0) return float4(0.0, 0.0, 0.0, sh > 0.002 ? sh : 0.0);
 
     if (kind == 3) base = mix(s.col2.rgb, s.col.rgb, smoothstep(-0.30, 0.05, u));  // (inner stripe, outer moulding)
+    if (kind == 3 && s.q.z > 0.0) {  // a wooden frame: the grain along each side (mitred at the corners)
+        float2 wp = hs.x - abs(lp.x) < hs.y - abs(lp.y) ? float2(px.y, px.x + 311.0) : px;  // (the sides: grain down)
+        base *= wood_k(wp, 0.0, px1);
+    }
+    if (kind == 0 && s.q.z > 0.0) base *= wood_k(px - s.rect.xy, s.q.z, px1);  // (boards of q.z, the grain along them)
     float rim_line = 0.0;
     if (kind == 0 && s.q.y > 0.0) {  // the panel in soft patches of col / col2
         float2 pp = (px - s.rect.xy) / s.q.y;
@@ -256,6 +285,7 @@ static PShape piece_px(const void *data) {
     for (float &v : s.rect) v *= g_fbs;
     s.p[0] *= g_fbs, s.p[1] *= g_fbs, s.q[0] *= g_fbs;
     if ((int)s.p[3] == PK_SLAB) s.q[1] *= g_fbs;  // (the patches' size)
+    s.q[2] *= g_fbs;  // (wood: the boards' height)
     return s;
 }
 // the frame's values, from the target's size in pixels (mouse, scale: ImGui's units)
@@ -577,10 +607,10 @@ static void draw_cb(const ImDrawList *, const ImDrawCmd *cmd) {
 #endif
 
 void plastic_add(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, int kind, float depth, float gloss,
-                 ImVec4 col2, float ring, float extra) {
+                 ImVec4 col2, float ring, float extra, float wood) {
     if (b.x <= a.x || b.y <= a.y) return;
     PShape s = {{a.x, a.y, b.x, b.y}, {col.x, col.y, col.z, col.w}, {col2.x, col2.y, col2.z, col2.w},
-                {radius, depth, gloss, (float)kind}, {ring, extra, 0, 0}};
+                {radius, depth, gloss, (float)kind}, {ring, extra, wood, 0}};
     dl->AddCallback(draw_cb, &s, sizeof s);
     dl->AddCallback(ImDrawCallback_ResetRenderState, NULL);
 }
@@ -615,12 +645,66 @@ void plastic_pill(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, 
 void plastic_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale) {
     const PlasticTheme &t = plastic_theme();
     float small = fminf(b.x - a.x, b.y - a.y) < 420 * scale ? 0.7f : 1.0f;  // (popups: a slimmer frame)
-    float fw = 13 * scale * small, in = 7 * scale * small;
+    float fw = 34 * scale * small, in = 4 * scale * small;
     dl->PushClipRectFullScreen();
     // (a soft sheen: the dark paper stays close to its own colour)
-    plastic_add(dl, a, b, 26 * scale * small, t.panel, PK_SLAB, 14 * scale * small, 0.3f, t.panel2, 0, t.mottle * scale);
-    plastic_add(dl, ImVec2(a.x + in, a.y + in), ImVec2(b.x - in, b.y - in), 20 * scale * small, t.frame, PK_RING,
-                7 * scale * small, 1.0f, t.frame_inner, fw);
+    plastic_add(dl, a, b, 14 * scale * small, t.panel, PK_SLAB, 14 * scale * small, 0.3f, t.panel2, 0, t.mottle * scale,
+                t.boards * scale * small);
+    plastic_add(dl, ImVec2(a.x + in, a.y + in), ImVec2(b.x - in, b.y - in), 8 * scale * small, t.frame, PK_RING,
+                7 * scale * small, 0.8f, t.frame_inner, fw, 0, 1);
+    if (small == 1.0f) {  // rope tied round the frame's corners: three turns across each corner
+        float cx[2] = {a.x + in + fw * 0.5f, b.x - in - fw * 0.5f}, cy[2] = {a.y + in + fw * 0.5f, b.y - in - fw * 0.5f};
+        ImU32 rope = hex32(0xD9B77E), dark = hex32(0x5E3E1A), hi = hex32(0xF2DDB0);
+        for (int k = 0; k < 4; k++) {
+            float sx = k & 1 ? -1.0f : 1.0f, sy = k & 2 ? -1.0f : 1.0f;  // (toward the board's inside)
+            ImVec2 o(cx[k & 1], cy[k >> 1]);
+            for (int i = 0; i < 3; i++) {
+                float d = (float)(i - 1) * 13.0f * scale, L = 36 * scale;
+                ImVec2 m(o.x + sx * d * 0.7071f, o.y + sy * d * 0.7071f);  // (along the corner's diagonal)
+                ImVec2 e(sx * L * 0.7071f, -sy * L * 0.7071f);            // (across it)
+                ImVec2 p0(m.x - e.x, m.y - e.y), p1(m.x + e.x, m.y + e.y);
+                dl->AddLine(p0, p1, dark, 14.0f * scale);
+                dl->AddLine(p0, p1, rope, 10.0f * scale);
+                dl->AddLine(ImVec2(p0.x - sx * 1.2f * scale, p0.y - sy * 1.2f * scale),
+                            ImVec2(p1.x - sx * 1.2f * scale, p1.y - sy * 1.2f * scale), hi, 2.2f * scale);
+            }
+        }
+    }
+    dl->PopClipRect();
+}
+
+// Text with a dark outline (o: its width), the fill a gradient top -> bottom (one colour: top == bottom)
+void plastic_text(ImDrawList *dl, ImFont *font, float size, ImVec2 pos, ImU32 top, ImU32 bottom, const char *text,
+                  float o, ImU32 outline) {
+    if (o > 0)
+        for (int i = 0; i < 12; i++) {
+            float an = (float)i * 6.2831853f / 12;
+            dl->AddText(font, size, ImVec2(pos.x + cosf(an) * o, pos.y + sinf(an) * o), outline, text);
+        }
+    int v0 = dl->VtxBuffer.Size;
+    dl->AddText(font, size, pos, top, text);
+    if (top != bottom)
+        ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, dl->VtxBuffer.Size, ImVec2(pos.x, pos.y + size * 0.25f),
+                                                     ImVec2(pos.x, pos.y + size * 0.85f), top, bottom);
+}
+
+// A page's title on a wooden sign nailed over the panel's top left, its letters chunky orange (a..b: the sign)
+void plastic_sign(ImDrawList *dl, ImVec2 a, ImVec2 b, ImFont *font, float size, const char *text, float scale) {
+    const PlasticTheme &t = plastic_theme();
+    float h = b.y - a.y;
+    dl->PushClipRectFullScreen();
+    plastic_add(dl, a, b, 10 * scale, t.frame, PK_SLAB, 9 * scale, 0.5f, t.frame, 0, 0, h * 0.5f + 0.5f);
+    for (int k = 0; k < 2; k++) {  // the nails
+        ImVec2 c(k ? b.x - 22 * scale : a.x + 22 * scale, (a.y + b.y) * 0.5f);
+        dl->AddCircleFilled(c, 7.5f * scale, hex32(0x6B4320));
+        dl->AddCircleFilled(ImVec2(c.x - 1 * scale, c.y - 1 * scale), 5.5f * scale, hex32(0xA8763E));
+        dl->AddCircleFilled(ImVec2(c.x - 2 * scale, c.y - 2 * scale), 2.0f * scale, hex32(0xD6A866));
+    }
+    ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0, text);
+    ImVec2 p((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f);
+    plastic_text(dl, font, size, ImVec2(p.x + 2 * scale, p.y + 4 * scale), hex32(0x3A1E0A, 150), hex32(0x3A1E0A, 150), text,
+                 4 * scale, hex32(0x3A1E0A, 150));  // (its shadow on the sign)
+    plastic_text(dl, font, size, p, t.title, t.title2, text, 3.5f * scale, hex32(0x4A2208));
     dl->PopClipRect();
 }
 
