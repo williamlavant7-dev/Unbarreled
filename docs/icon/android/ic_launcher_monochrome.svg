@@ -1,49 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Android 13 themed icon, monochrome layer (only the alpha counts): the burst barrel, lid, stave and
-       bananas, as placed in ic_launcher_foreground.svg. -->
-  <g transform="translate(512 512) scale(0.79) translate(-512 -512)">
-    <g transform="translate(275,300) rotate(-28)">
-      <ellipse cx="0" cy="0" rx="135" ry="44" fill="#000000" stroke="#000000" stroke-width="10"/>
-      <ellipse cx="0" cy="-8" rx="120" ry="34" fill="#000000"/>
-      <path d="M-70,-30 L-70,22 M-10,-40 L-10,30 M50,-36 L50,26" stroke="#000000" stroke-width="6"/>
-    </g>
-    <g transform="translate(775,330) rotate(32)">
-      <path d="M-26,-120 L26,-112 L30,40 L12,62 L0,44 L-14,70 L-30,40 Z" fill="#000000" stroke="#000000" stroke-width="9" stroke-linejoin="round"/>
-    </g>
-    <path d="M612,330 l8,-28 l8,28 l28,8 l-28,8 l-8,28 l-8,-28 l-28,-8 Z" fill="#000000"/>
-    <path d="M392,470 l6,-20 l6,20 l20,6 l-20,6 l-6,20 l-6,-20 l-20,-6 Z" fill="#000000"/>
-    <path d="M700,500 l5,-16 l5,16 l16,5 l-16,5 l-5,16 l-5,-16 l-16,-5 Z" fill="#000000"/>
-    <g transform="translate(512,300) rotate(-12) scale(1.25)">
-      <path d="M-70,-10 C-40,40 40,45 80,-5 C70,30 20,60 -20,52 C-55,45 -75,20 -70,-10 Z" fill="#000000" stroke="#000000" stroke-width="7" stroke-linejoin="round"/>
-      <path d="M80,-5 L92,-20" stroke="#000000" stroke-width="12" stroke-linecap="round"/>
-      <path d="M-70,-10 L-78,-18" stroke="#000000" stroke-width="9" stroke-linecap="round"/>
-    </g>
-    <g transform="translate(410,395) rotate(-40) scale(1.0)">
-      <path d="M-70,-10 C-40,40 40,45 80,-5 C70,30 20,60 -20,52 C-55,45 -75,20 -70,-10 Z" fill="#000000" stroke="#000000" stroke-width="7" stroke-linejoin="round"/>
-      <path d="M80,-5 L92,-20" stroke="#000000" stroke-width="12" stroke-linecap="round"/>
-      <path d="M-70,-10 L-78,-18" stroke="#000000" stroke-width="9" stroke-linecap="round"/>
-    </g>
-    <g transform="translate(625,400) rotate(28) scale(1.0)">
-      <path d="M-70,-10 C-40,40 40,45 80,-5 C70,30 20,60 -20,52 C-55,45 -75,20 -70,-10 Z" fill="#000000" stroke="#000000" stroke-width="7" stroke-linejoin="round"/>
-      <path d="M80,-5 L92,-20" stroke="#000000" stroke-width="12" stroke-linecap="round"/>
-      <path d="M-70,-10 L-78,-18" stroke="#000000" stroke-width="9" stroke-linecap="round"/>
-    </g>
-    <g transform="rotate(-8 512 720)">
-      
-      <path d="M330,560 L368,535 L392,575 L430,530 L470,568 L512,522 L552,570 L596,528 L632,572 L668,538 L694,560 C718,660 718,780 690,885 C600,915 424,915 334,885 C306,780 306,660 330,560 Z" fill="#000000" stroke="#000000" stroke-width="10" stroke-linejoin="round"/>
-      <path d="M400,575 C413.44,700 411.2,800 405.6,900" fill="none" stroke="#000000" stroke-width="7" opacity="0.8"/>
-      <path d="M456,575 C462.72,700 461.6,800 458.8,900" fill="none" stroke="#000000" stroke-width="7" opacity="0.8"/>
-      <path d="M512,535 C512.0,700 512.0,800 512.0,900" fill="none" stroke="#000000" stroke-width="7" opacity="0.8"/>
-      <path d="M568,575 C561.28,700 562.4,800 565.2,900" fill="none" stroke="#000000" stroke-width="7" opacity="0.8"/>
-      <path d="M624,575 C610.56,700 612.8,800 618.4,900" fill="none" stroke="#000000" stroke-width="7" opacity="0.8"/>
-      <path d="M318.0,640 C417.0,666 607.0,666 706.0,640 L704.0,682 C607.0,708 417.0,708 320.0,682 Z" fill="#000000" stroke="#000000" stroke-width="7"/>
-      <circle cx="390" cy="683" r="8" fill="#000000" stroke="#000000" stroke-width="4"/>
-      <circle cx="512" cy="687" r="8" fill="#000000" stroke="#000000" stroke-width="4"/>
-      <circle cx="634" cy="683" r="8" fill="#000000" stroke="#000000" stroke-width="4"/>
-      <path d="M322.0,820 C419.0,846 605.0,846 702.0,820 L700.0,862 C605.0,888 419.0,888 324.0,862 Z" fill="#000000" stroke="#000000" stroke-width="7"/>
-      <circle cx="393" cy="863" r="8" fill="#000000" stroke="#000000" stroke-width="4"/>
-      <circle cx="512" cy="867" r="8" fill="#000000" stroke="#000000" stroke-width="4"/>
-      <circle cx="631" cy="863" r="8" fill="#000000" stroke="#000000" stroke-width="4"/>
-    </g>
+  <!-- Android 13 themed icon, monochrome layer (only the alpha counts): the barrel with its U cut out, as placed in
+       ic_launcher_foreground.svg. -->
+  <g transform="translate(512 512) scale(0.66) translate(-512 -512)">
+    <path fill-rule="evenodd" fill="#000000" d="M272.0,205.0 L267.4,220.0 L263.1,235.0 L259.0,250.0 L255.0,265.0 L251.3,280.0 L247.8,295.0 L244.5,310.0 L241.4,325.0 L238.5,340.0 L235.9,355.0 L233.4,370.0 L231.1,385.0 L229.1,400.0 L227.2,415.0 L225.6,430.0 L224.2,445.0 L223.0,460.0 L222.0,475.0 L221.2,490.0 L220.6,505.0 L220.2,520.0 L220.0,535.0 L220.0,550.0 L220.3,565.0 L220.7,580.0 L221.4,595.0 L222.3,610.0 L223.3,625.0 L224.6,640.0 L226.1,655.0 L227.8,670.0 L229.7,685.0 L231.9,700.0 L234.2,715.0 L236.7,730.0 L239.5,745.0 L242.4,760.0 L245.6,775.0 L249.0,790.0 L252.5,805.0 L256.3,820.0 L260.3,835.0 L264.5,850.0 L268.9,865.0 L273.6,880.0 L273.6,880.0 L274.3,883.6 L276.5,887.2 L280.2,890.7 L285.2,894.2 L291.7,897.6 L299.6,900.9 L308.7,904.0 L319.1,907.0 L330.7,909.9 L343.4,912.5 L357.1,915.0 L371.9,917.2 L387.4,919.2 L403.8,921.0 L420.8,922.5 L438.3,923.7 L456.3,924.7 L474.7,925.4 L493.3,925.9 L512.0,926.0 L530.7,925.9 L549.3,925.4 L567.7,924.7 L585.7,923.7 L603.2,922.5 L620.2,921.0 L636.6,919.2 L652.1,917.2 L666.9,915.0 L680.6,912.5 L693.3,909.9 L704.9,907.0 L715.3,904.0 L724.4,900.9 L732.3,897.6 L738.8,894.2 L743.8,890.7 L747.5,887.2 L749.7,883.6 L750.4,880.0 L750.4,880.0 L755.1,865.0 L759.5,850.0 L763.7,835.0 L767.7,820.0 L771.5,805.0 L775.0,790.0 L778.4,775.0 L781.6,760.0 L784.5,745.0 L787.3,730.0 L789.8,715.0 L792.1,700.0 L794.3,685.0 L796.2,670.0 L797.9,655.0 L799.4,640.0 L800.7,625.0 L801.7,610.0 L802.6,595.0 L803.3,580.0 L803.7,565.0 L804.0,550.0 L804.0,535.0 L803.8,520.0 L803.4,505.0 L802.8,490.0 L802.0,475.0 L801.0,460.0 L799.8,445.0 L798.4,430.0 L796.8,415.0 L794.9,400.0 L792.9,385.0 L790.6,370.0 L788.1,355.0 L785.5,340.0 L782.6,325.0 L779.5,310.0 L776.2,295.0 L772.7,280.0 L769.0,265.0 L765.0,250.0 L760.9,235.0 L756.6,220.0 L752.0,205.0 Z M352,392 L470,392 L470,612 Q470,662 512,662 Q554,662 554,612 L554,392 L672,392 L672,628 Q672,770 512,770 Q352,770 352,628 Z"/>
+    <ellipse cx="512" cy="205" rx="252" ry="58" fill="#000000"/>
   </g>
 </svg>
