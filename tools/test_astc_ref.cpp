@@ -58,15 +58,17 @@ extern "C" int ref_decode(const uint8_t *blocks, unsigned w, unsigned h, unsigne
     size_t len = (size_t)((w + bw - 1) / bw) * ((h + bh - 1) / bh) * 16;
     void *slices8[1] = {rgba};
     astcenc_image img8 = {w, h, 1, ASTCENC_TYPE_U8, slices8};
+    // (ASTCENC_ERR_BAD_BLOCK, astcenc 6.0: some block was invalid - decoded as the error colour all the same, which is
+    // what the random-block test compares)
     astcenc_error e = astcenc_decompress_image(ctx, blocks, len, &img8, &swz, 0);
     astcenc_decompress_reset(ctx);
-    if (e != ASTCENC_SUCCESS) return -1;
+    if (e != ASTCENC_SUCCESS && e != ASTCENC_ERR_BAD_BLOCK) return -1;
     std::vector<float> f((size_t)w * h * 4);
     void *slices[1] = {f.data()};
     astcenc_image img = {w, h, 1, ASTCENC_TYPE_F32, slices};
     e = astcenc_decompress_image(ctx, blocks, len, &img, &swz, 0);
     astcenc_decompress_reset(ctx);
-    if (e != ASTCENC_SUCCESS) return -1;
+    if (e != ASTCENC_SUCCESS && e != ASTCENC_ERR_BAD_BLOCK) return -1;
     static const uint8_t magenta[4] = {0xFF, 0x00, 0xFF, 0xFF};
     for (size_t i = 0; i < (size_t)w * h; i++) {
         bool nan = false;

@@ -16,7 +16,7 @@ mkdir -p "$OUT/obj"
 [ -d "$REF" ] || git clone --depth 1 https://github.com/ARM-software/astc-encoder.git "$REF"
 echo "astcenc: $(git -C "$REF" log -1 --format='%h %s')"
 
-# astcenc: portable (no-SIMD) build
+# astcenc: portable (no-SIMD) build (C++20: its source uses std::bit_cast as of 6.0)
 DEFS="-DASTCENC_NEON=0 -DASTCENC_SVE=0 -DASTCENC_SSE=0 -DASTCENC_AVX=0 -DASTCENC_POPCNT=0 -DASTCENC_F16C=0"
 sed -e 's/@astcencoder_VERSION@/local/' -e 's/@astcencoder_YEAR@/2026/' "$SRC/astcenccli_version.h.in" > "$OUT/obj/astcenccli_version.h"
 # MinGW: winpthreads' pthread.h clashes with the CLI's Win32 pthread emulation -> rename it
@@ -27,14 +27,14 @@ for f in "$SRC"/*.cpp "$OUT/obj/astcenccli_platform_dependents.cpp"; do
     [ "$f" = "$SRC/astcenccli_platform_dependents.cpp" ] && continue
     o="$OUT/obj/$(basename "$f" .cpp).o"
     [ -f "$o" ] && continue
-    clang++ -std=c++17 -O2 -DNDEBUG $DEFS -I"$OUT/obj" -I"$SRC" -c "$f" -o "$o" &
+    clang++ -std=c++20 -O2 -DNDEBUG $DEFS -I"$OUT/obj" -I"$SRC" -c "$f" -o "$o" &
     pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p"; done
 LIB=$(ls "$OUT"/obj/astcenc_*.o)
 [ -f "$OUT/astcenc$EXE" ] || clang++ "$OUT"/obj/*.o -o "$OUT/astcenc$EXE"
 
-clang++ -std=c++17 -O2 $DEFS -I"$SRC" -c "$ROOT/tools/test_astc_ref.cpp" -o "$OUT/test_astc_ref.o"
+clang++ -std=c++20 -O2 $DEFS -I"$SRC" -c "$ROOT/tools/test_astc_ref.cpp" -o "$OUT/test_astc_ref.o"
 clang -std=c11 -O2 -Wall -Wextra -c "$ROOT/runtime/nvn/astc.c" -o "$OUT/astc.o"
 clang -std=c11 -O2 -Wall -c "$ROOT/tools/test_astc.c" -o "$OUT/test_astc.o"
 clang++ "$OUT/test_astc.o" "$OUT/astc.o" "$OUT/test_astc_ref.o" $LIB -o "$OUT/test_astc$EXE"
@@ -64,7 +64,7 @@ for bs in "4 4" "6 6" "8 5" "8 8" "10 10" "12 12"; do
     "$T" mkrand "$OUT/cli/r.astc" $1 $2 $((64 * $1)) $((64 * $2)) "$SEED"
     for p in l s; do
         srgb=0; [ $p = s ] && srgb=1
-        "$A" -d$p "$OUT/cli/r.astc" "$OUT/cli/r.tga" -silent >/dev/null
+        "$A" -d$p "$OUT/cli/r.astc" "$OUT/cli/r.tga" -silent >/dev/null 2>&1 || true  # (6.0 exits 1 on invalid blocks: written anyway)
         "$T" cmp "$OUT/cli/r.astc" "$OUT/cli/r.tga" $srgb || fail=1
     done
 done
