@@ -32,6 +32,14 @@ static _Atomic int32_t key_lx, key_ly, key_rx, key_ry, pad_lx, pad_ly, pad_rx, p
 static uint8_t keys_down[SDL_SCANCODE_COUNT];
 static SDL_Gamepad *pad;
 static _Atomic int64_t sampling;
+// Player 2 (the game's two-player mode reads controller id 1): a second gamepad, taken by its first button press once
+// player 1's has been used (before that, a press on another pad still makes that one player 1's: #455). The keyboard
+// and the touch controls stay player 1's.
+static SDL_Gamepad *pad2;
+static _Atomic uint64_t pad2_buttons;
+static _Atomic int32_t pad2_lx, pad2_ly, pad2_rx, pad2_ry;
+static bool pad_used;  // player 1's gamepad has pressed a button
+static void p2_changed(void);
 static bool host_test;  // scripted runs must not vibrate the user's controller
 
 // Guest IPC threads publish values; only the UI thread touches SDL's pad.
@@ -206,19 +214,34 @@ static void recompute_keyboard(void) {
     key_ry = (held_key(g_bind_key[BIND_RS_UP]) - held_key(g_bind_key[BIND_RS_DOWN])) * 32767;
 }
 
-// Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
-static void recompute_pad(void) {
-    uint32_t host = test_pad;
-    if (pad && !host_test) {
-        for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
-            if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) host |= 1u << i;
-        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000) host |= 1u << PADB_LTRIGGER;
-        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000) host |= 1u << PADB_RTRIGGER;
-    }
+static uint64_t host_to_game(uint32_t host) {
     uint64_t b = 0;
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if ((unsigned)bind_pad_host(i) < PADB_HOST_COUNT && (host >> bind_pad_host(i) & 1)) b |= 1ull << i;
-    pad_buttons = b;
+    return b;
+}
+static uint32_t read_host(SDL_Gamepad *g) {
+    uint32_t host = 0;
+    for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
+        if (SDL_GetGamepadButton(g, (SDL_GamepadButton)i)) host |= 1u << i;
+    if (SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000) host |= 1u << PADB_LTRIGGER;
+    if (SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000) host |= 1u << PADB_RTRIGGER;
+    return host;
+}
+static void recompute_pad2(void) {
+    if (!pad2) { pad2_buttons = 0, pad2_lx = pad2_ly = pad2_rx = pad2_ry = 0; return; }
+    pad2_buttons = host_to_game(read_host(pad2));
+    pad2_lx = SDL_GetGamepadAxis(pad2, SDL_GAMEPAD_AXIS_LEFTX);
+    pad2_ly = -SDL_GetGamepadAxis(pad2, SDL_GAMEPAD_AXIS_LEFTY);
+    pad2_rx = SDL_GetGamepadAxis(pad2, SDL_GAMEPAD_AXIS_RIGHTX);
+    pad2_ry = -SDL_GetGamepadAxis(pad2, SDL_GAMEPAD_AXIS_RIGHTY);
+}
+
+// Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
+static void recompute_pad(void) {
+    uint32_t host = test_pad;
+    if (pad && !host_test) host |= read_host(pad);
+    pad_buttons = host_to_game(host);
     if (!pad || host_test) { pad_lx = test_lx, pad_ly = test_ly, pad_rx = pad_ry = 0; return; }
     pad_lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
     pad_ly = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
@@ -238,20 +261,22 @@ static uint64_t pad_bits(int host) {   // the game buttons bound to host button 
         if (bind_pad_host(i) == host) b |= 1ull << i;
     return b;
 }
-static void note_press(uint64_t down, uint64_t up) {
-    if (down) press_unseen |= down;
+static _Atomic uint64_t press2_unseen, tap2_buttons;  // (the same for player 2)
+static void note_press_to(_Atomic uint64_t *unseen, _Atomic uint64_t *taps, uint64_t down, uint64_t up) {
+    if (down) *unseen |= down;
     if (up) {
-        uint64_t u = atomic_fetch_and(&press_unseen, ~up) & up;
-        if (u) tap_buttons |= u;
+        uint64_t u = atomic_fetch_and(unseen, ~up) & up;
+        if (u) *taps |= u;
     }
 }
+static void note_press(uint64_t down, uint64_t up) { note_press_to(&press_unseen, &tap_buttons, down, up); }
 
 // Forget held keys (the menu took focus); the gamepad's buttons too, and its sticks are read again (input_pad_poll):
 // the menu took its events, so what it held before the menu stayed held for the game
 static _Atomic bool pad_stale;
 void input_reset(void) {
     pad_stale = true;
-    press_unseen = 0, tap_buttons = 0;
+    press_unseen = 0, tap_buttons = 0, press2_unseen = 0, tap2_buttons = 0;
     rumble_clear();
     memset(keys_down, 0, sizeof keys_down);
     recompute_keyboard();
@@ -261,6 +286,8 @@ void input_pad_poll(void) {
     if (!atomic_exchange(&pad_stale, false)) return;
     recompute_pad();
     pad_buttons = 0;  // (a button still held from the menu - the B that closed it - isn't a press for the game)
+    recompute_pad2();
+    pad2_buttons = 0;
 }
 
 volatile int g_debug_frame_request;  // F9: dump the next frame's passes (build/pass_*.png) + draw log
@@ -417,12 +444,13 @@ static bool pad_at_rest(void) {
 static void use_pad(SDL_JoystickID id, const char *why) {
     SDL_Gamepad *g = SDL_GetGamepadFromID(id);
     if (!g || g == pad) return;
+    if (g == pad2) pad2 = NULL, recompute_pad2(), p2_changed();
     if (pad) {
         led_restore("controller changed");
         SDL_RumbleGamepad(pad, 0, 0, 0);
         rumble_last_lo = rumble_last_hi = 0, rumble_warned = false;  // (the next poll starts it on the new one)
     }
-    pad = g;
+    pad = g, pad_used = false;
     LOG("[input] gamepad: %s%s\n", SDL_GetGamepadName(pad), why);
     note_family();
     recompute_pad();
@@ -454,6 +482,16 @@ static void open_pad(SDL_JoystickID id) {
 }
 
 bool input_gamepad_connected(void) { return pad != NULL; }
+
+static void use_pad2(SDL_JoystickID id) {
+    SDL_Gamepad *g = SDL_GetGamepadFromID(id);
+    if (!g || g == pad || g == pad2) return;
+    pad2 = g;
+    LOG("[input] player 2 gamepad: %s\n", SDL_GetGamepadName(pad2));
+    recompute_pad2();
+    p2_changed();
+}
+static bool is_pad2(SDL_JoystickID id) { return pad2 && id == SDL_GetGamepadID(pad2); }
 
 // touch screens: the on-screen controls (runtime/ui/mobile/touch_controls.mm)
 #if PLAT_TOUCH
@@ -495,6 +533,12 @@ void input_handle_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_GAMEPAD_REMOVED: {
         SDL_Gamepad *g = SDL_GetGamepadFromID(e->gdevice.which);
+        if (g && g == pad2) {
+            pad2 = NULL;
+            LOG("[input] player 2 gamepad disconnected\n");
+            recompute_pad2();
+            p2_changed();
+        }
         if (g && g == pad) {
             SDL_RumbleGamepad(pad, 0, 0, 0);
             pad = NULL;
@@ -510,15 +554,30 @@ void input_handle_event(const SDL_Event *e) {
 #else
             for (int i = 0; ids && i < n && !pad; i++)
 #endif
-                if (ids[i] != e->gdevice.which) open_pad(ids[i]);
+                if (ids[i] != e->gdevice.which && !is_pad2(ids[i])) open_pad(ids[i]);
             SDL_free(ids);
+            if (!pad && pad2) {  // (player 2's is the only one left: it becomes player 1's)
+                SDL_JoystickID id2 = SDL_GetGamepadID(pad2);
+                pad2 = NULL, recompute_pad2(), p2_changed();
+                open_pad(id2);
+            }
             note_family();
         }
         recompute_pad();
         break;
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e->gbutton.which != TEST_DEVICE && !host_test && pad && e->gbutton.which != SDL_GetGamepadID(pad)) {
+            if (!is_pad2(e->gbutton.which) && e->gbutton.down && pad_used) use_pad2(e->gbutton.which);
+            if (is_pad2(e->gbutton.which)) {
+                uint64_t b = pad_bits(e->gbutton.button);
+                note_press_to(&press2_unseen, &tap2_buttons, e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
+                recompute_pad2();
+                break;
+            }
+        }
         if (e->gbutton.down && e->gbutton.which != TEST_DEVICE && !host_test) use_pad(e->gbutton.which, " (switched)");
+        if (e->gbutton.down && e->gbutton.which != TEST_DEVICE && !host_test) pad_used = true;
         if (pad && e->gbutton.which != TEST_DEVICE && e->gbutton.which != SDL_GetGamepadID(pad)) break;  // (another pad)
         if (e->gbutton.down && !host_test) touch_pad_used();  // (the touch controls hide)
         if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
@@ -528,7 +587,22 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (!host_test && abs(e->gaxis.value) > 24000 && pad_at_rest()
+        if (is_pad2(e->gaxis.which) && !host_test) {
+            if (e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+                static bool trig2[2];
+                int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+                bool on = e->gaxis.value > 16000;
+                if (on != trig2[t]) {
+                    uint64_t b = pad_bits(PADB_LTRIGGER + t);
+                    note_press_to(&press2_unseen, &tap2_buttons, on ? b : 0, on ? 0 : b);
+                    trig2[t] = on;
+                }
+            }
+            recompute_pad2();
+            break;
+        }
+        // (once player 1's pad is in use, another pad's stick doesn't take it: that may be player 2 picking theirs up)
+        if (!host_test && !pad_used && abs(e->gaxis.value) > 24000 && pad_at_rest()
 #ifdef __ANDROID__
             && (!pad || pad_rank(e->gaxis.which) >= pad_rank(SDL_GetGamepadID(pad)))  // (not to a lesser device's axis)
 #endif
@@ -556,8 +630,12 @@ void input_handle_event(const SDL_Event *e) {
 // Scripted input for testing: LARECOMP_INPUT="frame:BUTTON:frames,..." (BUTTON = A,B,X,Y,L,R,ZL,ZR,PLUS,
 // MINUS,LEFT,UP,RIGHT,DOWN, or STICK_UP/DOWN/LEFT/RIGHT, RSTICK_UP/DOWN/LEFT/RIGHT, STICK_<degrees>: full tilt at
 // that angle, 0 = right, 90 = up).
+// LARECOMP_INPUT2: the same for player 2 (controller id 1, connected from the start).
 static _Atomic uint64_t script_buttons;
 static _Atomic int32_t script_lx, script_ly, script_rx, script_ry;
+static bool script2_on;
+static _Atomic uint64_t script2_buttons;
+static _Atomic int32_t script2_lx, script2_ly, script2_rx, script2_ry;
 
 // Tests of the bindings, through them like a real player:
 // LARECOMP_HOST_INPUT="frame:key:<SDL key name>:frames,frame:pad:<button>:frames,..." holds a host key / controller
@@ -770,6 +848,37 @@ static void host_test_frame(uint64_t frame) {
     }
 }
 
+static void script_parse(const char *spec, uint64_t frame, _Atomic uint64_t *ob, _Atomic int32_t *olx, _Atomic int32_t *oly,
+                         _Atomic int32_t *orx, _Atomic int32_t *ory) {
+    if (!spec) return;
+    static const char *const names[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS",
+                                        "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
+    uint64_t b = 0;
+    int32_t lx = 0, ly = 0, rx = 0, ry = 0;
+    static char buf[16384];  // (long scripted sessions: the perf walk is ~4 KB)
+    snprintf(buf, sizeof buf, "%s", spec);
+    for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+        unsigned long start = 0, len = 10;
+        char name[32] = "";
+        if (sscanf(tok, "%lu:%31[A-Z_0-9]:%lu", &start, name, &len) < 2) continue;
+        if (frame < start || frame >= start + len) continue;
+        if (!strcmp(name, "STICK_UP")) ly = 32767;
+        else if (!strcmp(name, "STICK_DOWN")) ly = -32767;
+        else if (!strcmp(name, "STICK_LEFT")) lx = -32767;
+        else if (!strcmp(name, "STICK_RIGHT")) lx = 32767;
+        else if (!strcmp(name, "RSTICK_UP")) ry = 32767;
+        else if (!strcmp(name, "RSTICK_DOWN")) ry = -32767;
+        else if (!strcmp(name, "RSTICK_LEFT")) rx = -32767;
+        else if (!strcmp(name, "RSTICK_RIGHT")) rx = 32767;
+        else if (!strncmp(name, "STICK_", 6) && name[6] >= '0' && name[6] <= '9') {
+            double r = atoi(name + 6) * 3.14159265358979 / 180;
+            lx = (int32_t)lround(cos(r) * 32767), ly = (int32_t)lround(sin(r) * 32767);
+        }
+        for (int i = 0; i < 16; i++) if (!strcmp(name, names[i])) b |= 1ull << i;
+    }
+    *ob = b, *olx = lx, *oly = ly, *orx = rx, *ory = ry;
+}
+
 static uint64_t g_pad_obj;
 volatile int g_inject_plus;  // frames to hold Plus for the game (movie.c: A/B skip the opening on rando seeds)
 RT_ON_RESET(input_reboot_reset) { g_pad_obj = 0; g_inject_plus = 0; }  // (reboot: the controller object was guest memory)
@@ -797,38 +906,13 @@ void input_frame(uint64_t frame) {
         if (at && (long)frame == at + len) recorder_stop();
     }
     host_test_frame(frame);
-    const char *spec = getenv("LARECOMP_INPUT");
-    if (!spec) return;
-    static const char *const names[] = {"A", "B", "X", "Y", "LSTICK", "RSTICK", "L", "R", "ZL", "ZR", "PLUS",
-                                        "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
-    uint64_t b = 0;
-    int32_t lx = 0, ly = 0, rx = 0, ry = 0;
-    static char buf[16384];  // (long scripted sessions: the perf walk is ~4 KB)
-    snprintf(buf, sizeof buf, "%s", spec);
-    for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
-        unsigned long start = 0, len = 10;
-        char name[32] = "";
-        if (sscanf(tok, "%lu:%31[A-Z_0-9]:%lu", &start, name, &len) < 2) continue;
-        if (frame < start || frame >= start + len) continue;
-        if (!strcmp(name, "STICK_UP")) ly = 32767;
-        else if (!strcmp(name, "STICK_DOWN")) ly = -32767;
-        else if (!strcmp(name, "STICK_LEFT")) lx = -32767;
-        else if (!strcmp(name, "STICK_RIGHT")) lx = 32767;
-        else if (!strcmp(name, "RSTICK_UP")) ry = 32767;
-        else if (!strcmp(name, "RSTICK_DOWN")) ry = -32767;
-        else if (!strcmp(name, "RSTICK_LEFT")) rx = -32767;
-        else if (!strcmp(name, "RSTICK_RIGHT")) rx = 32767;
-        else if (!strncmp(name, "STICK_", 6) && name[6] >= '0' && name[6] <= '9') {
-            double r = atoi(name + 6) * 3.14159265358979 / 180;
-            lx = (int32_t)lround(cos(r) * 32767), ly = (int32_t)lround(sin(r) * 32767);
-        }
-        for (int i = 0; i < 16; i++) if (!strcmp(name, names[i])) b |= 1ull << i;
+    static bool p2_init;
+    if (!p2_init) {
+        p2_init = true;
+        if (getenv("LARECOMP_INPUT2")) script2_on = true, p2_changed();
     }
-    script_buttons = b;
-    script_lx = lx;
-    script_ly = ly;
-    script_rx = rx;
-    script_ry = ry;
+    script_parse(getenv("LARECOMP_INPUT"), frame, &script_buttons, &script_lx, &script_ly, &script_rx, &script_ry);
+    script_parse(getenv("LARECOMP_INPUT2"), frame, &script2_buttons, &script2_lx, &script2_ly, &script2_rx, &script2_ry);
 }
 // (touch_controls.mm, LARECOMP_TOUCH_SHOW_INPUT: the scripted presses drawn on the on-screen controls)
 void input_script_state(uint64_t *buttons, int32_t *lx, int32_t *ly) { *buttons = script_buttons, *lx = script_lx, *ly = script_ly; }
@@ -838,6 +922,9 @@ extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or n
 // Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
 uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | touch_buttons()) | script_buttons; }
 
+static bool p2_connected(void) { return pad2 || script2_on; }
+static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry);
+static void fill_p2(uint8_t *s);
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
 // NpadFullKeyState / NpadHandheldState / NpadJoy*State share this layout (0x28 bytes):
@@ -849,7 +936,8 @@ static void fill_state(Cpu *c) {
     *(int64_t *)s = ++sampling;
     static int nlog;
     if (nlog < 6 && (sampling % 600) == 1) { nlog++; LOG("[input] GetNpadState id %#x lr %llx\n", id, c->x[30]); }
-    if (id != 0) return;  // docked: only player 1 (FullKey); Handheld stays disconnected
+    if (id == 1 && p2_connected()) { fill_p2(s); return; }
+    if (id != 0) return;  // docked: players 1 and 2 (FullKey); Handheld stays disconnected
     extern uint64_t g_watch_lo, g_watch_hi;
     if (id == 0 && !g_pad_obj) g_pad_obj = c->x[1] - 8;
     if (id == 0 && !g_watch_lo && getenv("LARECOMP_WATCH_PAD")) {
@@ -882,6 +970,13 @@ static void fill_state(Cpu *c) {
     touch_stick(&tlx, &tly);
     int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx + tlx) + script_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly + tly) + script_ly);
     int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry) + script_ry);
+    b = put_state(s, b, lx, ly, rx, ry);
+    static uint64_t last_b;
+    if (b != last_b && getenv("LARECOMP_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
+    last_b = b;
+}
+// The buttons, the sticks and their directions as buttons, connected
+static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     // stick directions also appear as buttons (bits 16-23)
     if (lx < -16000) b |= 1ull << 16;
     if (ly > 16000) b |= 1ull << 17;
@@ -892,14 +987,33 @@ static void fill_state(Cpu *c) {
     if (rx > 16000) b |= 1ull << 22;
     if (ry < -16000) b |= 1ull << 23;
     *(uint64_t *)(s + 8) = b;
-    static uint64_t last_b;
-    if (b != last_b && getenv("LARECOMP_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
-    last_b = b;
     *(int32_t *)(s + 16) = lx;
     *(int32_t *)(s + 20) = ly;
     *(int32_t *)(s + 24) = rx;
     *(int32_t *)(s + 28) = ry;
     *(uint32_t *)(s + 32) = 1;  // IsConnected
+    return b;
+}
+
+// Player 2: their gamepad (with its own short presses, as fill_state) and LARECOMP_INPUT2
+static void fill_p2(uint8_t *s) {
+    bool menu = menu_input_captured();
+    uint64_t held = pad2_buttons;
+    atomic_fetch_and(&press2_unseen, ~held);
+    static uint64_t tap, tap_frame;
+    {
+        extern uint64_t renderer_present_count(void);
+        uint64_t t = atomic_exchange(&tap2_buttons, 0), f = renderer_present_count();
+        if (t) tap |= t, tap_frame = f;
+        else if (f > tap_frame) tap = 0;
+    }
+    uint64_t b = menu ? script2_buttons : held | tap | script2_buttons;
+    int32_t lx = clamp_axis((menu ? 0 : pad2_lx) + script2_lx), ly = clamp_axis((menu ? 0 : pad2_ly) + script2_ly);
+    int32_t rx = clamp_axis((menu ? 0 : pad2_rx) + script2_rx), ry = clamp_axis((menu ? 0 : pad2_ry) + script2_ry);
+    b = put_state(s, b, lx, ly, rx, ry);
+    static uint64_t last_b;
+    if (b != last_b && getenv("LARECOMP_INPUT2")) LOG("[input] id 0x1 buttons %#llx\n", (unsigned long long)b);
+    last_b = b;
 }
 
 HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_16NpadFullKeyStateERKj", hid_state_fullkey) { fill_state(c); }
@@ -908,20 +1022,32 @@ HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyLeftStateERKj", hid_state_left)
 HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_17NpadHandheldStateERKj", hid_state_handheld) { fill_state(c); }
 HLE_FUNC("_ZN2nn3hid12GetNpadStateEPNS0_17NpadJoyRightStateERKj", hid_state_right) { fill_state(c); }
 
-// FullKey for player 1 only (we report docked mode, where Handheld is unavailable)
+// FullKey for player 1, and player 2 while a second controller is in (we report docked mode, where Handheld is
+// unavailable)
 HLE_FUNC("_ZN2nn3hid15GetNpadStyleSetERKj", hid_style_set) {
     uint32_t id = *(uint32_t *)(uintptr_t)c->x[0];
     static int nlog;
     if (nlog++ < 4) LOG("[input] GetNpadStyleSet id %#x\n", id);
-    c->x[0] = id == 0 ? 1 : 0;  // docked: no handheld controller
+    c->x[0] = id == 0 || (id == 1 && p2_connected()) ? 1 : 0;  // docked: no handheld controller
 }
 
 // BindNpadStyleSetUpdateEvent(id, SystemEventType*, clear mode): signaled once so the game sees a
-// controller connected.
+// controller connected, and again for id 1 when player 2's controller comes or goes (p2_changed).
 #include "../kernel.h"
+static KEvent *style_event_p2;
+RT_ON_RESET(input_p2_event_reset) { style_event_p2 = NULL; }  // (reboot: the game binds it again)
+static bool p2_connected(void);
+static void p2_changed(void) {
+    LOG("[input] player 2 %s\n", p2_connected() ? "connected" : "disconnected");
+    if (!style_event_p2) return;
+    pthread_mutex_lock(&g_klock);
+    kernel_signal(style_event_p2);
+    pthread_mutex_unlock(&g_klock);
+}
 HLE_FUNC("_ZN2nn3hid27BindNpadStyleSetUpdateEventERKjPNS_2os15SystemEventTypeENS3_14EventClearModeE", hid_bind_style_event) {
     uint32_t w, r;
     KEvent *ev = kernel_create_event_pair(&w, &r);
+    if (*(uint32_t *)(uintptr_t)c->x[0] == 1) style_event_p2 = ev;
     pthread_mutex_lock(&g_klock);
     kernel_signal(ev);
     pthread_mutex_unlock(&g_klock);
