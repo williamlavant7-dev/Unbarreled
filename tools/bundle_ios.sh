@@ -103,7 +103,7 @@ cp "$DEPS"/licenses/* "$APP/LICENSES/"
 
 # App icon: the asset catalog compiled from the 1024 png (Assets.car + CFBundleIcons); skipped without actool.
 if command -v xcrun >/dev/null && xcrun --find actool >/dev/null 2>&1; then
-    # (docs/icon/icon_ios_1024.png: the art full-bleed and opaque - iOS rounds the corners itself; from icon_ios.svg)
+    # (docs/icon/icon_ios_1024.png: the art full-bleed and opaque - iOS rounds the corners itself; from make_icons.py)
     ICONSET=$WORK/AppIcon.xcassets/AppIcon.appiconset
     rm -rf "$WORK/AppIcon.xcassets" "$WORK/icon-plist.plist" && mkdir -p "$ICONSET"
     cp docs/icon/icon_ios_1024.png "$ICONSET/icon.png"
