@@ -1,4 +1,5 @@
 // fsp-srv: RomFS as a raw storage image, save data and SD card backed by host directories.
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -19,7 +20,9 @@
 #include "../ipc.h"
 #include "../platform.h"
 #include "../game_addresses.h"
+#include "../paths.h"
 #include "../romfs_build.h"
+#include "../settings.h"
 #include "../ui/menu.h"
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
@@ -109,21 +112,137 @@ static void base_close(void) {
     g_base_open = false;
 }
 
+// RomFS mods: mods/<mod name>/romfs/ in the data folder, laid over the game's files in name order (a later name wins
+// where two change the same file). A folder whose name starts with "." or "_", or turned off in the Mods tab
+// (settings_mod_off), is skipped. LARECOMP_NO_MODS=1: none.
+static char g_mods_used[2048];  // the mods this boot laid over the game's files, "|" between them (fs_mods_used)
+const char *fs_mods_used(void) { return g_mods_used; }
+
+static int count_files(const char *path, int depth) {
+    DIR *d = depth < 32 ? opendir(path) : NULL;
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char p[1400];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", path, e->d_name);
+        if (stat(p, &st) != 0) continue;
+        n += S_ISDIR(st.st_mode) ? count_files(p, depth + 1) : S_ISREG(st.st_mode);
+    }
+    closedir(d);
+    return n;
+}
+
+// The Mods tab: every folder in mods/ (on or off), in name order
+int fs_mods_list(FsMod *out, int max) {
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/mods", rt_data_root());
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < max) {
+        if (e->d_name[0] == '.') continue;
+        char p[1400];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        if (stat(p, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        FsMod *m = &out[n++];
+        snprintf(m->name, sizeof m->name, "%s", e->d_name);
+        snprintf(p, sizeof p, "%s/%s/romfs", dir, e->d_name);
+        m->romfs = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+        m->files = m->romfs ? count_files(p, 0) : 0;
+    }
+    closedir(d);
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && strcasecmp(out[j - 1].name, out[j].name) > 0; j--) { FsMod t = out[j]; out[j] = out[j - 1], out[j - 1] = t; }
+    return n;
+}
+
+static int mods_find(char ***out) {
+    *out = NULL;
+    g_mods_used[0] = 0;
+    if (getenv("LARECOMP_NO_MODS")) return 0;
+    char dir[1100];
+    snprintf(dir, sizeof dir, "%s/mods", rt_data_root());
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    char **list = NULL;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' || e->d_name[0] == '_' || settings_mod_off(e->d_name)) continue;
+        char p[1400];
+        struct stat st;
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        if (stat(p, &st) != 0 || !S_ISDIR(st.st_mode)) continue;  // (a file: HOW TO ADD MODS.txt, a mod's zip)
+        snprintf(p, sizeof p, "%s/%s/romfs", dir, e->d_name);
+        if (stat(p, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            LOG("[fs] mods: %s has no romfs folder inside, skipped\n", e->d_name);
+            continue;
+        }
+        list = realloc(list, sizeof *list * (n + 1));
+        list[n++] = strdup(p);
+        size_t u = strlen(g_mods_used);
+        snprintf(g_mods_used + u, sizeof g_mods_used - u, "%s%s", u ? "|" : "", e->d_name);
+    }
+    closedir(d);
+    for (int i = 1; i < n; i++)  // (name order, without case)
+        for (int j = i; j > 0 && strcasecmp(list[j - 1], list[j]) > 0; j--) { char *t = list[j]; list[j] = list[j - 1], list[j - 1] = t; }
+    *out = list;
+    return n;
+}
+
 static void base_open(void) {
     if (g_base_open) return;
     char path[1100], why[256] = "";
     // (the romfs folder itself: LAS looked for its region_common folder; DKCR's data is Unity's Data/)
     snprintf(path, sizeof path, "%s", g_romfs_dir);
     struct stat sb;
-    if (stat(path, &sb) == 0 && S_ISDIR(sb.st_mode) && romfs_layout(g_romfs_dir, &g_base, why, sizeof why)) {
+    char **mods;
+    int nmods = mods_find(&mods), rep = 0, add = 0;
+    if (stat(path, &sb) == 0 && S_ISDIR(sb.st_mode) &&
+        romfs_layout_mods(g_romfs_dir, (const char *const *)mods, nmods, &g_base, why, sizeof why, &rep, &add)) {
         LOG("[fs] romfs: %d files served from %s\n", g_base.nfiles, g_romfs_dir);
+        for (int i = 0; i < nmods; i++) LOG("[fs] mods: %s\n", mods[i]);
+        if (nmods) LOG("[fs] mods: %d mod%s, %d game files replaced, %d files and folders added\n", nmods,
+                       nmods == 1 ? "" : "s", rep, add);
+        rt_romfs_mods = rep + add ? nmods : 0;
+        for (int i = 0; i < nmods; i++) free(mods[i]);
+        free(mods);
     } else {
+        for (int i = 0; i < nmods; i++) free(mods[i]);
+        free(mods);
         snprintf(path, sizeof path, "%s.bin", g_romfs_dir);  // (an older version's image)
         g_base_fd = open(path, O_RDONLY);
         if (g_base_fd < 0) FATAL("cannot read the game data in %s %s(set up the game files on the start screen)\n",
                                  g_romfs_dir, why);
     }
     g_base_open = true;
+}
+
+// The host file the game gets for a RomFS path ("Data/StreamingAssets/movies/GI.mp4"): a mod's when one replaces it.
+// The movie player opens its files itself, not through the image, so it asks here. NULL: no such file in the layout
+// (or the game's data is an image: no layout).
+const char *fs_romfs_host_path(const char *rel) {
+    if (!g_base_open || !rel) return NULL;
+    size_t n = strlen(rel);
+    for (int i = 0; i < g_base.nfiles; i++) {
+        const char *p = g_base.files[i].path;
+        size_t m = strlen(p);
+        if (m <= n || (p[m - n - 1] != '/' && p[m - n - 1] != '\\')) continue;
+        size_t k = 0;  // (names match without case, as the layout does; either slash)
+        for (; k < n; k++) {
+            char a = p[m - n + k], b = rel[k];
+            if (a == '\\') a = '/';
+            if (b == '\\') b = '/';
+            if (tolower((unsigned char)a) != tolower((unsigned char)b)) break;
+        }
+        if (k == n) return p;
+    }
+    return NULL;
 }
 
 // ------------------------------------------------------------------ RomFS file index (offset -> path)
@@ -286,8 +405,8 @@ static void rom_index(void) {
     if (missing) LOG("[fs] romfs: %d of the game's files missing or changed\n", missing);
     uint64_t want = game_romfs_bytes(game_version());
     if (want && rt_romfs_bytes != want)
-        LOG("[fs] romfs: %llu bytes in %d files, this version's are %llu: damaged or changed game files\n",
-            (unsigned long long)rt_romfs_bytes, rt_romfs_files, (unsigned long long)want);
+        LOG("[fs] romfs: %llu bytes in %d files, this version's are %llu: %s\n", (unsigned long long)rt_romfs_bytes,
+            rt_romfs_files, (unsigned long long)want, rt_romfs_mods ? "changed by mods" : "damaged or changed game files");
     qsort(rom_files, rom_nfiles, sizeof *rom_files, rom_cmp);
     free(dmeta);
     free(fmeta);

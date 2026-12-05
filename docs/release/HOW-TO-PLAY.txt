@@ -13,6 +13,8 @@ DKCR Recomp - how to play
 
 Your saves, settings and recordings stay in this folder.
 
+Mods: put RomFS mods in the "mods" folder (see "HOW TO ADD MODS.txt" there).
+
 Controls: a controller (DualSense, Xbox, ...) or the keyboard. F1 or Esc opens the settings.
 F8 starts and stops a video recording (saved in the "recordings" folder).
 

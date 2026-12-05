@@ -330,7 +330,10 @@ static void ex_set_data_source(Cpu *c) {
     // "rom:/region_common/movie/title.webm" -> extracted/romfs/region_common/movie/title.webm
     const char *rel = path && strstr(path, ":/") ? strstr(path, ":/") + 2 : path;
     char host[1024];
-    snprintf(host, sizeof host, "%s/%s", g_romfs_dir, rel ? rel : "");
+    extern const char *fs_romfs_host_path(const char *rel);  // services/fs.c (a mod's file, when one replaces it)
+    const char *laid = fs_romfs_host_path(rel);
+    if (laid) snprintf(host, sizeof host, "%s", laid);
+    else snprintf(host, sizeof host, "%s/%s", g_romfs_dir, rel ? rel : "");
     LOG("[movie] open %s -> %s\n", path ? path : "(null)", host);
     { extern void pace_hitch(const char *why);  // nvn/pace.c
       pace_hitch("a movie"); }

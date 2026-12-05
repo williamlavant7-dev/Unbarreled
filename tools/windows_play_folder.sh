@@ -29,6 +29,8 @@ for d in exefs romfs; do
     [ -e "$OUT/extracted/$d" ] || powershell.exe -NoProfile -Command "New-Item -ItemType Junction -Path '$(cygpath -aw "$OUT/extracted/$d")' -Target '$(cygpath -aw "$GAME/$d")'" >/dev/null
 done
 
+mkdir -p "$OUT/mods" && cp docs/release/HOW-TO-ADD-MODS.txt "$OUT/mods/HOW TO ADD MODS.txt"  # (RomFS mods: services/fs.c)
+
 # saves and settings: build/'s, the first time only
 [ -e "$OUT/save" ] || { [ -d build/save ] && cp -R build/save "$OUT/save"; } || true
 [ -e "$OUT/dkcrrecomp.ini" ] || { [ -f build/dkcrrecomp.ini ] && cp build/dkcrrecomp.ini "$OUT/"; } || true
