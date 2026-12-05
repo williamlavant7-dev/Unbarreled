@@ -987,16 +987,37 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[1] = v;
         break;
     }
-    case 0x2C:  // MapPhysicalMemory(addr, size)
+    case 0x2C: {  // MapPhysicalMemory(addr, size)
+        // As the Switch's kernel: only the pages of the range not mapped yet get (zeroed) memory; mapped ones keep
+        // what's in them. DKCR 1.0.0's SDK heap (nn::nlibsdk TlsHeapCentral::Init, through AllocateMemoryPages)
+        // writes its own header at the start of its memory, then maps the whole range: clearing it all wiped the
+        // header and the next memset ran at address 0.
         window_mapped(x[0], x[1]);
-        memset((void *)x[0], 0, x[1]);
-        region_add(x[0], x[1], 0x7, 3);
+        uint64_t at = x[0], end = x[0] + x[1];
+        while (at < end) {
+            uint64_t gap_end = end;
+            for (int i = 0; i < nregions; i++) {
+                Region *r = &regions[i];
+                if (at >= r->addr && at < r->addr + r->size) { at = r->addr + r->size; gap_end = 0; break; }
+                if (r->addr > at && r->addr < gap_end) gap_end = r->addr;
+            }
+            if (!gap_end || at >= end) continue;  // (inside a mapping: past it)
+            memset((void *)at, 0, gap_end - at);
+            region_add(at, gap_end - at, 0x7, 3);
+            at = gap_end;
+        }
         x[0] = R_OK;
         break;
-    case 0x2D:  // UnmapPhysicalMemory
-        region_remove(x[0]);
+    }
+    case 0x2D: {  // UnmapPhysicalMemory(addr, size): every physical mapping in the range (MapPhysicalMemory may have made several)
+        for (int i = 0; i < nregions;) {
+            Region *r = &regions[i];
+            if (r->type == 0x7 && r->addr >= x[0] && r->addr + r->size <= x[0] + x[1]) region_remove(r->addr);
+            else i++;
+        }
         x[0] = R_OK;
         break;
+    }
     case 0x32: case 0x33: {  // SetThreadActivity(handle, activity) / GetThreadContext3(out, handle)
         KObject *o = handle_get((uint32_t)(imm == 0x32 ? x[0] : x[1]));
         if (!o || o->type != KOBJ_THREAD) { x[0] = 0xE401; break; }  // (invalid handle)
