@@ -13,7 +13,6 @@
 #include <string>
 #include <vector>
 
-#include "../recorder.h"
 #include "imgui.h"
 #include "i18n.h"
 #include "live_preview.h"
@@ -262,10 +261,6 @@ bool menu_handle_event(const SDL_Event *e) {
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
                                (e->key.scancode == SDL_SCANCODE_ESCAPE && !g_open.load()))) {
             if (!typing) set_open(!g_open.load());  // (Esc with the menu open goes to ImGui below: it cancels a field)
-            return true;
-        }
-        if (!e->key.repeat && e->key.scancode == SDL_SCANCODE_F8 && !typing) {  // (video recording on / off)
-            recorder_toggle();
             return true;
         }
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F11 ||
@@ -934,131 +929,6 @@ static void tab_audio(void) {
     opt_end();
 }
 
-// Recording (runtime/recorder.h): F8 starts and stops it anywhere. The options apply from the next recording, so they
-// are greyed out while one runs.
-static void SDLCALL rec_folder_picked(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;  // (cancelled)
-    snprintf(g_settings.rec_dir, sizeof g_settings.rec_dir, "%s", files[0]);
-    for (char *p = g_settings.rec_dir; *p; p++) if (*p == '\\') *p = '/';
-    settings_save();
-}
-static void tab_recording(void) {
-    static const char *const codecs[] = {LN("H.264"), LN("H.265 (HEVC)")};
-    static const char *const encoders[] = {LN("Auto"), LN("NVIDIA GPU (NVENC)"), LN("AMD GPU (AMF)"), LN("Intel GPU (Quick Sync)"),
-                                           LN("Windows (Media Foundation)"), LN("CPU (x264 / x265)"), LN("MPEG-4 (basic)")};
-    static const char *const sizes[] = {LN("720p"), LN("1080p"), LN("1440p"), LN("4K")};
-    static const int size_of[] = {4, 3, 2, 1};  // (display order -> rec_size)
-    static const char *const rates[] = {LN("60 fps"), LN("30 fps")};
-    static const char *const speeds[] = {LN("Fastest"), LN("Fast"), LN("Balanced"), LN("Smallest")};
-    static const char *const formats[] = {LN("MP4"), LN("MKV")};
-    static const char *const akbps[] = {LN("128 kbps"), LN("192 kbps"), LN("256 kbps"), LN("320 kbps")};
-    static char cq_names[51][4];
-    static const char *cqs[51];
-    if (!cqs[0])
-        for (int i = 0; i < 51; i++) snprintf(cq_names[i], sizeof cq_names[i], "%d", i + 1), cqs[i] = cq_names[i];
-    opt_begin("##recording", ImGui::GetFontSize() / 34);
-    bool on = recorder_active();
-
-    opt_section("Recording");
-    opt_button_next();
-    if (opt_action(on ? "Stop recording" : "Start recording", "",
-                   "Records the game, without the menu, frame by frame. F8 starts and stops it at any time.")) {
-        recorder_toggle();
-        if (recorder_active()) set_open(false);  // (back to the game: the recording starts there)
-    }
-    char status[600];
-    if (on) {
-        int t = recorder_seconds();
-        snprintf(status, sizeof status, "%s %d:%02d", L("Recording"), t / 60, t % 60);
-    } else if (recorder_last_file()[0]) {
-        snprintf(status, sizeof status, "%s", recorder_last_file());
-    } else {
-        snprintf(status, sizeof status, "%s", L("Not recording"));
-    }
-    opt_shown_next();
-    opt_action("Status", status, recorder_last_file()[0] && !on ? "Not recording. The newest video is shown." :
-               "Whether a recording is running, and for how long.", true, false);
-
-    // (the options apply from the next recording: greyed out while one runs)
-    opt_section("Video");
-    if (on) opt_disable_next();
-    {   // a fixed 16:9 size whatever the window's (a window of another shape gets black bars in the video)
-        int si = 1;
-        for (int i = 0; i < 4; i++) if (size_of[i] == g_settings.rec_size) si = i;
-        if (opt_choice("Resolution", &si, sizes, 4, 1,
-                       "The video's size, whatever the size of the window: 720p is 1280 x 720, 1080p 1920 x 1080, 1440p "
-                       "2560 x 1440 and 4K 3840 x 2160. A window of another shape gets black bars.", false))
-            g_settings.rec_size = size_of[si];
-    }
-    if (on) opt_disable_next();
-    opt_choice("Frame rate", &g_settings.rec_fps, rates, 2, 0, "Frames per second in the video: every game frame at 60.");
-    if (on) opt_disable_next();
-    opt_choice("Codec", &g_settings.rec_codec, codecs, 2, 0,
-               "H.264 plays everywhere. H.265 makes smaller files at the same quality, but older players may not open it.");
-    if (on) opt_disable_next();
-    int cq = g_settings.rec_cq >= 1 && g_settings.rec_cq <= 51 ? g_settings.rec_cq - 1 : 19;
-    if (opt_choice("Quality (CQ)", &cq, cqs, 51, 19,
-                   "Lower is sharper and makes bigger files. 15 to 25 suits most videos; 10 looks almost like the game.", false))
-        g_settings.rec_cq = cq + 1;
-    if (on) opt_disable_next();
-    char enc_desc[400];
-    snprintf(enc_desc, sizeof enc_desc, "%s%s%s",
-             L("What compresses the video. Auto uses your graphics card's encoder when it has one, and falls back to the next one that works."),
-             recorder_encoder()[0] ? "\n\n" : "", recorder_encoder()[0] ? recorder_encoder() : "");
-    opt_choice("Encoder", &g_settings.rec_encoder, encoders, 7, 0, enc_desc);
-    if (on) opt_disable_next();
-    opt_choice("Speed / Size", &g_settings.rec_speed, speeds, 4, 1,
-               "Faster settings take less work from the computer. Smaller ones take more and make smaller files.");
-
-    opt_section("Audio");
-    if (on) opt_disable_next();
-    opt_toggle("Hear the game", &g_settings.rec_audio, true, "The game's sound in the video.");
-    if (on || !g_settings.rec_audio) opt_disable_next();
-    opt_choice("Audio quality", &g_settings.rec_audio_kbps, akbps, 4, 1, "The sound's quality (AAC).");
-
-    opt_section("Files");
-    if (on) opt_disable_next();
-    opt_choice("File type", &g_settings.rec_container, formats, 2, 0,
-               "MP4 plays everywhere. MKV keeps what was recorded even if the game is closed suddenly.");
-    if (on) opt_disable_next();
-    if (opt_text("File name starts with", g_settings.rec_prefix, sizeof g_settings.rec_prefix, "DKCR Recording",
-                 "The start of each video's name. The date and time follow it."))
-        settings_save();
-    char where[1400];  // (the full path, also for the default: the recordings folder in the data folder)
-    if (g_settings.rec_dir[0]) snprintf(where, sizeof where, "%s", g_settings.rec_dir);
-    else snprintf(where, sizeof where, "%s/recordings", rt_data_root());
-#ifdef _WIN32
-    for (char *p = where; *p; p++) if (*p == '/') *p = '\\';
-#endif
-    opt_shown_next();
-    opt_action("Save folder", where, "Where videos are saved.", true, false);
-    if (on) opt_disable_next();
-    opt_button_next();
-    if (opt_action("Choose folder", "", "Pick any folder for your videos."))
-        SDL_ShowOpenFolderDialog(rec_folder_picked, NULL, SDL_GetKeyboardFocus(), g_settings.rec_dir[0] ? g_settings.rec_dir : NULL, false);
-    if (g_settings.rec_dir[0]) {
-        if (on) opt_disable_next();
-        opt_button_next();
-        if (opt_action("Use the default folder", "", "Saves videos in the recordings folder next to the program again."))
-            g_settings.rec_dir[0] = 0, settings_save();
-    }
-    opt_button_next();
-    if (opt_action("Open save folder", "", "Shows your recordings in the file browser.")) {
-        const char *dir = recorder_dir();
-        SDL_CreateDirectory(dir);
-        char url[1400];
-        bool abs = dir[0] == '/' || (dir[0] && dir[1] == ':');
-        if (abs) snprintf(url, sizeof url, "file:///%s", dir);
-        else snprintf(url, sizeof url, "file:///%s/%s", rt_data_root(), dir);
-        for (char *p = url; *p; p++) if (*p == '\\') *p = '/';
-        SDL_OpenURL(url);
-    }
-
-    opt_section("On screen");
-    opt_toggle("Show REC box", &g_settings.rec_dot, true, "A REC box in the corner while recording. It is never in the video.");
-    opt_end();
-}
-
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (rt.h's RT_REBOOT_GAME / RT_REBOOT_TITLE)
 extern "C" int rt_game_versions(const char *keys[], const char *labels[], int max);  // runtime/main.c
 
@@ -1597,14 +1467,14 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     if (prelaunch) tabs[ntabs++] = {LN("System"), -1, true};
     static const char *names[] = {LN("Video"), LN("Audio"), LN("Save Editor"), LN("Randomizer"), LN("Warp"),
                                   LN("Cheats"), LN("Gameplay"), LN("Cosmetics"), PLAT_TOUCH ? LN("Controller") : LN("Controls"), LN("Quit"),
-                                  LN("Touch"), LN("General"), LN("Recording"), LN("Mods")};
+                                  LN("Touch"), LN("General"), "", LN("Mods")};
     // General, Controls, Video, Audio (ids stay: test hooks; General leads, after the start screen's System). Quit is
     // the in-game menu bar's own entry. LAS's Save Editor, Randomizer, Warp, Cheats, Gameplay and Cosmetics went with
-    // its features (their ids stay unused). Touch screens: Touch after General. Mods last
+    // its features (their ids stay unused), and 12 was Recording. Touch screens: Touch after General. Mods last
 #if PLAT_TOUCH
-    static const int order[] = {11, 10, 8, 0, 1, 12, 13};
+    static const int order[] = {11, 10, 8, 0, 1, 13};
 #else
-    static const int order[] = {11, 8, 0, 1, 12, 13};
+    static const int order[] = {11, 8, 0, 1, 13};
 #endif
     int keep_tab = g_tab;  // (one page alone: the Settings window's tab stays as it was)
     if (only != -1000) tabs[ntabs++] = {names[only], only, true}, g_tab = only;
@@ -1778,7 +1648,6 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         case -1: prelaunch(scale); break;
         case 0: tab_display(); break;
         case 1: tab_audio(); break;
-        case 12: tab_recording(); break;
         case 13: tab_mods(in_game); break;
         case 11: general_draw(scale); break;
         case 8: controls_tab_draw(scale); break;
@@ -2162,7 +2031,7 @@ static void perf_overlay(float scale) {
 
 // Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, the touch controls).
 static bool render_needed(bool open, bool kbd, bool touch) {
-    return open || kbd || g_settings.show_fps || touch || (recorder_active() && g_settings.rec_dot);
+    return open || kbd || g_settings.show_fps || touch;
 }
 
 #ifdef __APPLE__
@@ -2218,8 +2087,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_unlock(&q_lock);
             int rw = 0, rh = 0;  // (Dynamic: the render size shown with the frame rate)
             if (g_settings.show_fps && g_settings.dyn_res) output_scale_render_size(&rw, &rh);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d rec %d", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh, recorder_active() && g_settings.rec_dot);
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d", tw, th, (int)g_settings.show_fps,
+                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh);
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -2297,20 +2166,6 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
                                 ImVec2(right ? 1.0f : 0.0f, bottom ? 1.0f : 0.0f));
         if (g_settings.fps_advanced) perf_overlay(scale);
         else fps_box(scale);
-    }
-
-    if (recorder_active() && g_settings.rec_dot) {  // (the opposite top corner to a top-right frame rate counter)
-        float m = 20 * scale, r = 9 * scale;
-        bool left = g_settings.show_fps == FPS_TOP_RIGHT;
-        ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
-        float fs = 22 * scale;
-        ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, "REC");
-        float x = left ? m : io.DisplaySize.x - m - ts.x - 2.6f * r;
-        ImDrawList *dl = ImGui::GetForegroundDrawList();
-        dl->AddRectFilled(ImVec2(x - 0.6f * r, m - 0.5f * r), ImVec2(x + 2.6f * r + ts.x + 0.4f * r, m + 2.5f * r),
-                          IM_COL32(0, 0, 0, 140), r);
-        dl->AddCircleFilled(ImVec2(x + r, m + r), r, IM_COL32(230, 40, 40, 255));
-        dl->AddText(f, fs, ImVec2(x + 2.4f * r, m + r - ts.y * 0.5f), IM_COL32(255, 255, 255, 255), "REC");
     }
 
     if (touch) touch_draw(ImGui::GetBackgroundDrawList(), io.DisplaySize.x, io.DisplaySize.y, g_font_big ? g_font_big : ImGui::GetFont(),

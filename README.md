@@ -24,8 +24,6 @@ your own game files, and runs with its graphics on Vulkan. It was called DKCR Re
 - Wide and ultrawide screens (21:9, 32:9): the view widens, the HUD stays in the middle.
 - Mods: put game data mods in the `mods` folder and turn them on and off in Settings > Mods.
 - Graphics options: resolution, texture filtering (up to 16x), VSync, the screen to play on, and more.
-- Video recording: **F8** starts and stops it (or Settings > Recording). Videos (MP4, with sound, without the menu)
-  go to the `recordings` folder; quality, frame rate and sound are in the Recording tab.
 
 Known issues:
 - Some objects can pop in for a moment the first time a level starts, while its shaders are prepared. It gets better

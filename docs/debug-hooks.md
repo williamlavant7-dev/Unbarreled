@@ -243,8 +243,6 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | Variable | Values | What it does |
 |---|---|---|
 | `LARECOMP_GPU` | index | Use this GPU (the index from the `[vk] gpu N:` log lines) instead of the first discrete one. |
-| `LARECOMP_RECORD_ENCODER` | name | Video recording: only that encoder (`h264_nvenc`, `h264_amf`, `h264_qsv`, `h264_mf`, `libx264`, `mpeg4`), e.g. `h264_mf` as the release FFmpeg has. |
-| `LARECOMP_RECORD_AT` | frame:frames | A video recording (runtime/recorder.c) from that frame, that many frames long (default 600), into the data folder's `recordings/`. |
 | `LARECOMP_VK_BUILD_WAIT_MS` | ms | Vulkan: how long a frame's draws may wait in all for programs and pipelines still building before they are skipped (default 10; 0: skip at once, the old behaviour). |
 | `LARECOMP_VK_CS_WAIT_MS` | ms | Vulkan: how long a frame's compute dispatches may wait in all for their shaders still building before they are skipped (default 100; 0: skip at once). |
 | `LARECOMP_VK_PIPELINE_CACHE` | 0 | Start with an empty Vulkan pipeline cache (the saved one is written over as usual). The Android emulator hangs loading a large one. |

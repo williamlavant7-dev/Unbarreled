@@ -57,14 +57,6 @@ Settings g_settings = {
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
-    .rec_quality = 1,
-    .rec_audio_kbps = 1,
-    .rec_size = 3,
-    .rec_cq = 20,
-    .rec_speed = 1,
-    .rec_prefix = "DKCR Recording",
-    .rec_audio = true,
-    .rec_dot = true,
     .rumble = true,
     .rumble_strength = 100,
     .controller_light = true,
@@ -212,7 +204,7 @@ void settings_load(void) {
     loaded = true;
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) return;
-    char line[1200];  // (room for a long folder: record_folder)
+    char line[1200];  // (room for long values: mods_off)
     bool tip_key = false, aspect_key = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -230,45 +222,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
-        else if (!strcmp(key, "record_quality")) g_settings.rec_quality = !strcmp(val, "low") ? 0 : !strcmp(val, "high") ? 2 : 1;
-        else if (!strcmp(key, "record_fps")) g_settings.rec_fps = atoi(val) == 30;
-        else if (!strcmp(key, "record_sound")) g_settings.rec_audio = atoi(val) != 0;
-        else if (!strcmp(key, "record_dot")) g_settings.rec_dot = atoi(val) != 0;
-        else if (!strcmp(key, "record_folder")) snprintf(g_settings.rec_dir, sizeof g_settings.rec_dir, "%s", val);
         else if (!strcmp(key, "mods_off")) snprintf(g_settings.mods_off, sizeof g_settings.mods_off, "%s", val);
-        else if (!strcmp(key, "record_codec")) g_settings.rec_codec = !strcmp(val, "hevc");
-        else if (!strcmp(key, "record_encoder")) {
-            static const char *const e[] = {"auto", "nvenc", "amf", "qsv", "mediafoundation", "software", "mpeg4"};
-            g_settings.rec_encoder = 0;
-            for (int i = 0; i < 7; i++) if (!strcmp(val, e[i])) g_settings.rec_encoder = i;
-        }
-        else if (!strcmp(key, "record_bitrate")) {
-            static const int m[] = {0, 4, 8, 12, 16, 24, 32, 50, 80};
-            g_settings.rec_bitrate = 0;
-            for (int i = 1; i < 9; i++) if (atoi(val) == m[i]) g_settings.rec_bitrate = i;
-        }
-        else if (!strcmp(key, "record_size")) {
-            static const int hh[] = {0, 2160, 1440, 1080, 720};
-            g_settings.rec_size = 3;  // ("window", from before the fixed sizes: 1080p)
-            for (int i = 1; i < 5; i++) if (atoi(val) == hh[i]) g_settings.rec_size = i;
-        }
-        else if (!strcmp(key, "record_cq")) {
-            int v = atoi(val);
-            g_settings.rec_cq = v >= 1 && v <= 51 ? v : 20;
-        }
-        else if (!strcmp(key, "record_speed")) {
-            static const char *const sp[] = {"fastest", "fast", "balanced", "smallest"};
-            g_settings.rec_speed = 1;
-            for (int i = 0; i < 4; i++) if (!strcmp(val, sp[i])) g_settings.rec_speed = i;
-        }
-        else if (!strcmp(key, "record_name")) snprintf(g_settings.rec_prefix, sizeof g_settings.rec_prefix, "%s", val);
         else if (!strcmp(key, "game_version")) snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", val);
-        else if (!strcmp(key, "record_format")) g_settings.rec_container = !strcmp(val, "mkv");
-        else if (!strcmp(key, "record_audio_bitrate")) {
-            static const int k[] = {128, 192, 256, 320};
-            g_settings.rec_audio_kbps = 1;
-            for (int i = 0; i < 4; i++) if (atoi(val) == k[i]) g_settings.rec_audio_kbps = i;
-        }
         else if (!strcmp(key, "show_fps")) {  // (older files: 0 / 1, and 1 was the top right)
             static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
             g_settings.show_fps = atoi(val) ? FPS_TOP_RIGHT : FPS_OFF;
@@ -419,34 +374,8 @@ void settings_save(void) {
     fprintf(f, "audio_output = %s\n", k_audio_out_keys[g_settings.audio_out == AUDIO_OUT_51]);
     fprintf(f, "reverb = %d\n", g_settings.reverb);
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);
-    {
-        static const char *const q[] = {"low", "medium", "high"};
-        fprintf(f, "record_quality = %s\n", q[g_settings.rec_quality < 0 || g_settings.rec_quality > 2 ? 1 : g_settings.rec_quality]);
-    }
-    fprintf(f, "record_fps = %d\n", g_settings.rec_fps == 1 ? 30 : 60);
-    fprintf(f, "record_sound = %d\n", g_settings.rec_audio);
-    fprintf(f, "record_dot = %d\n", g_settings.rec_dot);
-    {
-        static const char *const e[] = {"auto", "nvenc", "amf", "qsv", "mediafoundation", "software", "mpeg4"};
-        static const int m[] = {0, 4, 8, 12, 16, 24, 32, 50, 80}, hh[] = {0, 2160, 1440, 1080, 720}, k[] = {128, 192, 256, 320};
-        int ei = g_settings.rec_encoder >= 0 && g_settings.rec_encoder < 7 ? g_settings.rec_encoder : 0;
-        int bi = g_settings.rec_bitrate >= 0 && g_settings.rec_bitrate < 9 ? g_settings.rec_bitrate : 0;
-        int si = g_settings.rec_size >= 1 && g_settings.rec_size < 5 ? g_settings.rec_size : 3;
-        int ki = g_settings.rec_audio_kbps >= 0 && g_settings.rec_audio_kbps < 4 ? g_settings.rec_audio_kbps : 1;
-        fprintf(f, "record_folder = %s\n", g_settings.rec_dir);
-        fprintf(f, "mods_off = %s\n", g_settings.mods_off);
-        fprintf(f, "record_codec = %s\n", g_settings.rec_codec == 1 ? "hevc" : "h264");
-        fprintf(f, "record_encoder = %s\n", e[ei]);
-        if (bi) fprintf(f, "record_bitrate = %d\n", m[bi]); else fprintf(f, "record_bitrate = auto\n");
-        if (si) fprintf(f, "record_size = %d\n", hh[si]); else fprintf(f, "record_size = window\n");
-        fprintf(f, "record_format = %s\n", g_settings.rec_container == 1 ? "mkv" : "mp4");
-        static const char *const sp[] = {"fastest", "fast", "balanced", "smallest"};
-        fprintf(f, "record_cq = %d\n", g_settings.rec_cq >= 1 && g_settings.rec_cq <= 51 ? g_settings.rec_cq : 20);
-        fprintf(f, "record_speed = %s\n", sp[g_settings.rec_speed >= 0 && g_settings.rec_speed < 4 ? g_settings.rec_speed : 1]);
-        fprintf(f, "record_name = %s\n", g_settings.rec_prefix);
-        if (g_settings.game_version[0]) fprintf(f, "game_version = %s\n", g_settings.game_version);
-        fprintf(f, "record_audio_bitrate = %d\n", k[ki]);
-    }
+    fprintf(f, "mods_off = %s\n", g_settings.mods_off);
+    if (g_settings.game_version[0]) fprintf(f, "game_version = %s\n", g_settings.game_version);
     {
         static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
         int c = g_settings.show_fps;

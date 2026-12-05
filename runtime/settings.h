@@ -53,21 +53,7 @@ typedef struct {
     int audio_out;       // AUDIO_OUT_*: speaker layout of the game's sound (runtime/services/audio.c)
     bool reverb;         // room reverb effect
     bool movie_audio;
-    int rec_quality;     // (no longer used: Bitrate's Auto replaced the Low / Medium / High of the first version)
-    int rec_fps;         // video recording (runtime/recorder.c): 0: 60 fps, 1: 30 fps
-    char rec_dir[1024];  // where videos go ("": the data folder's recordings/)
-    int rec_codec;       // 0 H.264, 1 H.265 / HEVC
-    int rec_encoder;     // REC_ENC_* (recorder.h): 0 Auto
-    int rec_bitrate;     // (no longer used: Quality (CQ) replaced it; still read and written for older versions)
-    int rec_cq;          // Quality (CQ): constant quality 1..51, lower is sharper and bigger
-    int rec_speed;       // Speed / Size: 0 Fastest, 1 Fast, 2 Balanced, 3 Smallest (the encoder's preset)
-    char rec_prefix[64]; // the start of a video's file name (the date and time follow)
     char mods_off[2048]; // mod folders turned off in the Mods tab, "|" between them (services/fs.c mods_find)
-    int rec_size;        // the video's height (16:9): 1 2160, 2 1440, 3 1080, 4 720 (0: the window's in older files: 1080)
-    int rec_container;   // 0 MP4, 1 MKV
-    int rec_audio_kbps;  // 0 128, 1 192, 2 256, 3 320 kbit/s
-    bool rec_audio;      // the game's sound in the recording
-    bool rec_dot;        // the red REC dot in a corner while recording (never in the video)
     bool frame_interp;   // Frame Generation: extra images between the game's frames (runtime/nvn/interp.c)
     bool metal_hud;      // macOS: Apple's Metal Performance HUD over the game (runtime/nvn/metal.m metal_hud_apply)
     int show_fps;        // FPS_*: the frame rate counter's corner (FPS_OFF: none)
