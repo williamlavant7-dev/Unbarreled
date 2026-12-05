@@ -7,6 +7,7 @@
 #include "nvn.h"
 #include "interp.h"
 #include "rqueue.h"
+#include "../settings.h"
 
 void renderer_sync(void);
 
@@ -1014,3 +1015,15 @@ NVN(nvnVertexStreamStateSetStride) { G(uint32_t, A(0), 0) = (uint32_t)A(1); }
 NVN(nvnVertexStreamStateSetDivisor) { G(uint32_t, A(0), 4) = (uint32_t)A(1); }
 NVN(nvnVertexStreamStateGetStride) { RET(G(uint32_t, A(0), 0)); }
 NVN(nvnVertexStreamStateGetDivisor) { RET(G(uint32_t, A(0), 4)); }
+
+// Texture filtering (Video tab): at least 2x..16x anisotropic on the game's mipmapped, linearly filtered samplers -
+// sharper ground and walls seen at an angle. Depth-compare (shadow) samplers stay as the game made them. The game's own
+// setting stays where it asks for more. Both backends' samplers
+// (vulkan/textures.c vk_sampler, renderer.m sampler_for) take it from here.
+int rt_aniso_for(const NvnSamplerDesc *d) {
+    uint32_t mf = d->min_filter;
+    int game = d->max_aniso > 1 ? (int)fminf(d->max_aniso, 16) : 0;
+    int want = g_settings.aniso > 0 ? 1 << g_settings.aniso : 0;
+    if (want <= game || d->compare_mode || !(mf == 3 || mf == 5)) return game;
+    return want;
+}

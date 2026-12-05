@@ -893,6 +893,7 @@ static void create_device(void) {
     b->dualSrcBlend = h->dualSrcBlend;
     b->fillModeNonSolid = h->fillModeNonSolid;
     b->samplerAnisotropy = h->samplerAnisotropy;
+    g_vk.aniso_max = h->samplerAnisotropy ? fminf(g_vk.props.limits.maxSamplerAnisotropy, 16) : 0;
     b->textureCompressionBC = h->textureCompressionBC;
 #if PLAT_TOUCH
     b->textureCompressionASTC_LDR = h->textureCompressionASTC_LDR;  // (phones: the game's UI icons are ASTC, sampled natively)
@@ -1015,6 +1016,7 @@ void vk_pipeline_cache_save(void) {
 
 // ================================================================== swapchain
 static bool sc_interp;  // (the swapchain was made for Frame Generation: FIFO; the menu's toggle makes a new one if the mode differs)
+static bool sc_vsync;   // (the VSync setting it was made with)
 static VkPresentModeKHR sc_mode;  // (the swapchain's present mode)
 static VkPresentModeKHR present_mode(void) {
     // MAILBOX by default: the game paces itself (vi.c's emulated 60 Hz vsync), and with FIFO every submission
@@ -1023,9 +1025,13 @@ static VkPresentModeKHR present_mode(void) {
     // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox to choose.
     // Frame Generation (frame interpolation, backend_present_now) presents its in-betweens before the frame's image,
     // one display refresh apart: FIFO, where they queue (mailbox would replace them before they were shown).
+    // VSync off (Video tab): immediate - each image shown as soon as it's done, tearing allowed, a little less delay.
+    // Frame Generation keeps FIFO either way.
     const char *e = getenv("LARECOMP_VK_PRESENT");
     sc_interp = interp_wanted() == INTERP_ON;
+    sc_vsync = g_settings.vsync;
     if (!e && sc_interp) e = "fifo";
+    if (!e && !sc_vsync) e = "immediate";
     VkPresentModeKHR want = !e || !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
     uint32_t n = 0;
@@ -1041,7 +1047,7 @@ static VkPresentModeKHR present_mode(void) {
 // (AMD on Windows) both settings are FIFO, and remaking the same swapchain left 60 fps stuttering on a 144 Hz display
 // until a restart (#602; 60 Hz was fine). present_mode updates sc_interp: asked once per toggle.
 static bool sc_mode_changed(void) {
-    return sc_interp != (interp_wanted() == INTERP_ON) && present_mode() != sc_mode;
+    return (sc_interp != (interp_wanted() == INTERP_ON) || sc_vsync != g_settings.vsync) && present_mode() != sc_mode;
 }
 
 #ifdef __ANDROID__

@@ -42,7 +42,9 @@ typedef struct {
     float lod_min, lod_max, lod_bias, max_aniso;
     float border[4];
     void *backend;
+    int backend_aniso;  // (the Texture filtering it was made with: runtime/nvn/vulkan/textures.c rt_aniso_for)
 } NvnSamplerDesc;
+int rt_aniso_for(const NvnSamplerDesc *d);  // objects.c: the anisotropy a sampler is made with (Texture filtering)
 
 // Our layout of the guest NVNtextureView, packed into 16 bytes: the game keeps views on the stack with only 16 bytes
 // before the next object. DKCR's texture upload (main+0x11c1b40, the title's attract movie frames) puts a view at

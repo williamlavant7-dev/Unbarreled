@@ -1198,7 +1198,11 @@ static VkCompareOp compare_op(uint32_t f) {
 }
 
 VkSampler vk_sampler(NvnSamplerDesc *d) {
-    if (d->backend) return (VkSampler)d->backend;
+    // (a sampler made before a change of the setting is made again. The old one is kept - a frame in flight may still
+    // use it: a few hundred small objects, once per change)
+    int aniso = rt_aniso_for(d);
+    if (d->backend && d->backend_aniso == aniso) return (VkSampler)d->backend;
+    d->backend_aniso = aniso;
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = d->mag_filter == 1 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     uint32_t mf = d->min_filter;
@@ -1222,7 +1226,7 @@ VkSampler vk_sampler(NvnSamplerDesc *d) {
     if (mf <= 1) si.maxLod = si.minLod + 0.25f;  // not mipmapped: stay on the base level
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
     si.mipLodBias = d->lod_bias;
-    if (d->max_aniso > 1) { si.anisotropyEnable = VK_TRUE; si.maxAnisotropy = fminf(d->max_aniso, 16); }
+    if (aniso > 1 && g_vk.aniso_max > 1) { si.anisotropyEnable = VK_TRUE; si.maxAnisotropy = fminf((float)aniso, g_vk.aniso_max); }
     static float lodmin = -1;
     if (lodmin < 0) lodmin = getenv("LARECOMP_LOD_MIN") ? (float)atof(getenv("LARECOMP_LOD_MIN")) : 0;
     if (lodmin > 0 && mf > 1) si.minLod = fmaxf(si.minLod, lodmin);

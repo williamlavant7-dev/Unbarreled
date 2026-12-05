@@ -35,6 +35,9 @@ enum { FPS_OFF, FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT, 
 typedef struct {
     int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
     bool fullscreen;
+    bool vsync;          // On: no tearing (Vulkan mailbox / FIFO, Metal display sync); Off: images shown at once (immediate)
+    int display;         // the screen the window opens on (and goes fullscreen on): 0 the main one, N the Nth (1-based)
+    int aniso;           // texture filtering: 0 the game's own, 1..4 at least 2x / 4x / 8x / 16x anisotropic
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display), RES_P720/1080/1440
     bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     bool dyn_res;        // Dynamic resolution (its own toggle since 2026-11-12, was res_mode RES_DYNAMIC): up to the

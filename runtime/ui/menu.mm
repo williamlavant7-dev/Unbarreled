@@ -63,6 +63,10 @@ static std::atomic<bool> g_open{false};
 static std::atomic<bool> g_text_busy{false};  // a text field / the on-screen keyboard has the keys (render thread: ui_text_busy)
 static std::atomic<bool> g_text_typed{false};  // an ImGui text field has the focus: the system keyboard follows (phones)
 static std::atomic<bool> g_want_fullscreen_apply{false};
+static std::atomic<bool> g_want_display_apply{false};  // (the Display row: the window moves on the window thread)
+// The screens, for the Display row (the window thread fills it: menu_apply_window_requests)
+static char g_display_names[8][64];
+static std::atomic<int> g_display_count{0};
 
 struct QEvent {
     enum { KEY, ANALOG, MOUSE_POS, MOUSE_BUTTON, WHEEL, FINGER, TEXT, RELEASE_ALL } kind;
@@ -423,6 +427,43 @@ void menu_apply_window_requests(void *win) {
         text_input = want_text;
     }
     static bool first = true;
+#if !PLAT_TOUCH
+    {   // the screens (Display row): listed again every 2 s, a screen can be plugged in while the game runs
+        static uint64_t listed;
+        uint64_t now = SDL_GetTicks();
+        if (first || now - listed > 2000) {
+            listed = now;
+            int n = 0;
+            SDL_DisplayID *ids = SDL_GetDisplays(&n);
+            if (n > 8) n = 8;
+            for (int i = 0; i < n; i++) {
+                const char *name = SDL_GetDisplayName(ids[i]);
+                snprintf(g_display_names[i], sizeof g_display_names[i], "%d: %s", i + 1, name && *name ? name : "Screen");
+            }
+            g_display_count.store(ids ? n : 0);
+            SDL_free(ids);
+        }
+        // Display (Video tab): the window opens on that screen and goes there when it's changed. Fullscreen fills the
+        // screen the window is on, so it's left and put back around the move.
+        if ((first && g_settings.display > 0) || g_want_display_apply.exchange(false)) {
+            int n = 0;
+            SDL_DisplayID *ids = SDL_GetDisplays(&n);
+            SDL_DisplayID to = ids && n ? (g_settings.display > 0 && g_settings.display <= n ? ids[g_settings.display - 1]
+                                                                                             : SDL_GetPrimaryDisplay())
+                                        : 0;
+            SDL_free(ids);
+            if (to && SDL_GetDisplayForWindow(w) != to) {
+                bool fs = (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN) != 0;
+                if (fs) SDL_SetWindowFullscreen(w, false);
+                SDL_SetWindowPosition(w, SDL_WINDOWPOS_CENTERED_DISPLAY(to), SDL_WINDOWPOS_CENTERED_DISPLAY(to));
+                SDL_SyncWindow(w);
+                LOG("[ui] window moved to display %d (%s): now on %s\n", g_settings.display, SDL_GetDisplayName(to),
+                    SDL_GetDisplayName(SDL_GetDisplayForWindow(w)));
+                if (fs) SDL_SetWindowFullscreen(w, true);
+            }
+        }
+    }
+#endif
     if (first || g_want_fullscreen_apply.exchange(false)) {
         first = false;
 #ifdef __ANDROID__
@@ -678,6 +719,21 @@ static void tab_display(void) {
         g_settings.fullscreen = fs;
         g_want_fullscreen_apply.store(true);
     }
+    if (!PLAT_TOUCH) {  // (a phone's window is the screen)
+        int n = g_display_count.load();
+        if (n > 1) {
+            const char *names[9] = {LN("Main screen")};
+            for (int i = 0; i < n; i++) names[i + 1] = g_display_names[i];
+            int d = g_settings.display <= n ? g_settings.display : 0;
+            if (opt_choice("Display", &d, names, n + 1, 0, "The screen the game opens on and goes fullscreen on.")) {
+                g_settings.display = d;
+                g_want_display_apply.store(true);
+            }
+        }
+    }
+    opt_toggle("VSync", &g_settings.vsync, true,
+               "Shows each image in step with your display, with no tearing. Off shows images as soon as they're "
+               "ready: a little less delay, but lines can tear across the picture.");
     {   // on / off, and its corner under it (user 2026-11-12): show_fps is the corner shown (or off), fps_corner the one
         // it comes back to
         static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
@@ -815,6 +871,10 @@ static void tab_display(void) {
     preview_text(LN("Configure the smoothing of jagged edges. SMAA keeps textures sharp."), NULL);
     opt_preview("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
                "Smooths jagged edges. SMAA keeps textures sharp and helps most at a lower internal resolution.");
+    static const char *aniso[] = {LN("Default"), LN("2x"), LN("4x"), LN("8x"), LN("16x")};
+    opt_choice("Texture filtering", &g_settings.aniso, aniso, 5, 0,
+               "Anisotropic filtering. Keeps ground and walls sharp when seen at an angle. 16x is the sharpest, with "
+               "little cost on most graphics cards.");
     static const char *ao[] = {LN("Default"), LN("High"), LN("Off")};
     preview_text(LN("Configure the soft shadows where objects meet the ground and walls."), NULL);
     opt_preview("Ambient occlusion", &g_settings.ao_quality, ao, 3, AO_SWITCH,

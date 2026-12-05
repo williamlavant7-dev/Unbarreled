@@ -52,6 +52,7 @@ Settings g_settings = {
     .aspect = ASPECT_UNLOCKED,
     .dyn_min = 540,
     .fullscreen = false,
+    .vsync = true,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
@@ -335,6 +336,10 @@ void settings_load(void) {
         else if (!strcmp(key, "background_input")) g_settings.bg_input = atoi(val) != 0;
         else if (!strcmp(key, "pause_unfocused")) g_settings.pause_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "remember_window")) g_settings.remember_window = atoi(val) != 0;
+        else if (!strcmp(key, "vsync")) g_settings.vsync = atoi(val) != 0;
+        else if (!strcmp(key, "display")) g_settings.display = atoi(val) > 0 ? atoi(val) : 0;
+        else if (!strcmp(key, "anisotropic")) g_settings.aniso = atoi(val) == 16 ? 4 : atoi(val) == 8 ? 3 : atoi(val) == 4 ? 2 :
+                                                                 atoi(val) == 2 ? 1 : 0;
         else if (!strcmp(key, "window_size")) sscanf(val, "%dx%d", &g_settings.window_w, &g_settings.window_h);
         else if (!strcmp(key, "prompts")) g_settings.prompts = !strcmp(val, "nintendo") ? PROMPTS_NINTENDO : !strcmp(val, "xbox") ?
                                                               PROMPTS_XBOX : !strcmp(val, "playstation") ? PROMPTS_PLAYSTATION : PROMPTS_AUTO;
@@ -484,6 +489,8 @@ void settings_save(void) {
     fprintf(f, "controller_light = %d\n", g_settings.controller_light);
     fprintf(f, "background_input = %d\n", g_settings.bg_input);
     fprintf(f, "pause_unfocused = %d\nremember_window = %d\n", g_settings.pause_unfocused, g_settings.remember_window);
+    fprintf(f, "vsync = %d\ndisplay = %d\nanisotropic = %d\n", g_settings.vsync, g_settings.display,
+            g_settings.aniso > 0 ? 1 << g_settings.aniso : 0);
     if (g_settings.window_w > 0 && g_settings.window_h > 0)
         fprintf(f, "window_size = %dx%d\n", g_settings.window_w, g_settings.window_h);
     static const char *const prompts[] = {"auto", "nintendo", "xbox", "playstation"};

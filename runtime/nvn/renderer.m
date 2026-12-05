@@ -1984,7 +1984,10 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
 }
 
 static id<MTLSamplerState> sampler_for(NvnSamplerDesc *d) {
-    if (d->backend) return (__bridge id<MTLSamplerState>)d->backend;
+    // (made again when Texture filtering changes; the old one is kept: a frame in flight may still use it)
+    int aniso = rt_aniso_for(d);
+    if (d->backend && d->backend_aniso == aniso) return (__bridge id<MTLSamplerState>)d->backend;
+    d->backend_aniso = aniso;
     MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
     sd.magFilter = d->mag_filter == 1 ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
     uint32_t mf = d->min_filter;
@@ -2004,7 +2007,7 @@ static id<MTLSamplerState> sampler_for(NvnSamplerDesc *d) {
     sd.sAddressMode = modes[0]; sd.tAddressMode = modes[1]; sd.rAddressMode = modes[2];
     sd.lodMinClamp = d->lod_min;
     sd.lodMaxClamp = d->lod_max > 1000 ? FLT_MAX : d->lod_max;
-    if (d->max_aniso > 1) sd.maxAnisotropy = (NSUInteger)fminf(d->max_aniso, 16);
+    if (aniso > 1) sd.maxAnisotropy = (NSUInteger)aniso;
     if (d->lod_bias != 0 && getenv("LARECOMP_LOG_BIAS"))
         LOG("[sampler] lod bias %g (min filter %u, aniso %g)\n", d->lod_bias, mf, d->max_aniso);
     static float lodmin = -1;  // LARECOMP_LOD_MIN=<n>: skip the n sharpest mips everywhere (aliasing experiments)
