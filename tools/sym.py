@@ -1,5 +1,6 @@
-"""Symbolize guest addresses: sym.py <addr>... [--dis N]"""
+"""Symbolize guest addresses: sym.py <addr>... [--dis N] [--exefs DIR]"""
 import bisect
+import os
 import struct
 import subprocess
 import sys
@@ -9,11 +10,12 @@ from nso import Nso
 
 MODS = [('main', 0x7000000000), ('subsdk0', 0x7007000000), ('sdk', 0x7008000000)]  # (runtime/rt.h)
 _cache = {}
+EXEFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'extracted', 'exefs')
 
 
 def mod(name):
     if name not in _cache:
-        n = Nso(f'../extracted/exefs/{name}')
+        n = Nso(os.path.join(EXEFS, name))
         syms = sorted((s[3], s[0]) for s in n.syms if s[2] and (s[1] & 0xF) == 2)
         _cache[name] = (n, syms, [a for a, _ in syms])
     return _cache[name]
@@ -41,6 +43,10 @@ if __name__ == '__main__':
     if '--dis' in args:
         i = args.index('--dis')
         dis = int(args[i + 1])
+        del args[i:i + 2]
+    if '--exefs' in args:
+        i = args.index('--exefs')
+        EXEFS = args[i + 1]
         del args[i:i + 2]
     md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
     for a in args:

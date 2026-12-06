@@ -233,6 +233,8 @@ static bool thread_stopped(KThread *t) {
     return t->parked || __atomic_load_n(&t->in_svc, __ATOMIC_SEQ_CST) || !t->started || t->finished;
 }
 
+static void wait_stopped(KThread *t);
+
 static uint32_t set_thread_activity(KThread *t, uint64_t activity) {
     if (activity > 1) return R_INVALID_ENUM;
     pthread_mutex_lock(&g_klock);
@@ -245,31 +247,39 @@ static uint32_t set_thread_activity(KThread *t, uint64_t activity) {
         __atomic_sub_fetch(&g_suspend_reqs, 1, __ATOMIC_SEQ_CST);
         pthread_cond_broadcast(&g_suspend_cond);
     }
-    // Pausing another thread: wait until it is stopped. in_svc is set without the lock (every svc passes there), so
-    // the wait wakes every millisecond to look again. Pausing itself: the caller is in this svc, and parks on its way out.
-    if (activity == 1 && t != t_cur) {
-        uint64_t t0 = plat_now_ns();
-        bool warned = false;
-        while (!thread_stopped(t) && !g_rt_unwind) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += 1000000;
-            if (ts.tv_nsec >= 1000000000) ts.tv_sec++, ts.tv_nsec -= 1000000000;
-            pthread_cond_timedwait(&g_suspend_cond, &g_klock, &ts);
-            if (!warned && plat_now_ns() - t0 > 2000000000ull) {  // (a guest loop with no safe point in it)
-                warned = true;
-                LOG("[kernel] pausing thread %llu: still running after 2 s (pc %llx)\n", (unsigned long long)t->id,
-                    (unsigned long long)t->cpu.pc);
-            }
-        }
-    }
+    // Pausing another thread: wait until it is stopped. Pausing itself: the caller is in this svc, and parks on its
+    // way out.
+    if (activity == 1 && t != t_cur) wait_stopped(t);
     pthread_mutex_unlock(&g_klock);
     return R_OK;
+}
+
+// Wait until a thread asked to pause is stopped. in_svc is set without the lock (every svc passes there), so the
+// wait wakes every millisecond to look again. g_klock held.
+static void wait_stopped(KThread *t) {
+    uint64_t t0 = plat_now_ns();
+    bool warned = false;
+    while (!thread_stopped(t) && !g_rt_unwind) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 1000000;
+        if (ts.tv_nsec >= 1000000000) ts.tv_sec++, ts.tv_nsec -= 1000000000;
+        pthread_cond_timedwait(&g_suspend_cond, &g_klock, &ts);
+        if (!warned && plat_now_ns() - t0 > 2000000000ull) {  // (a guest loop with no safe point in it)
+            warned = true;
+            LOG("[kernel] pausing thread %llu: still running after 2 s (pc %llx)\n", (unsigned long long)t->id,
+                (unsigned long long)t->cpu.pc);
+        }
+    }
 }
 
 // GetThreadContext3: the Switch's ThreadContext (0x320 bytes) of a stopped thread.
 static uint32_t get_thread_context(uint64_t out, KThread *t) {
     pthread_mutex_lock(&g_klock);
+    // A paused thread that was inside an svc counts as stopped at once, but on its way out it clears in_svc a moment
+    // before it parks. Reading its context in that gap failed, and the SDK aborts on that (an intermittent svcBreak
+    // at startup, from the garbage collector's stop-the-world). It runs no guest code in the gap, so wait it out.
+    if (t != t_cur && __atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST)) wait_stopped(t);
     bool ok = t != t_cur && thread_stopped(t);
     pthread_mutex_unlock(&g_klock);
     if (!ok) return 0xEA01;  // (not stopped: the kernel's "invalid state")
