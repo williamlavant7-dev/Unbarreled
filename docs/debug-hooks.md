@@ -30,7 +30,7 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_FORCE_LAUNCHER` | 1 | Show the start screen even when `LARECOMP_INPUT` is set (which normally skips it). |
 | `LARECOMP_LAUNCHER_AUTOPLAY` | 1, `once` | Press PLAY on the start screen at once. `once`: only the first time, so a "Title screen" reboot stays on the start screen. |
 | `LARECOMP_LAUNCHER_PLAY_AT` | seconds | Press PLAY on the start screen that many seconds in. |
-| `LARECOMP_LAUNCHER_KEYS` | `frame:key,...` | Press keys on the start screen at those frames (`left right up down enter esc`, controller `pl pr pu pd pa pb`). |
+| `LARECOMP_LAUNCHER_KEYS` | `frame:key,...` | Press keys on the start screen (and the first start's window) at those frames (`left right up down enter esc`, controller `pl pr pu pd pa pb`). |
 | `LARECOMP_NO_MODS` | 1 | Leave out the RomFS mods in `mods/` (each `mods/<name>/romfs/` is laid over the game's files). |
 | `LARECOMP_NO_UPDATE_CHECK` | 1 | Skip the update check on the start screen. |
 | `LARECOMP_INPUT` | script (see below) | Scripted controller input for player 1. Also skips the start screen and blocks your own input. |
@@ -239,10 +239,12 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 ## Game-code build
 
 The game code library is built from the player's own extracted game files (`make gen` and `make` in a source checkout,
-the start screen's setup otherwise).
+the first start's "Recompiling the game" window otherwise).
 
 | Variable | Values | What it does |
 |---|---|---|
+| `LARECOMP_LAUNCHER_SHOT` | `frame[:update]` | On the first start's window: save `build/launcher.png` (or `LARECOMP_SHOT_PATH`) at that frame and stop. `:update`: the question about adding the update, whatever the game files. |
+| `LARECOMP_ADD_UPDATE_FROM` | folder | Add game update (first start and Settings > General) takes this folder without the folder window. |
 | `LARECOMP_GAME_LIB` | file path | Load the game code library from this path first. |
 | `LARECOMP_GEN` | file path | Code generator to use instead of the bundled `dkcrgen`. |
 | `LARECOMP_CC` | file path | Compiler to use instead of the bundled zig. |

@@ -53,6 +53,10 @@ bool rt_data_move(const char *to, void (*progress)(int step, double frac), char 
 void rt_data_move_cancel(void);
 // Only the switch: from the next start the data folder is `to` (created if needed), as it is. The old one is kept.
 bool rt_data_use(const char *to, char *err, size_t n);
+// The exefs and romfs folders of src copied into dst (a folder in the data folder, made if needed): hard links on the
+// same drive. Cancel with rt_data_move_cancel. progress: step 0 only. false: err says why (what was copied stays, and
+// another try copies over it).
+bool rt_game_files_add(const char *src, const char *dst, void (*progress)(int step, double frac), char *err, size_t n);
 // Start again (the same command line, from the starting folder): after a switch. Returns only on failure.
 void rt_paths_restart(void);
 

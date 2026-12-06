@@ -325,67 +325,31 @@ static void metal_hud_relaunch(void) {
 }
 #endif
 
-// ---- first start (a release: no game code ships, it is built from the player's own files): the game code built with
-// a window that shows how far it is (runtime/gamebuild.c - 30 to 60 minutes once (40 on a 6-core Ryzen 5 5500); again after an update of the app or
-// of the game files). The start screen used to do this, but it still knows only Link's Awakening's files.
-static SDL_Window *fs_win;
-static SDL_Renderer *fs_ren;
-static bool fs_quit;
-static void fs_draw(double f, const char *step) {
-    SDL_Event e;
-    while (SDL_PollEvent(&e))
-        if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) fs_quit = true;
-    if (!fs_ren) return;
-    int w = 0, h = 0;
-    SDL_GetRenderOutputSize(fs_ren, &w, &h);
-    SDL_SetRenderDrawColor(fs_ren, 24, 28, 38, 255);
-    SDL_RenderClear(fs_ren);
-    float s = 2.0f, cw = SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * s;
-    SDL_SetRenderScale(fs_ren, s, s);
-    SDL_SetRenderDrawColor(fs_ren, 255, 214, 90, 255);
-    const char *title = "Unbarreled - first start";
-    SDL_RenderDebugText(fs_ren, (w / s - SDL_strlen(title) * cw / s) / 2, 40 / s, title);
-    SDL_SetRenderDrawColor(fs_ren, 230, 230, 230, 255);
-    const char *a = "Building the game code from your game files.";
-    const char *b = "This happens once and can take 30 to 60 minutes.";
-    SDL_RenderDebugText(fs_ren, (w / s - SDL_strlen(a) * cw / s) / 2, 90 / s, a);
-    SDL_RenderDebugText(fs_ren, (w / s - SDL_strlen(b) * cw / s) / 2, 115 / s, b);
-    SDL_SetRenderScale(fs_ren, 1, 1);
-    SDL_FRect back = {40, (float)h - 110, (float)w - 80, 28}, bar = back;
-    bar.w = back.w * (float)(f < 0 ? 0 : f > 1 ? 1 : f);
-    SDL_SetRenderDrawColor(fs_ren, 60, 66, 82, 255);
-    SDL_RenderFillRect(fs_ren, &back);
-    SDL_SetRenderDrawColor(fs_ren, 90, 190, 90, 255);
-    SDL_RenderFillRect(fs_ren, &bar);
-    char line[256];
-    SDL_snprintf(line, sizeof line, "%s %d%%", step ? step : "", (int)(f * 100));
-    SDL_SetRenderDrawColor(fs_ren, 200, 200, 200, 255);
-    SDL_RenderDebugText(fs_ren, 40, (float)h - 60, line);
-    SDL_RenderPresent(fs_ren);
-}
-static bool fs_cancelled(void) { return fs_quit; }
-
-static void first_start_build(const char *root) {
-    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return;
-    fs_win = SDL_CreateWindow("Unbarreled", 760, 300, 0);
-    fs_ren = fs_win ? SDL_CreateRenderer(fs_win, NULL) : NULL;
-    if (fs_ren) SDL_SetRenderVSync(fs_ren, 1);
-    fs_draw(0, "Starting...");
-    GameBuildOpts o = {.progress = fs_draw, .jobs = SDL_GetNumLogicalCPUCores(), .cancelled = fs_cancelled};
+// ---- first start (a release: no game code ships, it is built from the player's own files): the game code built in the
+// start screen's "Recompiling the game" window (runtime/ui/launcher.mm, runtime/gamebuild.c) - 30 to 60 minutes once
+// (40 on a 6-core Ryzen 5 5500); again after an update of the app or of the game files. Before a new build of the
+// original release's code it offers to add the update's game files: added, the update is chosen and built instead.
+static const char *game_dir_for_version(const char *main_dir);
+static char g_main_game_dir[1100];  // (the main game folder: game_dir_for_version)
+static const char *first_start_build(const char *root) {
+    extern int launcher_first_start_build(const char *root, char *why, size_t why_size);
     char why[512] = "";
     LOG("[main] first start: building the game code from %s\n", root);
-    bool ok = gamebuild_run(root, &o, why, sizeof why);
-    if (fs_ren) SDL_DestroyRenderer(fs_ren);
-    if (fs_win) SDL_DestroyWindow(fs_win);
-    fs_ren = NULL, fs_win = NULL;
-    if (fs_quit) { LOG("[main] first start: closed while building (it resumes next time)\n"); exit(0); }
-    if (!ok) {
+    int r = launcher_first_start_build(root, why, sizeof why);
+    if (r == 2) {  // (the update added and chosen: its game code instead)
+        root = game_dir_for_version(g_main_game_dir);
+        LOG("[main] first start: the update was added, playing %s\n", root);
+        return gamelib_present(root) ? root : first_start_build(root);
+    }
+    if (r == 0) { LOG("[main] first start: stopped while building (it resumes next time)\n"); exit(0); }
+    if (r < 0) {
         LOG("[main] first start: the game code couldn't be built: %s\n", why);
         char msg[700];
         SDL_snprintf(msg, sizeof msg, "The game code couldn't be built:\n%s\n\nDetails are in unbarreled.log next to the program.", why);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Unbarreled", msg, NULL);
         exit(1);
     }
+    return root;
 }
 
 // Game versions (General > Game version): the main game folder holds one release; game files of another release go in
@@ -417,6 +381,7 @@ static void find_game_versions(const char *main_dir) {
 
 // The game folder to play from: the chosen release's (g_settings.game_version), else the main one.
 static const char *game_dir_for_version(const char *main_dir) {
+    if (main_dir != g_main_game_dir) snprintf(g_main_game_dir, sizeof g_main_game_dir, "%s", main_dir);
     find_game_versions(main_dir);
     for (int i = 0; i < g_nversions; i++)
         LOG("[game] game files of %s in %s\n", g_versions[i].v->label, g_versions[i].dir);
@@ -434,6 +399,8 @@ int rt_game_versions(const char *keys[], const char *labels[], int max) {
     for (; n < g_nversions && n < max; n++) keys[n] = g_versions[n].v->key, labels[n] = g_versions[n].v->label;
     return n;
 }
+// After game files of another release were added (runtime/ui/add_update.mm): look again
+void rt_game_versions_refresh(void) { find_game_versions(g_main_game_dir); }
 
 int main(int argc, char **argv) {
 #ifdef __APPLE__
@@ -497,7 +464,7 @@ int main(int argc, char **argv) {
                                  "the exefs and romfs folders. Then start Unbarreled again.", NULL);
         return 0;
     }
-    if (game_version_of(root) && !gamelib_present(root) && gamebuild_available()) first_start_build(root);
+    if (game_version_of(root) && !gamelib_present(root) && gamebuild_available()) root = first_start_build(root);
     // Workaround: the start screen still sets up and checks Link's Awakening's files (its file list, its versions) and
     // turns DKCR's away, so with DKCR's files already in the game folder it is passed over and the game starts - a
     // double-click on the exe plays. LARECOMP_FORCE_LAUNCHER=1 still shows it.

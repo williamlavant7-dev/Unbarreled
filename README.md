@@ -56,10 +56,11 @@ Known issues:
    repository: `unbarreled.exe`, the game code and every DLL it needs, with links to your game files. Double-click
    `unbarreled.exe` to play. Run the script again after each build; your saves and settings stay in that folder.
 
-Both releases of the game work: the original (1.0.0) and the update (1.1.0). To have both, put the other release's
-`exefs` and `romfs` in a folder inside `versions` in the **Unbarreled** folder (for example `versions\1.0.0`), then
-pick one in Settings > General > Game version. The change applies the next time you start the game. Each release
-builds its own game code the first time.
+Both releases of the game work: the original (1.0.0) and the update (1.1.0). If your game files are the original,
+the first start asks whether you have the update's game files too, and Settings > General > Add game update adds them
+later. Then pick one in Settings > General > Game version; the change applies the next time you start the game. (By
+hand: put the other release's `exefs` and `romfs` in a folder inside `versions` in the **Unbarreled** folder, for
+example `versions\1.0.0`.) Each release builds its own game code the first time.
 
 More detail: [docs/BUILD-windows.md](docs/BUILD-windows.md).
 

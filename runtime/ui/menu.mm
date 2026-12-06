@@ -21,6 +21,7 @@
 #include "osk.h"
 #include "pad_nav.h"
 #include "plastic.h"
+#include "add_update.h"
 #include "mobile/touch_ui.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
@@ -46,6 +47,7 @@ extern "C" {
 void input_reset(void);
 extern "C" int game_in_play(void);  // hle/game_state.c
 void input_apply_background(void);  // hle/input.c (the General tab's Allow background inputs)
+SDL_Window *ui_window(void);  // nvn/vulkan/device.c (the folder window's parent: Add game update)
 void controls_tab_draw(float scale);  // controls_ui.mm
 void touch_tab_draw(float scale);     // controls_ui.mm (touch screens)
 bool controls_ui_took_back(void);
@@ -1384,6 +1386,20 @@ static void general_draw(float scale) {
                                 "Which release of the game to play. Changes after a restart.")) {
             snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", cur ? keys[cur] : "");
             settings_save();
+        }
+        // the original release only: its update's game files added from here (add_update.h). Added, the update is
+        // the version to play from the next start, which builds its game code first.
+        int st = add_update_state();
+        if (add_update_wanted() || st != ADD_UPDATE_IDLE) {
+            char pct[32] = "";
+            if (st == ADD_UPDATE_COPYING) snprintf(pct, sizeof pct, "%d%%", (int)(add_update_progress() * 100));
+            const char *value = st == ADD_UPDATE_COPYING ? pct : st == ADD_UPDATE_DONE ? "Restart to play it"
+                              : st == ADD_UPDATE_FAILED ? "Not added" : NULL;
+            std::string desc = st == ADD_UPDATE_FAILED ? add_update_error()
+                             : "Add the update's game files (1.1.0): choose the folder with its exefs and romfs folders. "
+                               "The next start builds its game code first.";
+            if (opt_action("Add game update", value, desc.c_str()) && st != ADD_UPDATE_COPYING && st != ADD_UPDATE_DONE)
+                add_update_reset(), add_update_pick(ui_window());
         }
     }
     if (!PLAT_TOUCH && opt_toggle("Pause on focus lost", &g_settings.pause_unfocused, false,

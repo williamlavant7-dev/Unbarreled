@@ -922,6 +922,46 @@ bool rt_data_move(const char *to, void (*progress)(int step, double frac), char 
     return true;
 }
 
+// Game files of another release into dst (versions/<label> in the data folder: runtime/main.c reads them from there).
+// romfs first, then exefs under another name, renamed last: until then the folder has no exefs/main, so a copy cut off
+// is never taken for a release (main.c looks for exefs/main), and doing it again copies over what's there.
+bool rt_game_files_add(const char *src, const char *dst, void (*progress)(int step, double frac), char *err, size_t n) {
+    err[0] = 0;
+    char s_ex[1100], s_rom[1100], d_ex[1100], d_part[1100], d_rom[1100];
+    join(s_ex, sizeof s_ex, src, "exefs"), join(s_rom, sizeof s_rom, src, "romfs");
+    join(d_ex, sizeof d_ex, dst, "exefs"), join(d_part, sizeof d_part, dst, "exefs.part"), join(d_rom, sizeof d_rom, dst, "romfs");
+    if (!is_dir(s_ex) || !is_dir(s_rom)) {
+        snprintf(err, n, "%s", LN("Choose the folder that has the exefs and romfs folders in it."));
+        return false;
+    }
+    if (exists(d_ex)) {
+        snprintf(err, n, "%s", LN("Those game files are there already."));
+        return false;
+    }
+    mkdir("versions", 0755);
+    if (mkdir(dst, 0755) != 0 && !is_dir(dst)) {
+        snprintf(err, n, LN("Unbarreled can't write to %s."), dst);
+        return false;
+    }
+    struct stat a, b;
+    bool same_fs = stat(src, &a) == 0 && stat(dst, &b) == 0 && a.st_dev == b.st_dev;  // (hard links: no second copy)
+    unsigned long long total = rt_tree_size(s_rom) + rt_tree_size(s_ex);
+    if (!same_fs && free_space(dst) < total + (64ull << 20)) {
+        snprintf(err, n, LN("Not enough free space: the game files need %.1f GB."), total / 1e9);
+        return false;
+    }
+    SDL_SetAtomicInt(&g_move_cancel, 0);
+    Move m = {progress, 0, total, 0, err, n, malloc(MOVE_BUF), NULL};
+    fprintf(stderr, "[paths] adding game files (%.2f GB) from %s to %s\n", total / 1e9, src, dst);
+    moved(&m, 0);
+    bool ok = m.buf && copy_tree(&m, s_rom, d_rom) && copy_tree(&m, s_ex, d_part) && !move_cancelled(&m);
+    free(m.buf);
+    if (ok && rename(d_part, d_ex) != 0) ok = move_fail(&m, "Couldn't create", d_ex);
+    if (!ok) fprintf(stderr, "[paths] adding game files failed: %s\n", err);
+    else fprintf(stderr, "[paths] game files added in %s\n", dst);
+    return ok;
+}
+
 void rt_paths_restart(void) {
     fprintf(stderr, "[paths] restarting\n");
     fflush(stderr);

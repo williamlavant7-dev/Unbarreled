@@ -53,6 +53,7 @@ extern "C" {
 #endif
 #include "paths.h"
 #include "gamebuild.h"
+#include "add_update.h"
 #include "build_cache.h"
 #include "game_addresses.h"
 #include "gamelib.h"
@@ -917,8 +918,9 @@ typedef void *GpuDevice;
 #endif
 static int g_bg_w, g_bg_h;
 
-static void load_background(GpuDevice dev) {
-    std::string path = g_root + "/romfs/region_common/movie/title.webm";
+// A still from one of the game's movies (at secs), for behind the start screen's windows
+static void load_background(GpuDevice dev, const char *movie = "region_common/movie/title.webm", double secs = 6.0) {
+    std::string path = g_root + "/romfs/" + movie;
     AVFormatContext *fmt = NULL;
     if (avformat_open_input(&fmt, path.c_str(), NULL, NULL) < 0) return;
     int si = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
@@ -930,7 +932,7 @@ static void load_background(GpuDevice dev) {
         if (codec && avcodec_open2(cc, codec, NULL) == 0) {
             AVPacket *pkt = av_packet_alloc();
             AVFrame *fr = av_frame_alloc();
-            int64_t want = (int64_t)(6.0 / av_q2d(st->time_base));  // a few seconds in: the island, not black
+            int64_t want = (int64_t)(secs / av_q2d(st->time_base));  // (a few seconds in: not black)
             av_seek_frame(fmt, si, want, AVSEEK_FLAG_BACKWARD);
             bool got = false;
             while (!got && av_read_frame(fmt, pkt) >= 0) {
@@ -2099,6 +2101,7 @@ static void prelaunch_tab(float sc) {
 }
 
 // The start screen's fonts, with the glyphs of the menus' language (i18n.h): again when it changes
+static void test_keys(ImGuiIO &io);  // (below)
 static void load_fonts(void) {
     ImGuiIO &io = ImGui::GetIO();
     // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
@@ -2448,26 +2451,7 @@ extern "C" void launcher_run(const char *root) {
             if (input_cursor_hidden()) io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
             else io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
             ImGui_ImplSDL3_NewFrame();
-            // (test) LARECOMP_LAUNCHER_KEYS=<frame>:<key>,...: that key pressed at that frame, let go 2 frames later.
-            // Keys: left right up down enter esc (keyboard), pl pr pu pd pa pb (controller d-pad, confirm, back)
-            if (static const char *keys = getenv("LARECOMP_LAUNCHER_KEYS"); keys) {
-                io.BackendFlags |= ImGuiBackendFlags_HasGamepad;  // (no controller needed for its presses)
-                static long kf;
-                kf++;
-                for (const char *k = keys; k && *k; k = strchr(k, ',') ? strchr(k, ',') + 1 : NULL) {
-                    long at = atol(k);
-                    const char *name = strchr(k, ':');
-                    if (!name || (kf != at && kf != at + 2)) continue;
-                    static const struct { const char *n; ImGuiKey k; } map[] = {
-                        {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow}, {"up", ImGuiKey_UpArrow},
-                        {"down", ImGuiKey_DownArrow}, {"enter", ImGuiKey_Enter}, {"esc", ImGuiKey_Escape},
-                        {"pl", ImGuiKey_GamepadDpadLeft}, {"pr", ImGuiKey_GamepadDpadRight}, {"pu", ImGuiKey_GamepadDpadUp},
-                        {"pd", ImGuiKey_GamepadDpadDown}, {"pa", ImGuiKey_GamepadFaceDown}, {"pb", ImGuiKey_GamepadFaceRight}};
-                    size_t len = strcspn(name + 1, ",");
-                    for (auto &m : map)
-                        if (strlen(m.n) == len && !strncmp(name + 1, m.n, len)) io.AddKeyEvent(m.k, kf == at);
-                }
-            }
+            test_keys(io);
             // the backend (manual mode, no gamepads of its own) clears HasGamepad every frame, and ImGui then drops the
             // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a
             // controller is connected
@@ -3068,4 +3052,229 @@ extern "C" void launcher_run(const char *root) {
     ImGui::SetCurrentContext(prev_ctx);
     g_bg = 0;
     g_start_screen = 0;
+}
+
+// The first start of a release: the game files are beside the exe but their game code isn't built yet (runtime/main.c).
+// The start screen still knows only Link's Awakening's files, so this is its "Recompiling the game" window on its own,
+// in the game's window, over a still from one of DKCR's attract movies. The build runs on a thread; Cancel or closing
+// the window stops it, and the next start resumes it. 1 built, 0 stopped, -1 failed (why says why), 2 the update's
+// game files added instead (asked first, before a new build of the original release: add_update.h) - main.c then
+// builds the update's game code.
+// LARECOMP_LAUNCHER_SHOT=<frame>[:update]: save build/launcher.png at that frame (or LARECOMP_SHOT_PATH) and stop
+// (:update - the question about the update, whatever the game files).
+static std::atomic<int> g_fs_result{-2};  // (-2: still building)
+static char g_fs_why[512];
+
+// (test) LARECOMP_LAUNCHER_KEYS=<frame>:<key>,...: that key pressed at that frame, let go 2 frames later. Keys: left
+// right up down enter esc (keyboard), pl pr pu pd pa pb (controller d-pad, confirm, back). Once per frame.
+static void test_keys(ImGuiIO &io) {
+    static const char *keys = getenv("LARECOMP_LAUNCHER_KEYS");
+    if (!keys) return;
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;  // (no controller needed for its presses)
+    static long kf;
+    kf++;
+    for (const char *k = keys; k && *k; k = strchr(k, ',') ? strchr(k, ',') + 1 : NULL) {
+        long at = atol(k);
+        const char *name = strchr(k, ':');
+        if (!name || (kf != at && kf != at + 2)) continue;
+        static const struct { const char *n; ImGuiKey k; } map[] = {
+            {"left", ImGuiKey_LeftArrow}, {"right", ImGuiKey_RightArrow}, {"up", ImGuiKey_UpArrow},
+            {"down", ImGuiKey_DownArrow}, {"enter", ImGuiKey_Enter}, {"esc", ImGuiKey_Escape},
+            {"pl", ImGuiKey_GamepadDpadLeft}, {"pr", ImGuiKey_GamepadDpadRight}, {"pu", ImGuiKey_GamepadDpadUp},
+            {"pd", ImGuiKey_GamepadDpadDown}, {"pa", ImGuiKey_GamepadFaceDown}, {"pb", ImGuiKey_GamepadFaceRight}};
+        size_t len = strcspn(name + 1, ",");
+        for (auto &m : map)
+            if (strlen(m.n) == len && !strncmp(name + 1, m.n, len)) io.AddKeyEvent(m.k, kf == at);
+    }
+}
+
+// The question before the first build: add the update's game files? 0 still asking, 1 not now, 2 added
+static int draw_update_ask(ImVec2 ds) {
+    static int focus;  // 0 the first button, 1 the second
+    int st = add_update_state();
+    if (st == ADD_UPDATE_DONE) return 2;
+    float sc = ds.y / 1080.0f;
+    ImDrawList *fg = ImGui::GetForegroundDrawList();
+    const PlasticTheme &pt = plastic_theme();
+    fg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(0, 0, 0, 150));
+    bool copying = st == ADD_UPDATE_COPYING || st == ADD_UPDATE_PICKING, failed = st == ADD_UPDATE_FAILED;
+    const char *title = st == ADD_UPDATE_COPYING ? L("Adding the update") : L("Game update");
+    std::string text = failed ? L(add_update_error())
+                              : st == ADD_UPDATE_COPYING ? "" : std::string(L("Do you have the update (1.1.0)? Add its game files to play the newest version."));
+    const char *b1 = failed ? L("Try again") : L("Add update"), *b2 = copying ? L("Cancel") : L("Not now");
+    float tfs = g_font_menu->FontSize * 0.75f, sfs = g_font_small->FontSize * 0.85f;
+    float pw = fminf(ds.x - 32 * sc, 1000 * sc), pad = 56 * sc, wrap = pw - 2 * pad;
+    ImVec2 ts = g_font_menu->CalcTextSizeA(tfs, FLT_MAX, 0, title);
+    ImVec2 xs = text.empty() ? ImVec2(0, 0) : g_font_small->CalcTextSizeA(sfs, FLT_MAX, wrap, text.c_str());
+    float line_h = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, "A").y, bh = line_h + 20 * sc;
+    float body = st == ADD_UPDATE_COPYING ? 24 * sc + 26 * sc + line_h : xs.y;
+    float ph = 36 * sc + ts.y + 30 * sc + body + 40 * sc + bh + 36 * sc;
+    ImVec2 a((ds.x - pw) * 0.5f, (ds.y - ph) * 0.5f), b(a.x + pw, a.y + ph);
+    plastic_panel(fg, a, b, sc);
+    fg->AddText(g_font_menu, tfs, ImVec2((a.x + b.x - ts.x) * 0.5f, a.y + 36 * sc), pt.title, title);
+    float y = a.y + 36 * sc + ts.y + 30 * sc;
+    if (st == ADD_UPDATE_COPYING) {
+        float f = add_update_progress();
+        plastic_progress(fg, ImVec2(a.x + 48 * sc, y), ImVec2(b.x - 48 * sc, y + 24 * sc), f, sc);
+        char pct[16];
+        snprintf(pct, sizeof pct, "%d%%", (int)(f * 100));
+        ImVec2 ps = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, pct);
+        fg->AddText(g_font_small, sfs, ImVec2((a.x + b.x - ps.x) * 0.5f, y + 50 * sc), pt.text, pct);
+    } else {  // (each line centred)
+        const char *p = text.c_str(), *end = p + text.size();
+        while (p < end) {
+            const char *e = g_font_small->CalcWordWrapPositionA(sfs / g_font_small->FontSize, p, end, wrap);
+            if (e == p) e = p + 1;
+            ImVec2 ls = g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, p, e);
+            fg->AddText(g_font_small, sfs, ImVec2((a.x + b.x - ls.x) * 0.5f, y), pt.text, p, e);
+            y += line_h;
+            p = e;
+            while (p < end && *p == ' ') p++;
+        }
+    }
+    // the buttons: one (Cancel) while copying, two otherwise
+    float by = b.y - 36 * sc - bh, gap = 24 * sc;
+    auto bw_of = [&](const char *t) { return g_font_small->CalcTextSizeA(sfs, FLT_MAX, 0, t).x + 64 * sc; };
+    float bw = copying ? bw_of(b2) : fmaxf(bw_of(b1), bw_of(b2));
+    ImVec2 c((a.x + b.x) * 0.5f, by);
+    ImVec2 a1(c.x - gap * 0.5f - bw, by), e1(c.x - gap * 0.5f, by + bh), a2(c.x + gap * 0.5f, by), e2(a2.x + bw, by + bh);
+    if (copying) a2 = ImVec2(c.x - bw * 0.5f, by), e2 = ImVec2(c.x + bw * 0.5f, by + bh), focus = 1;
+    bool h1 = !copying && ImGui::IsMouseHoveringRect(a1, e1, false), h2 = ImGui::IsMouseHoveringRect(a2, e2, false);
+    if (h1) focus = 0;
+    if (h2) focus = 1;
+    if (!copying && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft))) focus = 0;
+    if (!copying && (ImGui::IsKeyPressed(ImGuiKey_RightArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight))) focus = 1;
+    if (!copying) busy_button(fg, a1, e1, b1, sfs, focus == 0, sc);
+    if (st != ADD_UPDATE_PICKING) busy_button(fg, a2, e2, b2, sfs, focus == 1, sc);
+    bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    bool ok = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
+    bool back = ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+    if (st == ADD_UPDATE_PICKING) return 0;  // (the folder window is open)
+    if (copying) {
+        if ((h2 && click) || ok || back) add_update_cancel();
+        return 0;
+    }
+    if ((h1 && click) || (ok && focus == 0)) { add_update_reset(); add_update_pick(ui_window()); return 0; }
+    if ((h2 && click) || (ok && focus == 1) || back) { add_update_reset(); return 1; }
+    return 0;
+}
+extern "C" int launcher_first_start_build(const char *root, char *why, size_t why_size) {
+    g_root = root;
+    g_start_screen = 1;
+    g_cancel_build = false, g_auto_update = false, g_copy_skipped = true;
+    g_build_frac = 0, g_prep_frac = -1, g_fs_result = -2;
+    set_job(LN("Starting..."));
+#ifdef __APPLE__
+    // (untested platform: the build with no window of its own)
+    int cores = SDL_GetNumLogicalCPUCores();
+    GameBuildOpts o = {build_progress, cores, build_cancelled};
+    bool built = gamebuild_run(root, &o, why, why_size);
+    g_start_screen = 0;
+    return built ? 1 : -1;
+#else
+    ui_window_init();
+    IMGUI_CHECKVERSION();
+    ImGuiContext *prev_ctx = ImGui::GetCurrentContext();
+    ImGuiContext *ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = NULL;
+    load_fonts();
+    ImGui_ImplSDL3_InitForVulkan(ui_window());
+    vk_imgui_backend_init();
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);  // (controllers: launcher_pad_event)
+    launcher_pad_open_all();
+    load_background(NULL, "Data/StreamingAssets/movies/attract02.mp4", 18.0);  // (a jungle sunset)
+
+    long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
+    const char *shot_path = getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png";
+    bool shot_ask = shot_at && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":update");
+    // (not when resuming a build that was stopped: that was asked already)
+    bool asking = shot_ask || (add_update_wanted() && !build_cache_resumable(root));
+    pthread_t th;
+    bool building = false;
+    auto start_build = [&] {
+        building = true;
+        pthread_create(&th, NULL, [](void *) -> void * {
+            int ram_gb = SDL_GetSystemRAM() / 1024, cores = SDL_GetNumLogicalCPUCores();
+            GameBuildOpts o = {build_progress, cores < ram_gb - 2 ? cores : ram_gb - 2 > 1 ? ram_gb - 2 : 1, build_cancelled};
+            bool ok = gamebuild_run(g_root.c_str(), &o, g_fs_why, sizeof g_fs_why);
+            g_fs_result = ok ? 1 : g_cancel_build ? 0 : -1;
+            return NULL;
+        }, NULL);
+    };
+    if (!asking) start_build();
+
+    uint64_t next_frame = 0;
+    while (g_fs_result == -2) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            input_cursor_event(&e);
+            if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
+            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                g_cancel_build = true;
+                if (!building) add_update_cancel(), g_fs_result = 0;
+            }
+        }
+        if (g_fs_result != -2) break;
+        // one frame per refresh of the display (the swapchain doesn't wait: launcher_run)
+        const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(ui_window()));
+        uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();
+        bool on_time = next_frame > now && next_frame - now <= period;
+        if (on_time) plat_sleep_until_ns(next_frame);
+        next_frame = (on_time ? next_frame : now) + period;
+        static const float clear_col[4] = {0.04f, 0.05f, 0.06f, 1};
+        if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
+        ImGui_ImplVulkan_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        test_keys(io);
+        if (SDL_HasGamepad()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+        ImGui::NewFrame();
+        ImVec2 ds = io.DisplaySize;
+        io.FontGlobalScale = ds.y / 720.0f * 0.5f;
+        ImDrawList *bg = ImGui::GetBackgroundDrawList();
+        if (g_bg) {  // cover the window, keep the aspect; the movie's lower right 3/4 (its hearts HUD is top left)
+            float ia = (float)g_bg_w / g_bg_h, wa = ds.x / ds.y;
+            ImVec2 uv0(0, 0), uv1(1, 1);
+            if (wa > ia) { float v = ia / wa; uv0.y = (1 - v) / 2; uv1.y = 1 - uv0.y; }
+            else { float u = wa / ia; uv0.x = (1 - u) / 2; uv1.x = 1 - uv0.x; }
+            auto crop = [](ImVec2 uv) { return ImVec2(0.25f + 0.75f * uv.x, 0.25f + 0.75f * uv.y); };
+            bg->AddImage(BG_TEXID, ImVec2(0, 0), ds, crop(uv0), crop(uv1));
+        } else {
+            bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(18, 34, 40, 255), IM_COL32(40, 70, 64, 255),
+                                        IM_COL32(12, 20, 24, 255), IM_COL32(8, 12, 16, 255));
+        }
+        pthread_mutex_lock(&g_lock);
+        std::string job = g_job;
+        pthread_mutex_unlock(&g_lock);
+        if (asking) {
+            int r = draw_update_ask(ds);
+            if (r == 1) asking = false, start_build();
+            if (r == 2) g_fs_result = 2;
+        } else {
+            draw_busy_overlay(ds, job, false);
+        }
+        ImGui::Render();
+        int pw, ph;
+        SDL_GetWindowSizeInPixels(ui_window(), &pw, &ph);
+        static const float no_uv[4] = {0, 0, 1, 1};
+        plastic_frame_begin_vk(NULL, no_uv, (float)pw, (float)ph, io.MousePos, ds.y / 1080.0f);
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
+        bool shot = shot_at && ++frame == shot_at;
+        vk_frame_end(shot ? shot_path : NULL);
+        if (shot) {
+            g_cancel_build = true;
+            if (!building) g_fs_result = 0;
+        }
+    }
+    if (building) pthread_join(th, NULL);
+    snprintf(why, why_size, "%s", g_fs_why);
+    vk_imgui_backend_shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(prev_ctx);
+    g_bg = 0;
+    g_start_screen = 0;
+    return g_fs_result;
+#endif
 }
