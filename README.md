@@ -10,8 +10,10 @@
 Windows application. The game's code is translated ahead of time into native code, built on your own machine from
 your own game files, and runs with its graphics on Vulkan.
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 > [!NOTE]
-> **Status: beta, Windows only for now.** The title screen, the world map and the levels play at 60 fps.
+> **Windows only for now.** The title screen, the world map and the levels play at 60 fps.
 
 ## Playing
 
@@ -21,6 +23,9 @@ your own game files, and runs with its graphics on Vulkan.
    folders.
 3. Double-click `unbarreled.exe`. The first time, it builds the game code from your game files: this happens once
    and takes 30 to 60 minutes. You can close it, and it carries on where it stopped next time.
+
+Or play it from [RecompLauncher](https://recomplauncher.com): pick your game files on Unbarreled's page, and it sets
+up and builds everything for you.
 
 ## What works
 
