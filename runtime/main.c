@@ -4,10 +4,12 @@
 #if defined(__ANDROID__) || PLAT_IOS
 #include <SDL3/SDL_main.h>  // (main() becomes SDL_main: SDL's activity runs it on Android, its UIApplication delegate on iOS)
 #endif
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "game_addresses.h"
@@ -402,6 +404,110 @@ int rt_game_versions(const char *keys[], const char *labels[], int max) {
 // After game files of another release were added (runtime/ui/add_update.mm): look again
 void rt_game_versions_refresh(void) { find_game_versions(g_main_game_dir); }
 
+// ---- RecompLauncher's setup step (recomplauncher.json "prepare"): --prepare [--game=<folder>] [--update=<folder>].
+// No window, nothing asked: the player's game files (exefs, romfs) are copied into the data folder (RECOMPLAUNCHER_DATA:
+// hard links on the same drive), the update's into versions/1.1.0 (chosen to play, as Add game update does), then the
+// chosen version's game code is built. Without --game it builds from the files already there (a new release of
+// Unbarreled: "keeps_copy"). The launcher reads "progress <0..1> <text>" lines, and "wrong-input <id> <why>" sends
+// the player back to that pick.
+static void prep_say(const char *fmt, ...) {
+    char line[600];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line - 1, fmt, ap);
+    va_end(ap);
+    LOG("[prepare] %s\n", line);
+    strcat(line, "\n");
+    if (!plat_cli_write(line, strlen(line))) fputs(line, stdout), fflush(stdout);
+}
+
+static double g_prep_from, g_prep_span;  // (this part's share of the whole bar)
+static void prep_progress(double f, const char *step) {
+    static double last = -1;
+    static char last_step[200];
+    double at = g_prep_from + g_prep_span * (f < 0 ? 0 : f > 1 ? 1 : f);
+    if (at - last < 0.005 && !strcmp(step, last_step)) return;  // (a line per half percent, or a new step)
+    last = at;
+    snprintf(last_step, sizeof last_step, "%s", step);
+    prep_say("progress %.3f %s", at, step);
+}
+static void prep_copy_progress(int step, double f) { (void)step; prep_progress(f, "Copying your game files"); }
+
+static void remove_game_files(const char *dir) {
+    static const char *const names[] = {"exefs", "exefs.part", "romfs", GAMELIB_NAME, GAMELIB_NAME ".id"};
+    char p[1200];
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+        if (access(p, 0) == 0 && !plat_remove_tree(p)) remove(p);
+    }
+}
+
+// The copy at src in dir (the data folder's own exefs and romfs, or a versions/ folder); false: printed why
+static bool prep_copy(const char *src, const char *dir, const GameVersion *v) {
+    char part[1200];
+    snprintf(part, sizeof part, "%s/exefs.part", dir);
+    if (access(part, 0) == 0) plat_remove_tree(part);  // (a cancelled run's: the launcher ends it with no clean-up)
+    if (game_version_of(dir) == v) return true;          // (already copied: exefs is only there once romfs is whole)
+    remove_game_files(dir);                              // (another version's)
+    char err[400] = "";
+    g_prep_span = 0.1;
+    if (rt_game_files_add(src, dir, prep_copy_progress, err, sizeof err)) return true;
+    prep_say("Couldn't copy your game files: %s", err);
+    return false;
+}
+
+static int prepare_run(const char *game, const char *update) {
+    remove("prepare.done");
+    if (game) {
+        const GameVersion *v = game_version_of(game);
+        if (!v) {
+            prep_say("wrong-input game That isn't Donkey Kong Country Returns HD. Choose the folder that has its exefs "
+                     "and romfs folders in it.");
+            return 2;
+        }
+        if (!prep_copy(game, ".", v)) return 1;
+    }
+    if (update) {
+        const GameVersion *v = game_version_of(update), *main_v = game_version_of(".");
+        if (!v || v == main_v) {
+            prep_say(v ? "wrong-input update That's the same version as your game. Choose the update's game files (1.1.0), or leave it out."
+                       : "wrong-input update Those aren't the update's game files. Choose the folder that has its exefs and romfs folders in it.");
+            return 2;
+        }
+        char dir[64];
+        snprintf(dir, sizeof dir, "versions/%s", v->label);
+        g_prep_from = 0.1;
+        if (!prep_copy(update, dir, v)) return 1;
+        snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", v->key);  // (the update from now on)
+        settings_save();
+    }
+    const char *root = game_dir_for_version(".");
+    const GameVersion *v = game_version_of(root);
+    if (!v) {
+        prep_say("wrong-input game Choose your Donkey Kong Country Returns HD game files: the folder that has its exefs "
+                 "and romfs folders in it.");
+        return 2;
+    }
+    mkdir("mods", 0755);  // (recomplauncher.json's Open Mods Folder button)
+    if (gamelib_present(root)) {
+        prep_say("progress 1 Already built");
+    } else {
+        int cores = SDL_GetNumLogicalCPUCores(), ram_gb = SDL_GetSystemRAM() / 1024;  // (as the start screen's build)
+        GameBuildOpts o = {prep_progress, cores < ram_gb - 2 ? cores : ram_gb - 2 > 1 ? ram_gb - 2 : 1, NULL};
+        char why[400] = "";
+        g_prep_from = 0.2, g_prep_span = 0.8;
+        prep_say("progress 0.2 Building the game code (30 to 60 minutes, once)");
+        if (!gamebuild_run(root, &o, why, sizeof why)) {
+            prep_say("The game code couldn't be built: %s", why);
+            return 1;
+        }
+        prep_say("progress 1 Built");
+    }
+    FILE *f = fopen("prepare.done", "wb");  // (recomplauncher.json "done": written last, so a cut-off build never counts)
+    if (f) fprintf(f, "%s\n", v->label), fclose(f);
+    return f ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
 #ifdef __APPLE__
     metal_hud_relaunch();
@@ -410,6 +516,8 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++)  // (a command-line run: its lines to the terminal as well as the log)
         if (!strcmp(argv[i], "--build-ios")) { plat_cli_begin(); break; }
 #endif
+    for (int i = 1; i < argc; i++)  // (RecompLauncher's setup step: its lines to the launcher as well as the log)
+        if (!strcmp(argv[i], "--prepare")) { plat_cli_begin(); break; }
     plat_init();
 #ifdef LARECOMP_DYN_BASE
     LOG("[boot] guest window %llx-%llx (moving: rt.h)\n", (unsigned long long)GUEST_LO, (unsigned long long)GUEST_HI);
@@ -434,10 +542,16 @@ int main(int argc, char **argv) {
     bool no_launcher = nl && *nl && strcmp(nl, "0");
     bool skip_launcher = no_launcher || getenv("LARECOMP_INPUT");  // tests boot straight in
     if (getenv("LARECOMP_FORCE_LAUNCHER")) skip_launcher = false;  // (test: the start screen, then the scripted input)
-    static char arg_root[4096], arg_kit[4096];  // (>= PATH_MAX: Bionic's fortified realpath checks it)
-    bool build_ios = false;
+    static char arg_root[4096], arg_kit[4096], arg_game[4096], arg_update[4096];  // (>= PATH_MAX: Bionic's fortified
+    bool build_ios = false, prepare = false;                                         //  realpath checks it)
+    const char *prep_game = NULL, *prep_update = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--play")) skip_launcher = true;
+        else if (!strcmp(argv[i], "--prepare")) prepare = true;
+        else if (!strncmp(argv[i], "--game=", 7) && argv[i][7])  // (folders: resolved before the data folder is entered)
+            prep_game = realpath(argv[i] + 7, arg_game) ? arg_game : argv[i] + 7;
+        else if (!strncmp(argv[i], "--update=", 9) && argv[i][9])
+            prep_update = realpath(argv[i] + 9, arg_update) ? arg_update : argv[i] + 9;
         else if (!strcmp(argv[i], "--build-ios")) {  // <kit.laskit> [game files]: the iOS app, then exit
             build_ios = true;
             if (i + 1 < argc && !realpath(argv[++i], arg_kit)) snprintf(arg_kit, sizeof arg_kit, "%s", argv[i]);
@@ -457,11 +571,18 @@ int main(int argc, char **argv) {
     // The release's instructions: exefs/ and romfs/ next to unbarreled.exe (the data folder) - or in extracted/ as before
     if (!strcmp(root, "extracted") && access("extracted/exefs/main", 0) != 0 && access("exefs/main", 0) == 0) root = ".";
     settings_load();  // (the game version to play: before anything reads the game files)
+    if (prepare) {
+        int r = prepare_run(prep_game, prep_update);
+        fflush(stdout), fflush(stderr);
+        return r;
+    }
     root = game_dir_for_version(root);
     if (!game_version_of(root) && !skip_launcher && !getenv("LARECOMP_FORCE_LAUNCHER") && gamebuild_available()) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Unbarreled",
-                                 "Put your own Donkey Kong Country Returns HD game files next to unbarreled.exe:\n"
-                                 "the exefs and romfs folders. Then start Unbarreled again.", NULL);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Unbarreled", getenv("RECOMPLAUNCHER_DATA")
+                                 ? "Set Unbarreled up in RecompLauncher first: choose your own Donkey Kong Country Returns HD "
+                                   "game files on its page (the folder with the exefs and romfs folders)."
+                                 : "Put your own Donkey Kong Country Returns HD game files next to unbarreled.exe:\n"
+                                   "the exefs and romfs folders. Then start Unbarreled again.", NULL);
         return 0;
     }
     if (game_version_of(root) && !gamelib_present(root) && gamebuild_available()) root = first_start_build(root);

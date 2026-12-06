@@ -131,7 +131,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 #if defined(_WIN32) && defined(_M_ARM64)
 #define LARECOMP_PLATFORM "windows-arm64"
 #elif defined(_WIN32)
-#define LARECOMP_PLATFORM "windows"
+#define LARECOMP_PLATFORM "windows-x64"
 #elif defined(__APPLE__)
 #define LARECOMP_PLATFORM "macOS"
 #elif defined(__ANDROID__)
@@ -2141,7 +2141,7 @@ extern "C" void launcher_run(const char *root) {
     plat_touch_shortcuts_sync();  // (seeds added or deleted outside the app since the last run)
 #endif
     static bool update_checked;  // (once per launch, not again after a "Title screen" reboot)
-    if (!update_checked && !getenv("LARECOMP_NO_UPDATE_CHECK")) {
+    if (!update_checked && !getenv("LARECOMP_NO_UPDATE_CHECK") && !getenv("RECOMPLAUNCHER")) {  // (RecompLauncher updates it)
         update_checked = true;
         pthread_t t;
         if (pthread_create(&t, NULL, update_thread, NULL) == 0) pthread_detach(t);
