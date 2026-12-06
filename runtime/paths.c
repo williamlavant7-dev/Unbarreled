@@ -579,7 +579,7 @@ static bool has_entries(const char *dir) {
     return false;
 }
 
-// Unbarreled's own data: its settings (written by every PLAY since Beta 3), a move's note, or saves with seeds or game
+// Unbarreled's own data: its settings (written by every PLAY since v0.3.0), a move's note, or saves with seeds or game
 // files beside them. One of DATA_ENTRIES alone is not (#736): another program's cache/, fonts/ or save/ was taken as
 // ours, used as the data folder with no Move offered, and taken along by a later move.
 static bool has_own_data(const char *dir) {
