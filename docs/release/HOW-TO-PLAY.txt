@@ -13,9 +13,6 @@ Unbarreled - how to play
 
 Your saves and settings stay in this folder.
 
-Coming from DKCR Recomp (the old name)? Unzip this folder next to your old "DKCR Recomp" folder. The first start
-copies your saves and settings over. The old folder isn't changed.
-
 Mods: put RomFS mods in the "mods" folder (see "HOW TO ADD MODS.txt" there).
 
 Controls: a controller (DualSense, Xbox, ...) or the keyboard. F1 or Esc opens the settings.

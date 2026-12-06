@@ -1,4 +1,8 @@
-# LAS Recomp on Linux (x86-64, aarch64)
+# Unbarreled on Linux (x86-64, aarch64)
+
+> [!WARNING]
+> This guide came with LAS Recomp (the Link's Awakening project Unbarreled is built on) and has not been updated or
+> tested for Unbarreled. Only Windows is supported for now.
 
 Status: builds and runs the game on Vulkan (with your own game files) on x86-64, checked before
 each release by `make smoketest`. aarch64 is **experimental**: tested on a few ARM boards; reports welcome (see the end). `make appimage` / `make appimages`

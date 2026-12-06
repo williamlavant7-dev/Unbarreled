@@ -1,5 +1,9 @@
 # Android
 
+> [!WARNING]
+> This guide came with LAS Recomp (the Link's Awakening project Unbarreled is built on) and has not been updated or
+> tested for Unbarreled. Only Windows is supported for now.
+
 The Android port is coming in pieces, from [mamcjr's LASRecompAndroid](https://github.com/mamcjr/LASRecompAndroid)
 (MIT), with parts from [Nycolazs's LASRecomp-Android-Plus](https://github.com/Nycolazs/LASRecomp-Android-Plus)
 (MIT). The player picks their game files folder with Android's own folder picker, the setup copies them in and builds

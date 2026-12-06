@@ -64,10 +64,10 @@ void plat_os_write(uint64_t addr, uint64_t size) { (void)addr; (void)size; }  //
 #endif
 #include "../runtime/game_addresses.h"
 static uint8_t live_save[0x6000];
-static GameAddrs test_ga = {  // the 1.0.0 table, with the live save in host memory
+static GameAddrs test_ga = {  // the 1.1.0 table, with the live save in host memory
 #define GA_ADDR(name, value) .name = UINT64_C(value),
-#include "../runtime/game_addresses/patches_v1_0_0.h"
-#include "../runtime/game_addresses/runtime_v1_0_0.h"
+#include "../runtime/game_addresses/patches_dkcr.h"
+#include "../runtime/game_addresses/runtime_dkcr.h"
 #undef GA_ADDR
 };
 const GameAddrs *g_ga = &test_ga;

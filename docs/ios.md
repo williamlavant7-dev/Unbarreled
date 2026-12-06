@@ -1,5 +1,9 @@
 # iPhone and iPad
 
+> [!WARNING]
+> This guide came with LAS Recomp (the Link's Awakening project Unbarreled is built on) and has not been updated or
+> tested for Unbarreled. Only Windows is supported for now.
+
 ## For players
 
 ### What you need
