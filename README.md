@@ -11,9 +11,16 @@ Windows application. The game's code is translated ahead of time into native cod
 your own game files, and runs with its graphics on Vulkan.
 
 > [!NOTE]
-> **Status: early beta, Windows only for now.** The title screen, the world map and the levels play at 60 fps.
-> There is no download to play yet: setting up your game files still needs building from source (below). A
-> ready-to-play download comes once the start screen can set up your game files for you.
+> **Status: beta, Windows only for now.** The title screen, the world map and the levels play at 60 fps.
+
+## Playing
+
+1. Download the zip from [Releases](https://github.com/williamlavant7-dev/Unbarreled/releases) and unzip it
+   somewhere you can write to (Documents, Desktop or a games folder, not Program Files).
+2. Copy your own game files into the **Unbarreled** folder, next to `unbarreled.exe`: the `exefs` and `romfs`
+   folders.
+3. Double-click `unbarreled.exe`. The first time, it builds the game code from your game files: this happens once
+   and takes 30 to 60 minutes. You can close it, and it carries on where it stopped next time.
 
 ## What works
 
