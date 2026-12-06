@@ -8,12 +8,12 @@
 
 **Unbarreled** is a static recompilation of *Donkey Kong Country Returns HD* (Nintendo Switch, 2025) into a native
 Windows application. The game's code is translated ahead of time into native code, built on your own machine from
-your own game files, and runs with its graphics on Vulkan. It was called DKCR Recomp before.
+your own game files, and runs with its graphics on Vulkan.
 
 > [!NOTE]
 > **Status: early beta, Windows only for now.** The title screen, the world map and the levels play at 60 fps.
 > There is no download to play yet: setting up your game files still needs building from source (below). A
-> ready-to-play download comes once the start screen can set up DKCR's files for you.
+> ready-to-play download comes once the start screen can set up your game files for you.
 
 ## What works
 
@@ -28,7 +28,7 @@ your own game files, and runs with its graphics on Vulkan. It was called DKCR Re
 Known issues:
 - Some objects can pop in for a moment the first time a level starts, while its shaders are prepared. It gets better
   the more you play: prepared shaders are kept in the `cache` folder.
-- Only Windows is tested. The macOS, Linux, Android and iOS code from LAS Recomp is still here, renamed but untested.
+- Only Windows is tested. The macOS, Linux, Android and iOS code is still here but untested.
 
 ## System requirements
 
