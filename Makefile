@@ -397,7 +397,7 @@ ios-sim-test: ios-sim
 dmg: app
 	tools/make_dmg.sh
 
-# Windows: build/dist/Unbarreled-<version>-windows.zip, top folder "Unbarreled/": the exe, what the start screen
+# Windows: build/dist/Unbarreled-<version>-windows-x64.zip, top folder "Unbarreled/": the exe, what the start screen
 # builds the game code with on the player's machine (make gen-helper,
 # tools/fetch_zig.sh slimmed by tools/zig_slim.sh: its runtime built ahead of time, gamelib-src/, the exe's import library)
 # and the DLLs they load (runs without MSYS2). No game code. The exe is a release build in $(WIN_B):
@@ -413,7 +413,7 @@ dmg: app
 DIST     := build/dist/Unbarreled
 WIN_B    := build/win-release
 # the zip's platform name, as the update check names it (runtime/ui/launcher.mm LARECOMP_PLATFORM)
-WINZIP   := windows$(if $(filter aarch64,$(WINARCH)),-arm64)
+WINZIP   := windows-$(if $(filter aarch64,$(WINARCH)),arm64,x64)
 deps-windows:
 	tools/build_deps_windows.sh
 dist:
@@ -435,6 +435,7 @@ dist:
 	cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$(DIST)/"  # (last-resort fonts, free license)
 	cp third_party/fonts/DejaVu/LICENSE "$(DIST)/DejaVu-LICENSE.txt"
 	cp README.md LICENSE "$(DIST)/"  # (licenses and source links of the bundled components: README "License")
+	cp recomplauncher.json "$(DIST)/"  # (RecompLauncher sets the game up from it: next to the exe, at the top of the zip)
 	PATH="$(CURDIR)/build/deps-win/bin:$$PATH" ldd $(WIN_B)/unbarreled.exe | awk '(/ucrt64/ || /clangarm64/ || /deps-win/) && !/vulkan-1/ {print $$3}' | sort -u | \
 	    while read -r f; do cp -u "$$f" "$(DIST)/"; done
 	cp docs/release/HOW-TO-PLAY.txt "$(DIST)/HOW TO PLAY.txt"  # (players: where their game files go)

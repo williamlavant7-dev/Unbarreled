@@ -1,0 +1,81 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Unbarreled",
+  "repo": "williamlavant7-dev/Unbarreled",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Donkey Kong Country Returns HD game files (the folder with exefs and romfs)",
+      "help": "Version 1.0.0 or 1.1.0. They're copied into the game's folder, so you can delete yours afterwards.",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "exefs/main", "ids": ["01009D901BC56000"] }
+    },
+    {
+      "id": "update",
+      "label": "The update's game files (1.1.0), if your game is 1.0.0",
+      "help": "The folder with the update's exefs and romfs. Unbarreled then plays 1.1.0.",
+      "role": "update",
+      "optional": true,
+      "formats": [{ "type": "folder" }]
+    }
+  ],
+  "start": {
+    "program": ["unbarreled.exe"]
+  },
+  "prepare": {
+    "program": ["unbarreled.exe"],
+    "args": ["--prepare", "--game={input:game}", "--update={input:update}"],
+    "label": "Building the game code from your game files (30 to 60 minutes, once)",
+    "done": ["{data}/prepare.done"],
+    "keeps_copy": true
+  },
+  "saves": ["{data}/save"],
+  "config": [
+    { "id": "main", "format": "ini", "file": [{ "path": "{data}/unbarreled.ini" }] }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Full Screen",
+      "choices": [
+        { "label": "Off", "set": { "fullscreen": "0" } },
+        { "label": "On", "set": { "fullscreen": "1" } }
+      ],
+      "defaults": { "fullscreen": "0" }
+    },
+    {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "What the game draws at.",
+      "choices": [
+        { "label": "Default", "set": { "resolution": "auto" } },
+        { "label": "720p", "set": { "resolution": "720p" } },
+        { "label": "1080p", "set": { "resolution": "1080p" } },
+        { "label": "1440p", "set": { "resolution": "1440p" } },
+        { "label": "Match Window", "set": { "resolution": "match" } }
+      ],
+      "defaults": { "resolution": "auto" }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "choices": [
+        { "label": "On", "set": { "vsync": "1" } },
+        { "label": "Off", "set": { "vsync": "0" } }
+      ],
+      "defaults": { "vsync": "1" }
+    }
+  ],
+  "folders": {
+    "game": [{ "path": "{data}" }],
+    "logs": [{ "path": "{install}" }],
+    "mods": [{ "path": "{data}/mods" }]
+  },
+  "actions": [
+    { "id": "mods", "label": "Open Mods Folder", "open": "mods" }
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } }
+  }
+}
