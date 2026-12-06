@@ -17,7 +17,7 @@ your own game files, and runs with its graphics on Vulkan. It was called DKCR Re
 
 ## What works
 
-- Boots to the title screen, the world map and the levels; plays at 60 fps on a modern PC, or 120 fps (Settings > General > Frame rate).
+- Boots to the title screen, the world map and the levels; plays at 60 fps on a modern PC.
 - Controllers through SDL 3, including DualSense and Xbox controllers.
 - Saves, the HUD and the menus.
 - Two players: a second controller is player 2.

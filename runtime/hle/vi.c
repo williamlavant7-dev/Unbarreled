@@ -14,18 +14,13 @@ volatile uint64_t g_vsync_ns;     // plat_now_ns() of the latest (stored after t
                                   // also frame interpolation's game timeline)
 uint64_t g_native_window;
 
-// Frame rate (Video tab): DKCR draws one frame per vsync and moves its world a fixed 1/60 s a frame, so at 120 Hz it
-// ran twice as fast. At 120 the vsync below ticks at 120 Hz and the game's frame step is 1/120 s
-// (tools/patches_dkcr.py FRAME_STEP_SITES: every place it loads that step asks rt_frame_hz).
-int rt_frame_hz(void) { return g_settings.frame_rate == 120 ? 120 : 60; }
-
 static void *vsync_thread(void *arg) {
     (void)arg;
-    plat_thread_realtime(16666667);
+    const uint64_t period = 16666667;
+    plat_thread_realtime(period);
     plat_thread_perf_core(PLAT_PERF_VSYNC);
     uint64_t next = plat_now_ns();
     for (;;) {
-        const uint64_t period = 1000000000ull / (uint64_t)rt_frame_hz();  // (a change applies at the next vsync)
         next += period;
         plat_sleep_until_ns(next);
         uint64_t now = plat_now_ns();
