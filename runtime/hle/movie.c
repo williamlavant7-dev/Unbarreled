@@ -15,6 +15,7 @@
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -192,14 +193,21 @@ HLE_FUNC("_ZNK5movie9MediaData8ContainsEPKc", md_contains) {
 HLE_FUNC("_ZNK5movie9MediaData12CountEntriesEv", md_count) { c->x[0] = (uint64_t)md(c->x[0])->n; }
 
 // ------------------------------------------------------------------ Buffer (opaque, <= 0x40 bytes)
+// The game's own layout (subsdk0's movie::Buffer, DKCR 1.1.0): its functions we don't replace read these fields too.
+// Data() (base + offset) is one: with base at 0 it read the pointer's low half as the offset and garbage at 0x28 as
+// the base, and starting a new game crashed copying the intro movie's (GI.mp4) audio from that address.
 typedef struct {
-    uint64_t base, capacity;
-    int32_t offset, size;
-    int64_t i64;
-    uint32_t u32;
-    int32_t i32;
+    int32_t offset, size;   // 0x00
+    int32_t i32;            // 0x08
+    uint32_t u32;           // 0x0c
+    uint8_t owned;          // 0x10 (the library allocated base)
+    uint64_t capacity;      // 0x18
+    int64_t i64;            // 0x20
+    uint64_t base;          // 0x28
+    uint64_t nvn_dev, nvn_sync;  // 0x30, 0x38
 } MBuffer;
-_Static_assert(sizeof(MBuffer) <= 0x40, "movie::Buffer size");
+_Static_assert(sizeof(MBuffer) == 0x40 && offsetof(MBuffer, base) == 0x28 && offsetof(MBuffer, capacity) == 0x18,
+               "movie::Buffer layout");
 #define BUF(x) ((MBuffer *)(uintptr_t)(x))
 
 HLE_FUNC("_ZN5movie6BufferC1Ev", buf_ctor) { memset(BUF(c->x[0]), 0, sizeof(MBuffer)); }
@@ -214,6 +222,7 @@ HLE_FUNC("_ZN5movie6BufferC1Em", buf_ctor_alloc) {
     MBuffer *b = BUF(c->x[0]);
     memset(b, 0, sizeof *b);
     b->base = (uint64_t)(uintptr_t)calloc(1, c->x[1] + 64);
+    b->owned = 1;
     b->capacity = c->x[1];
     b->size = (int32_t)c->x[1];
 }
