@@ -144,7 +144,7 @@ These work on both Metal and Vulkan unless noted.
 | `LARECOMP_OVERLAP_WATCH` | 0 | Turn off the page-write tracking that GPU overlap uses to catch the game rewriting memory the GPU still reads. |
 | `LARECOMP_CHUNK_PASSES` | number | Submit a command buffer every N render passes (default 8; 0 = one per frame). |
 | `LARECOMP_SYNC_SHADERS` | 1 | Compile shaders on first use and wait for them, instead of in the background (repeatable tests). |
-| `LARECOMP_SHADER_PREP` | 0 / 1 | Run the shader preparation at boot. |
+| `LARECOMP_SHADER_PREP` | 0 / 1 | 1: run the shader preparation at boot, before the game's first frame. 0: don't run it. Unset: it runs in the background at boot when the player's own list (`cache/shader_seen.txt`) has records. |
 | `LARECOMP_INTEGRATED` | 0 / 1 | Treat the GPU as dedicated (0) or integrated (1) when picking default video settings. |
 | `LARECOMP_DYN_TEST` | number | Pin Dynamic resolution at this render height (units of 1080 lines). |
 | `LARECOMP_GAME_DYNRES` | 1 | Turn the game's own dynamic resolution back on (it is off by default). |

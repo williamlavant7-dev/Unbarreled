@@ -146,13 +146,15 @@ extern bool maxwell_glsl_quad_deriv;
 // of the house's lit pass. The backend's default (exec.c: Adreno, Mali); LARECOMP_VK_TINT_BRANCH overrides.
 extern bool maxwell_glsl_tint_branch;
 #define RECOLOUR_SPEC_ID 100
-// The stage's compiler constants (c1: the bytes after its code), set by the caller around maxwell_translate (under its
-// lock). GLSL with LARECOMP_VK_INLINE_C1=1: statically indexed c1 reads become literals (no buffer load).
-extern const uint8_t *maxwell_const_data;
-extern uint32_t maxwell_const_size;
+// maxwell_translate is re-entrant: what a caller sets around one translation (the compiler constants, the push words,
+// the debug register) is the calling thread's own, so several threads translate at once (vulkan/exec.c's build workers).
+// The stage's compiler constants (c1: the bytes after its code), set by the caller around maxwell_translate.
+// GLSL with LARECOMP_VK_INLINE_C1=1: statically indexed c1 reads become literals (no buffer load).
+extern __thread const uint8_t *maxwell_const_data;
+extern __thread uint32_t maxwell_const_size;
 // LARECOMP_VK_PUSH_CB: the fragment shader's push words start at maxwell_push_base (bytes: after the vertex shader's),
 // at most maxwell_push_cap words in all (set by the caller around maxwell_translate)
-extern uint32_t maxwell_push_base, maxwell_push_cap;
+extern __thread uint32_t maxwell_push_base, maxwell_push_cap;
 // (GLSL / Vulkan) No heap import (panvk, Honeykrisp: no VK_EXT_external_memory_host, issue #483): every stage reaches
 // its storage buffers through the address table (GMap / GFast, as compute does), which points into copies of the
 // guest memory they cover (vulkan/exec.c gmir_). Accesses outside the table read 0 and drop their stores.
@@ -172,10 +174,10 @@ static inline int maxwell_gmem_chunks(void) {
     return maxwell_gmem_chunk_shift ? (int)((maxwell_gmem_size + (1ull << maxwell_gmem_chunk_shift) - 1) >> maxwell_gmem_chunk_shift) : 1;
 }
 // Debug: when translating the shader whose code starts at maxwell_dbg_code, output register
-// maxwell_dbg_reg as captured after the instruction at maxwell_dbg_pc (greyscale, all targets).
-extern const uint8_t *maxwell_dbg_code;
-extern uint32_t maxwell_dbg_pc;
-extern int maxwell_dbg_reg;
+// maxwell_dbg_reg as captured after the instruction at maxwell_dbg_pc (greyscale, all targets). (Set by the caller.)
+extern __thread const uint8_t *maxwell_dbg_code;
+extern __thread uint32_t maxwell_dbg_pc;
+extern __thread int maxwell_dbg_reg;
 // Debug: the vertex shader at maxwell_dbg_vs writes each vertex's position to buffer 18 (slot iid*8+vid).
 extern const uint8_t *maxwell_dbg_vs;
 #define DBG_VS_BUFFER_INDEX 29

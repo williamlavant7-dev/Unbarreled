@@ -13,6 +13,7 @@
 // "[shader] record ..." log lines (shader_seen_note).
 #include <pthread.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -23,6 +24,12 @@
 
 #define SEEN_FILE "cache/shader_seen.txt"
 #define SEEN_MAX 20000  // records kept at most
+#define SEEN_CODE_MAX (96u << 20)  // the code file's size at most (a whole game's worth of shaders is far less)
+
+bool shader_seen_any(void) {
+    struct stat sb;
+    return shader_seen_on() && stat(SEEN_FILE, &sb) == 0 && sb.st_size > 0;
+}
 
 bool shader_seen_on(void) {
     static int v = -1;
@@ -136,7 +143,9 @@ static void known_load(void) {  // (f_lock held)
     free(d);
 }
 
-static void write_batch(void) {  // (f_lock held) everything queued -> the file
+static void write_code(void);
+static void write_batch(void) {  // (f_lock held) everything queued -> the files
+    write_code();
     pthread_mutex_lock(&q_lock);
     char **tab = q_tab;
     size_t n = q_n;
@@ -164,11 +173,12 @@ static void write_batch(void) {  // (f_lock held) everything queued -> the file
     if (f) fclose(f);
 }
 
+static size_t c_n;  // (the code queue's length: below)
 static void *writer(void *arg) {
     (void)arg;
     for (;;) {
         pthread_mutex_lock(&q_lock);
-        while (!q_n) pthread_cond_wait(&q_cond, &q_lock);
+        while (!q_n && !c_n) pthread_cond_wait(&q_cond, &q_lock);
         pthread_mutex_unlock(&q_lock);
         struct timespec ts = {1, 0};  // (gather a batch: new pipelines come in bursts)
         nanosleep(&ts, NULL);
@@ -185,6 +195,16 @@ static void at_exit(void) {
     pthread_mutex_unlock(&f_lock);
 }
 
+static void writer_wake(void) {  // (q_lock held) something queued: the writer (started at the first) takes it
+    if (!writer_started) {
+        writer_started = true;
+        pthread_t t;
+        if (pthread_create(&t, NULL, writer, NULL) == 0) pthread_detach(t);
+        atexit(at_exit);
+    }
+    pthread_cond_signal(&q_cond);
+}
+
 void shader_seen_note(const ShaderRec *r) {
     if (!shader_seen_on() || !r->vs || (r->kind == 'G' && !r->fs)) return;
     char line[2048];
@@ -196,13 +216,82 @@ void shader_seen_note(const ShaderRec *r) {
         if (!shader_seen_shipped(line)) LOG("[shader] record %s\n", line);
         if (q_n == q_cap) q_tab = realloc(q_tab, sizeof *q_tab * (q_cap = q_cap ? q_cap * 2 : 256));
         q_tab[q_n++] = strdup(line);
-        if (!writer_started) {
-            writer_started = true;
-            pthread_t t;
-            if (pthread_create(&t, NULL, writer, NULL) == 0) pthread_detach(t);
-            atexit(at_exit);
+        writer_wake();
+    }
+    pthread_mutex_unlock(&q_lock);
+}
+
+// ------------------------------------------------------------------ the shaders' code (cache/shader_code.bin)
+// Preparing a record needs its shaders' code. LAS's are found in the game files by hash (shader_prep.c: the BNSH
+// containers); DKCR's are inside Unity's compressed assets, out of reach, so the code of every shader in the list is
+// kept as well: the bytes the game handed over (code and its compiler constants, what the record's hash covers), from
+// the player's own game files, in the player's own data folder - as the SPIR-V and pipeline caches are. The next start
+// prepares the records from it (shader_prep_boot). Entries: hash (u64), size, constants offset, constants size, 0 (u32
+// each), then size bytes. Appended by the writer thread; a reader checks each entry against its hash, and the writer
+// cuts off a partly written last entry (a crash) before it appends.
+static HSet c_seen;       // (q_lock) queued by this process
+static struct CodeEnt { uint64_t hash; uint32_t size, coff, csize; uint8_t *bytes; } *c_tab;
+static size_t c_cap;      // (q_lock, with c_n)
+static HSet c_known;      // (f_lock) in the file
+static bool c_loaded;
+static uint64_t c_end;    // the file's size (its whole entries)
+
+static void code_load(void) {  // (f_lock held) the file's entries, once; a cut-off tail is dropped
+    if (c_loaded) return;
+    c_loaded = true;
+    FILE *f = fopen(SHADER_CODE_FILE, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint32_t hd[6];
+    while ((long)c_end + 24 <= n && fread(hd, 4, 6, f) == 6) {
+        uint64_t h = hd[0] | (uint64_t)hd[1] << 32, size = hd[2];
+        if (size > SHADER_CODE_ENTRY_MAX || (long)(c_end + 24 + size) > n || fseek(f, (long)size, SEEK_CUR)) break;
+        hs_add(&c_known, h);
+        c_end += 24 + size;
+    }
+    fclose(f);
+    if (n > (long)c_end && truncate(SHADER_CODE_FILE, (off_t)c_end) == 0)
+        LOG("[shader] code cache: dropped a cut-off entry (%ld bytes)\n", n - (long)c_end);
+}
+
+static void write_code(void) {  // (f_lock held)
+    pthread_mutex_lock(&q_lock);
+    struct CodeEnt *tab = c_tab;
+    size_t n = c_n;
+    c_tab = NULL, c_n = c_cap = 0;
+    pthread_mutex_unlock(&q_lock);
+    if (!n) return;
+    code_load();
+    FILE *f = NULL;
+    for (size_t i = 0; i < n; i++) {
+        struct CodeEnt *e = &tab[i];
+        if (!hs_has(&c_known, e->hash) && c_end + 24 + e->size <= SEEN_CODE_MAX) {
+            if (!f) { mkdir("cache", 0755); f = fopen(SHADER_CODE_FILE, "ab"); }
+            uint32_t hd[6] = {(uint32_t)e->hash, (uint32_t)(e->hash >> 32), e->size, e->coff, e->csize, 0};
+            if (f && fwrite(hd, 4, 6, f) == 6 && fwrite(e->bytes, 1, e->size, f) == e->size) {
+                hs_add(&c_known, e->hash);
+                c_end += 24 + e->size;
+            }
         }
-        pthread_cond_signal(&q_cond);
+        free(e->bytes);
+    }
+    free(tab);
+    if (f) fclose(f);
+}
+
+void shader_seen_code(const struct NvnShaderStage *s, uint64_t hash) {
+    if (!shader_seen_on() || !hash || !s->code_addr || !s->const_offset) return;
+    uint32_t size = s->const_offset + s->const_size;
+    if (size > SHADER_CODE_ENTRY_MAX) return;
+    pthread_mutex_lock(&q_lock);
+    if (hs_add(&c_seen, hash)) {
+        uint8_t *b = malloc(size);
+        memcpy(b, (const void *)(uintptr_t)s->code_addr, size);
+        if (c_n == c_cap) c_tab = realloc(c_tab, sizeof *c_tab * (c_cap = c_cap ? c_cap * 2 : 256));
+        c_tab[c_n++] = (struct CodeEnt){hash, size, s->const_offset, s->const_size, b};
+        writer_wake();
     }
     pthread_mutex_unlock(&q_lock);
 }

@@ -276,13 +276,16 @@ void shader_first_visit(const char *what, uint64_t a, uint64_t b, uint64_t id) {
 
 // ------------------------------------------------------------------ index of the game files' shaders
 // Every shader in the player's game files, by code hash: the BNSH containers (nn::gfx shader files) in the shader
-// archives (*.bfsha), the effects (*.ptcl) and the UI archives (*.arc). Only locations are kept (file, offset).
+// archives (*.bfsha), the effects (*.ptcl) and the UI archives (*.arc). Only locations are kept (file, offset). After
+// them, the shaders of the player's code cache (SHADER_CODE_FILE, shader_seen.c: idx_code).
 typedef struct { uint64_t hash; uint32_t file, off, size, const_offset, const_size; } IdxEnt;
 static IdxEnt *idx_tab;
 static size_t idx_cap, idx_n;
 typedef struct { char *path; uint8_t *mem; } IdxSrc;  // a game file, or (the main module's read-only data) memory
 static IdxSrc *idx_files;
 static int idx_nfiles;
+static size_t idx_n_game;    // entries from the game files (the rest: the code cache)
+static int idx_code_file = -1;  // the code cache's idx_files index
 
 static void idx_add(uint64_t h, uint32_t file, uint32_t off, uint32_t size, uint32_t coff, uint32_t csize) {
     if (!h) return;
@@ -312,6 +315,10 @@ static const IdxEnt *idx_find(uint64_t h) {
     for (size_t j = h & (idx_cap - 1); idx_tab[j].hash; j = (j + 1) & (idx_cap - 1))
         if (idx_tab[j].hash == h) return &idx_tab[j];
     return NULL;
+}
+static const IdxEnt *idx_find_game(uint64_t h) {  // (in the game files, not only in the code cache)
+    const IdxEnt *e = idx_find(h);
+    return e && (int)e->file != idx_code_file ? e : NULL;
 }
 
 static uint32_t rd32(const uint8_t *d, size_t o) { uint32_t v; memcpy(&v, d + o, 4); return v; }
@@ -448,6 +455,35 @@ static void idx_dir(const char *dir, int depth) {
     closedir(dd);
 }
 
+// The player's code cache (shader_seen.c): each whole entry whose bytes still give its hash
+static void idx_code(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    uint32_t file = (uint32_t)idx_nfiles, hd[6];
+    uint64_t off = 0;
+    uint8_t *buf = malloc(SHADER_CODE_ENTRY_MAX);
+    int bad = 0;
+    bool any = false;
+    while (buf && fread(hd, 4, 6, f) == 6) {
+        uint64_t h = hd[0] | (uint64_t)hd[1] << 32;
+        uint32_t size = hd[2], coff = hd[3], cs = hd[4];
+        if (size > SHADER_CODE_ENTRY_MAX || off + 24 + size > 0xFFFFFFFFu || fread(buf, 1, size, f) != size) break;
+        if (coff && coff <= size && cs <= size - coff && shader_code_hash(buf, size) == h) {
+            idx_add(h, file, (uint32_t)(off + 24), size, coff, cs);
+            any = true;
+        } else bad++;
+        off += 24 + size;
+    }
+    free(buf);
+    fclose(f);
+    if (bad) LOG("[shader] code cache: %d entries don't match their hash (skipped)\n", bad);
+    if (any) {
+        idx_files = realloc(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
+        idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL};
+        idx_code_file = (int)file;
+    }
+}
+
 // The shader's code (+ its constants), read from the game files; NULL: not there
 static uint8_t *blob_read(const IdxEnt *e, ShaderBlob *b, FILE **files) {
     uint8_t *d = calloc(1, (size_t)e->size + 0x100);  // (zero padding past the constants)
@@ -510,9 +546,10 @@ const char *shader_prep_shipped_list(void) { return shipped_list; }
 
 // The game files' shaders as one id (order-independent): another game version has another
 static uint64_t idx_game_id(void) {
-    uint64_t g = idx_n;
+    uint64_t g = idx_n_game;
     for (size_t i = 0; i < idx_cap; i++)
-        if (idx_tab[i].hash) g += (idx_tab[i].hash ^ (idx_tab[i].hash >> 31)) * 0x9E3779B97F4A7C15ull;
+        if (idx_tab[i].hash && (int)idx_tab[i].file != idx_code_file)
+            g += (idx_tab[i].hash ^ (idx_tab[i].hash >> 31)) * 0x9E3779B97F4A7C15ull;
     return g ? g : 1;
 }
 
@@ -523,8 +560,10 @@ static double ms_now(void) {
 }
 
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
+static _Atomic bool prep_started;  // (a run began in this process: shader_prep_boot)
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel) {
-    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;  // (one run at a time: the index, the translator)
+    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;  // (one run at a time: the index, renderer_prepare)
+    prep_started = true;
     pthread_mutex_lock(&one);
     bool ok = prep_run_locked(romfs, progress, cancel);
     pthread_mutex_unlock(&one);
@@ -550,14 +589,18 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     uint64_t seen_game;
     char *seen = shader_seen_read(&seen_game);  // (the player's own list: after the shipped one)
     if (progress) progress(0, 0);  // (the total once the game files are indexed)
-    if (!idx_n) {
+    static bool indexed;
+    if (!indexed) {
+        indexed = true;
         idx_dir(romfs, 0);
         char main_nso[1100];  // (<game files>/exefs/main, next to romfs/)
         snprintf(main_nso, sizeof main_nso, "%s/../exefs/main", romfs);
         idx_nso(main_nso);
+        idx_n_game = idx_n;
+        if (shader_seen_on()) idx_code(SHADER_CODE_FILE);
     }
     double t_idx = ms_now() - t0;
-    if (idx_n) {  // (the player's list of other game files - none yet, or an update: only what this game has)
+    if (idx_n_game) {  // (the player's list of other game files - none yet, or an update: only what this game has)
         uint64_t game = idx_game_id();
         char *keep = NULL;
         if (seen && seen_game != game) {
@@ -571,7 +614,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
                 ShaderRec r;
                 if (l >= sizeof one) continue;
                 memcpy(one, line, l), one[l] = 0;
-                if (!shader_rec_parse(one, &r) || !idx_find(r.vs) || (r.kind == 'G' && !idx_find(r.fs))) continue;
+                if (!shader_rec_parse(one, &r) || !idx_find_game(r.vs) || (r.kind == 'G' && !idx_find_game(r.fs))) continue;
                 memcpy(keep + n, line, l), n += l, keep[n++] = '\n';
             }
             free(seen);
@@ -581,10 +624,13 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         free(keep);
     }
     // The records this run prepares, counted first so the count the start screen shows is real: lines that parse,
-    // the player's own ones not in the shipped list, and only those whose shaders are in the game files
-    int nwork = 0, cap = 0, missing = 0, nshipped = 0;  // (work[0 .. nshipped): the shipped list's)
+    // the player's own ones not in the shipped list, and only those whose shaders are in the game files or the code
+    // cache. The shipped list is LAS's: with no shader of the game files indexed (DKCR's are in Unity's assets) it
+    // isn't this game's, and only the player's own list is prepared.
+    int nwork = 0, cap = 0, missing = 0, nshipped = 0, nocode = 0;  // (work[0 .. nshipped): the shipped list's)
     char **work = NULL;
-    for (int own = 0; own < 2; own++)  // the shipped list, then the player's own
+    bool other_game = !idx_n_game && !getenv("LARECOMP_SHADER_LIST");
+    for (int own = other_game; own < 2; own++)  // the shipped list, then the player's own
     for (char *line = own ? seen : list, *next; line && *line; line = next) {
         next = strchr(line, '\n');
         if (next) *next++ = 0;
@@ -592,7 +638,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         ShaderRec r;
         if (!shader_rec_parse(line, &r)) continue;
         if (own && !getenv("LARECOMP_SHADER_LIST") && shader_seen_shipped(line)) continue;  // (prepared already)
-        if (!idx_find(r.vs) || (r.kind == 'G' && !idx_find(r.fs))) { missing++; continue; }
+        if (!idx_find(r.vs) || (r.kind == 'G' && !idx_find(r.fs))) { *(own ? &nocode : &missing) += 1; continue; }
         if (nwork == cap) work = realloc(work, (size_t)(cap = cap ? cap * 2 : 1024) * sizeof *work);
         work[nwork++] = line;
         if (!own) nshipped = nwork;
@@ -631,13 +677,30 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     free(files);
     free(list);
     free(seen);
-    LOG("[shader] prepared %d + %d seen before, not found %d%s%s (%d failed; index %zu shaders in %.0f ms, total %.0f ms)\n",
-        prepared, prepared_seen, missing, cancel && *cancel ? ", " : "", cancel && *cancel ? "skipped" : "", failed, idx_n, t_idx, ms_now() - t0);
+    // (not found: the shipped list's records - LAS's game files lack their shaders; seen ones without their code: met
+    // before the code cache kept it, or past its size limit)
+    LOG("[shader] prepared %d + %d seen before, not found %d%s%s (%d failed, %d seen without their code; index %zu "
+        "shaders, %zu from the code cache, in %.0f ms; total %.0f ms)\n", prepared, prepared_seen, missing,
+        cancel && *cancel ? ", " : "", cancel && *cancel ? "skipped" : "", failed, nocode, idx_n, idx_n - idx_n_game, t_idx,
+        ms_now() - t0);
     return true;
+}
+
+static void *prep_boot_thread(void *arg) {
+    shader_prep_run(arg, NULL, NULL);
+    free(arg);
+    return NULL;
 }
 
 void shader_prep_boot(const char *romfs) {
     const char *e = getenv("LARECOMP_SHADER_PREP");
-    if (!e || !atoi(e)) return;
-    shader_prep_run(romfs, NULL, NULL);
+    if (e && *e) {
+        if (atoi(e)) shader_prep_run(romfs, NULL, NULL);
+        return;
+    }
+    if (!romfs || prep_started || !shader_seen_any()) return;
+    pthread_t t;
+    char *dir = strdup(romfs);
+    if (pthread_create(&t, NULL, prep_boot_thread, dir) == 0) pthread_detach(t);
+    else free(dir);
 }
