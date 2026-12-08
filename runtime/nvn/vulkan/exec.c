@@ -2216,7 +2216,7 @@ static uint64_t prog_content_key(uint64_t vh, uint64_t fh, const ShaderKey *vkey
 #define PROG_TAB 4096
 static struct { uint64_t key; Prog *prog; } prog_tab[PROG_TAB];
 
-static void prog_fp_check(Prog *p, NvnProgram *np) {  // (the lookups below are by code address: shader_prep.h)
+static void prog_fp_check(Prog *p, NvnProgram *np) {  // (the lookups below are by code address and hash: shader_prep.h)
     shader_fp_check(&p->fp[0], &np->stages[0], "vs");
     shader_fp_check(&p->fp[1], &np->stages[1], "fs");
 }
@@ -2235,10 +2235,11 @@ static bool key_memo_on(void) {
 
 static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey);
 static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
-    static struct { uint64_t code[2]; ShaderKey vkey; uint8_t rt[8]; uint32_t gen; Prog *prog; } m;
+    static struct { uint64_t code[2], hash[2]; ShaderKey vkey; uint8_t rt[8]; uint32_t gen; Prog *prog; } m;
     bool on = key_memo_on();
     if (on && m.prog && m.gen == key_gen && (np->stage_mask & 3) == 3 && m.code[0] == np->stages[0].code_addr &&
-        m.code[1] == np->stages[1].code_addr && !memcmp(&m.vkey, vkey, sizeof *vkey) && !memcmp(m.rt, fkey->rt_kind, 8)) {
+        m.code[1] == np->stages[1].code_addr && m.hash[0] == np->stages[0].hash && m.hash[1] == np->stages[1].hash &&
+        !memcmp(&m.vkey, vkey, sizeof *vkey) && !memcmp(m.rt, fkey->rt_kind, 8)) {
         prof_prog_memo++;
         prog_fp_check(m.prog, np);  // (as a table hit)
         return m.prog;
@@ -2246,6 +2247,7 @@ static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     Prog *p = get_program_(np, vkey, fkey);
     if (on && p) {
         m.code[0] = np->stages[0].code_addr; m.code[1] = np->stages[1].code_addr;
+        m.hash[0] = np->stages[0].hash; m.hash[1] = np->stages[1].hash;
         m.vkey = *vkey; memcpy(m.rt, fkey->rt_kind, 8); m.gen = key_gen; m.prog = p;
     }
     return p;
@@ -2254,7 +2256,13 @@ static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
 static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     if (!(np->stage_mask & 1) || !(np->stage_mask & 2)) return NULL;
     uint64_t h = 0xcbf29ce484222325ull;
-    for (int i = 0; i < 2; i++) { uint64_t a = np->stages[i].code_addr; for (int k = 0; k < 8; k++) { h ^= (a >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; } }
+    // by code address and the code's hash: the game loads other shaders at addresses it used before (1.0.0, in levels
+    // and on leaving them), and by address alone their draws got the old shaders' program - drawn with those shaders,
+    // in pipelines no prepared one matched
+    for (int i = 0; i < 2; i++) {
+        uint64_t a[2] = {np->stages[i].code_addr, np->stages[i].hash};
+        for (int j = 0; j < 2; j++) for (int k = 0; k < 8; k++) { h ^= (a[j] >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
+    }
     const uint8_t *vb = (const uint8_t *)vkey;
     for (size_t i = 0; i < sizeof *vkey; i++) { h ^= vb[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
@@ -6312,7 +6320,7 @@ static void build_compute(void *arg) {
     slow_build(t0, "pipeline cs", cp->code, 0);
 }
 
-static struct CsEnt { uint64_t addr; CsProg *cp; } g_cs_tab[256];  // compute programs by code address
+static struct CsEnt { uint64_t addr, hash; CsProg *cp; } g_cs_tab[256];  // compute programs by code address and hash
 
 static uint64_t cs_content_key(uint64_t code_hash, const uint32_t local[3]) {
     uint64_t h = code_hash;
@@ -6344,8 +6352,8 @@ static CsProg *compute_program(NvnProgram *np) {
     struct CsEnt *tab = g_cs_tab;
     int n = g_cs_n;
     for (int i = 0; i < n; i++)
-        if (tab[i].addr == ss->code_addr) {
-            shader_fp_check(&tab[i].cp->p.fp[0], ss, "cs");  // (keyed by code address: shader_prep.h)
+        if (tab[i].addr == ss->code_addr && tab[i].hash == ss->hash) {  // (as get_program_: addresses are reused)
+            shader_fp_check(&tab[i].cp->p.fp[0], ss, "cs");  // (shader_prep.h)
             return tab[i].cp;
         }
     uint32_t local[3];
@@ -6360,7 +6368,7 @@ static CsProg *compute_program(NvnProgram *np) {
     uint64_t ch = shader_stage_hash(ss);
     CsProg *cp = ch && prep_cs_n ? PREP_GET(prep_cs, cs_content_key(ch, local)) : NULL;  // prepared before the game
     if (cp) {
-        if (n < 256) { tab[n].addr = ss->code_addr; tab[n].cp = cp; g_cs_n = n + 1; }
+        if (n < 256) { tab[n].addr = ss->code_addr; tab[n].hash = ss->hash; tab[n].cp = cp; g_cs_n = n + 1; }
         shader_fp_check(&cp->p.fp[0], ss, "cs");
         return cp;
     }
@@ -6368,7 +6376,7 @@ static CsProg *compute_program(NvnProgram *np) {
     cp = calloc(1, sizeof *cp);
     shader_fp_check(&cp->p.fp[0], ss, "cs");  // (takes the fingerprint)
     cp->code = ss->code_addr;  // (for the build logs)
-    if (n < 256) { tab[n].addr = ss->code_addr; tab[n].cp = cp; g_cs_n = n + 1; }
+    if (n < 256) { tab[n].addr = ss->code_addr; tab[n].hash = ss->hash; tab[n].cp = cp; g_cs_n = n + 1; }
     memcpy(cp->local, local, sizeof local);
     if (!translate_compute(cp, (const uint8_t *)(uintptr_t)ss->code_addr, ss->const_offset ? ss->const_offset : 0x10000, ss->code_addr))
         return cp;

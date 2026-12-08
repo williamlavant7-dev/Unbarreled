@@ -6,6 +6,7 @@
 #include "../kernel.h"
 #include "nvn.h"
 #include "interp.h"
+#include "shader_prep.h"
 #include "rqueue.h"
 #include "../settings.h"
 
@@ -796,6 +797,7 @@ static void set_shaders(Cpu *c, int stride) {
         p->stages[stage].control = control;
         p->stages[stage].const_offset = *(const uint32_t *)(control + 0x700);
         p->stages[stage].const_size = *(const uint32_t *)(control + 0x6FC);
+        p->stages[stage].hash = shader_stage_hash(&p->stages[stage]);
         p->stage_mask |= 1u << stage;
     }
     RET(1);
