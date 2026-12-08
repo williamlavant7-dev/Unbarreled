@@ -5575,13 +5575,26 @@ static void gmir_reset(void) {
 #define VC_TAB 8192                   // entries (open addressing)
 #define VC_MAX_RANGE (64ull << 20)    // larger bound ranges: read in place
 #define VC_BUDGET (768ull << 20)      // device-local bytes kept; the least recently used go first
-typedef struct { uint64_t lo, hi, used_seq; uint32_t gen, epoch; VkBuffer buf; VmaAllocation mem; bool gpu; } VcEnt;
+typedef struct {
+    uint64_t lo, hi, used_seq; uint32_t gen, epoch; VkBuffer buf; VmaAllocation mem;
+    bool gpu_mid, gpu_edge, gpu_copied;  // (GPU-written bytes: in a page inside, in the first / last page; copied since)
+    uint32_t mid_seq, copied_seq;        // (the latest GPU write inside; the one the copy has)
+} VcEnt;
 static VcEnt vc_tab[VC_TAB];
 static uint32_t vc_pend[VC_TAB];  // entries the pending submission draws from (vc_flush brings them up to date)
 static int vc_npend;
 static uint32_t *vc_page_gen;  // per heap page: the generation of its last CPU write seen (vc_gen when observed)
-static uint8_t *vc_page_gpu;   // per heap page: written by the GPU
-static uint32_t vc_gen = 1, vc_epoch = 1;  // (epoch: bumped when pages turn GPU-written: entries check again)
+// Per heap page: the bytes the GPU writes in it, [lo, hi) from the page's start (hi 0: none), and the submission of the
+// latest write (seq, its low 32 bits). Bytes, not the page: a buffer the CPU writes can share its last page with one a
+// shader writes (DKCR's world map: a 3.5 MB vertex buffer ending 512 bytes before a compute shader's output - the
+// whole buffer read as the GPU's, and copied a draw since it crosses a heap chunk: 5 GB a second). The submission:
+// once it is done the bytes are what the GPU left there, and the game reuses such memory for other things (a compute
+// output in a 16 MB pool at frame 3286, a 3.3 MB vertex buffer at the same place 200 frames later), so the GPU's writes
+// keep a range out of the cache only until they are done (vcache_lookup).
+typedef struct { uint16_t lo, hi; uint32_t seq; } VcGpu;
+static VcGpu *vc_page_gpu;
+static bool vc_seq_after(uint32_t a, uint32_t b) { return (int32_t)(a - b) > 0; }
+static uint32_t vc_gen = 1, vc_epoch = 1;  // (epoch: bumped when the GPU-written bytes change: entries check again)
 static uint64_t vc_bytes;
 #define VC_DEAD 1024
 static struct { VkBuffer b; VmaAllocation m; uint64_t seq; } vc_dead[VC_DEAD];
@@ -5620,15 +5633,21 @@ static bool pt_init(void) {
     pt_state = n >= 0 && pg == VC_PAGE;
     if (!pt_state) { LOG("[vk] no page write tracking (%d, page %llu)\n", n, (unsigned long long)pg); return false; }
     vc_page_gen = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gen);
-    vc_page_gpu = calloc(HEAP_MAX / VC_PAGE, 1);
+    vc_page_gpu = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gpu);
     vc_page_gen[0] = ++vc_gen;  // (the probe took page 0's tracking)
     return true;
 }
 
+// Does the GPU write any of heap offsets [lo, hi) in page p?
+static bool vc_gpu_writes(uint64_t p, uint64_t lo, uint64_t hi) {
+    uint64_t at = p * VC_PAGE;
+    return vc_page_gpu[p].hi && at + vc_page_gpu[p].lo < hi && at + vc_page_gpu[p].hi > lo;
+}
+
 // Texture upload checks (textures.c): may guest memory [addr, addr + size) have changed since generation `since`?
-// 0: no CPU write since, 1: written, -1: unknown (no tracking, outside the heap, or pages the GPU writes).
+// 0: no CPU write since, 1: written, -1: unknown (no tracking, outside the heap, or bytes the GPU writes).
 // *now: the generation to pass next time.
-// (gpu_unknown: pages the GPU writes answer -1 - the upload checks; the storage write watch asks about the CPU alone)
+// (gpu_unknown: bytes the GPU writes answer -1 - the upload checks; the storage write watch asks about the CPU alone)
 static int pages_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now, bool gpu_unknown) {
     if (!size || addr < HEAP_BASE || addr - HEAP_BASE + size > HEAP_MAX || !pt_init()) return -1;
     uint64_t lo = (addr - HEAP_BASE) & ~(VC_PAGE - 1), hi = (addr - HEAP_BASE + size + VC_PAGE - 1) & ~(VC_PAGE - 1);
@@ -5642,7 +5661,7 @@ static int pages_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t 
     *now = g;
     int changed = 0;
     for (uint64_t p = lo / VC_PAGE; p < hi / VC_PAGE; p++) {
-        if (gpu_unknown && vc_page_gpu[p]) return -1;
+        if (gpu_unknown && vc_gpu_writes(p, addr - HEAP_BASE, addr - HEAP_BASE + size)) return -1;
         if (vc_page_gen[p] > since) changed = 1;
     }
     return changed;
@@ -5659,11 +5678,22 @@ static int pages_seen_written(uint64_t addr, uint64_t size, uint32_t since) {
     return 0;
 }
 
-// Heap pages [lo, hi) (offsets) written by the GPU: never cached from now on.
+// Heap offsets [lo, hi) the GPU writes in the submission being recorded: out of the cache until it is done.
 static void vc_mark_gpu(uint64_t lo, uint64_t hi) {
     if (!pt_init()) return;
-    for (uint64_t p = lo / VC_PAGE; p < (hi + VC_PAGE - 1) / VC_PAGE && p < HEAP_MAX / VC_PAGE; p++) vc_page_gpu[p] = 1;
-    vc_epoch++;
+    bool changed = false;
+    uint32_t seq = (uint32_t)vk_pending_seq();
+    for (uint64_t p = lo / VC_PAGE; p < (hi + VC_PAGE - 1) / VC_PAGE && p < HEAP_MAX / VC_PAGE; p++) {
+        uint64_t at = p * VC_PAGE;
+        uint16_t a = (uint16_t)((lo > at ? lo : at) - at), b = (uint16_t)((hi < at + VC_PAGE ? hi : at + VC_PAGE) - at);
+        VcGpu *g = &vc_page_gpu[p];
+        if (g->hi && g->lo <= a && g->hi >= b && g->seq == seq) continue;
+        if (!g->hi) g->lo = a, g->hi = b;
+        else g->lo = a < g->lo ? a : g->lo, g->hi = b > g->hi ? b : g->hi;
+        g->seq = seq;
+        changed = true;
+    }
+    if (changed) vc_epoch++;
 }
 
 // (non-coherent heap) the ranges a storing shader has bound: written back and invalidated when it is recorded and
@@ -5715,7 +5745,7 @@ static bool vcache_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceS
             vc_on = 0;
         }
     }
-    if (!vc_on || (!gmem_buf && !gc_lazy) || size > VC_MAX_RANGE) return false;
+    if (!vc_on || (!gmem_buf && !gc_lazy) || !size || size > VC_MAX_RANGE) return false;
     uint64_t lo = (addr - HEAP_BASE) & ~(VC_PAGE - 1), hi = (addr - HEAP_BASE + size + VC_PAGE - 1) & ~(VC_PAGE - 1);
     if (!gmem_covers(lo, hi - lo)) return false;
     uint64_t pend = vk_pending_seq();
@@ -5749,12 +5779,27 @@ static bool vcache_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceS
         e->lo = lo; e->hi = hi;
         vc_bytes += hi - lo;
     }
-    if (e->epoch != vc_epoch) {  // (pages turned GPU-written since: is this range one of them?)
-        e->gpu = false;
-        for (uint64_t p = lo / VC_PAGE; p < hi / VC_PAGE && !e->gpu; p++) e->gpu = vc_page_gpu[p];
+    uint64_t first = lo / VC_PAGE, last = hi / VC_PAGE - 1;
+    if (e->epoch != vc_epoch) {  // (pages the GPU wrote since: is this range one of them?)
+        e->gpu_mid = false;  // (a page inside: wholly in any range of these pages)
+        uint32_t now = (uint32_t)vk_pending_seq();
+        for (uint64_t p = first + 1; p < last && !(e->gpu_mid && e->mid_seq == now); p++)
+            if (vc_page_gpu[p].hi && (!e->gpu_mid || vc_seq_after(vc_page_gpu[p].seq, e->mid_seq)))
+                e->gpu_mid = true, e->mid_seq = vc_page_gpu[p].seq;
+        e->gpu_edge = vc_page_gpu[first].hi || vc_page_gpu[last].hi;  // (the first and last: this range's bytes, below)
         e->epoch = vc_epoch;
     }
-    if (e->gpu) { prof_vc_bypass++; return false; }
+    uint64_t a = addr - HEAP_BASE, b = a + size;
+    bool gpu = e->gpu_mid;
+    uint32_t seq = e->mid_seq;
+    for (int i = 0; i < 2 && e->gpu_edge; i++) {
+        uint64_t p = i ? last : first;
+        if (vc_gpu_writes(p, a, b) && (!gpu || vc_seq_after(vc_page_gpu[p].seq, seq))) gpu = true, seq = vc_page_gpu[p].seq;
+    }
+    if (gpu) {  // the GPU writes some of it: read in place until those writes are done, then copied whole again
+        if (vc_seq_after(seq, (uint32_t)vk_completed_seq())) { prof_vc_bypass++; return false; }
+        if (!e->gpu_copied || e->copied_seq != seq) e->gen = 0, e->gpu_copied = true, e->copied_seq = seq;
+    }
     if (e->used_seq != pend) {  // first use in this submission: brought up to date by vc_flush before it runs
         e->used_seq = pend;
         vc_pend[vc_npend++] = (uint32_t)(e - vc_tab);
@@ -5962,7 +6007,7 @@ void vk_exec_reset(void) {
     vc_npend = 0;
     vc_free_dead(true);
     vc_bytes = 0;
-    if (vc_page_gpu) memset(vc_page_gpu, 0, HEAP_MAX / VC_PAGE);
+    if (vc_page_gpu) memset(vc_page_gpu, 0, HEAP_MAX / VC_PAGE * sizeof *vc_page_gpu);
     vc_epoch++;
     snap_reset();  // (overlap: the storage copies' ring follows the heap, decided again once it is set up)
     st_defaults();
