@@ -260,7 +260,7 @@ static int vk_counter_mode(void) {
     return counter_mode;
 }
 
-// ---- frame pacing (runtime/nvn/pace.c): the game's 30 fps mode when frames don't fit 60, through these counters
+// ---- the timing counters' GPU times
 static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: its counters get their GPU times
     CounterQ *q = &cq[i];
     if (!q->n) return;
@@ -282,7 +282,7 @@ static void cq_resolve(int i) {  // (cq_lock held) submission slot i is done: it
                     atomic_store(&g_last_gpu_frame_ticks, gpu - cq_last_ticks);  // (an end counter 16 bytes after its start; under a second)
                 cq_last_out = q->out[k], cq_last_ticks = gpu;
             } else {
-                q->out[k][1] = pace_end_counter(k ? q->out[k - 1] : NULL, q->out[k], gpu);
+                q->out[k][1] = gpu;
             }
         }
         stat_counters_gpu += q->n;
@@ -1259,8 +1259,8 @@ const char *renderer_stats(void) {
             }
             prof_scan_calls = prof_scan_bytes = prof_scan_skipped = 0;
         }
-        snprintf(stats_text + n, sizeof stats_text - n, " | views created %llu | counters gpu %llu | pace %s, %llu frames over", (unsigned long long)prof_views_created,
-                 (unsigned long long)stat_counters_gpu, pace_is_slow() ? "30" : "60", (unsigned long long)pace_frames_over());
+        snprintf(stats_text + n, sizeof stats_text - n, " | views created %llu | counters gpu %llu | %llu frames over", (unsigned long long)prof_views_created,
+                 (unsigned long long)stat_counters_gpu, (unsigned long long)pace_frames_over());
         stat_counters_gpu = 0;
         {
             extern uint64_t prof_vc_hits, prof_vc_bypass, prof_vc_copied, prof_vc_queries, prof_vc_scan_pages, prof_vc_scan_ns;
@@ -9084,11 +9084,10 @@ static void exec_list(uint64_t handle, int depth) {
             if (!out) break;
             out[0] = 0;
             out[1] = mode == 1 ? frame_ts : mode == 3 ? SDL_GetTicksNS() : ns_to_gpu_ticks(plat_now_ns());  // (3 legacy: ns, the old bug)
-            static uint64_t *prev_out;  // (frame pacing: the pair's start)
+            static uint64_t *prev_out;  // (the pair's start)
             // (overlap) the game reads this pair before its GPU work is done: the end counter reports the latest
             // completed pair's GPU span after this pair's start (the frame before, as a frame-late measurement)
             if (mode == 2 && overlap_on() && prev_out && out - prev_out == 2) out[1] = prev_out[1] + atomic_load(&g_last_gpu_frame_ticks);
-            if (mode == 0 || mode == 2) out[1] = pace_end_counter(prev_out, out, out[1]);
             prev_out = out;
             {   // (test) LARECOMP_TEST_COUNTER_DELAY_MS=<ms>: stall the host after a frame's first counter - a slow CPU
                 static double delay = -1;

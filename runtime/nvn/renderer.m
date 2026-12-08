@@ -312,10 +312,10 @@ const char *renderer_stats(void) {
     struct task_vm_info vmi;
     mach_msg_type_number_t vn = TASK_VM_INFO_COUNT;
     uint64_t foot = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &vn) == KERN_SUCCESS ? vmi.phys_footprint : 0;
-    snprintf(stats_text, sizeof stats_text, "%llu draws, %llu skipped, %llu passes, %llu dispatches, %llu flushes, gpu %.0fms, wait %.0fms, compile %d/%.0fms, fbcopy %llu | tex %d (%.0f MB) views %d snaps %lu vcopy %llu/%.0fKB mem %.0f MB | waits fence %.0fms/%llu flush %.0fms/%llu all %.0fms/%llu | deferred: clears as load %llu, clear passes %llu | counters gpu %llu | pace %s, %llu frames over", stat_draws, stat_skipped,
+    snprintf(stats_text, sizeof stats_text, "%llu draws, %llu skipped, %llu passes, %llu dispatches, %llu flushes, gpu %.0fms, wait %.0fms, compile %d/%.0fms, fbcopy %llu | tex %d (%.0f MB) views %d snaps %lu vcopy %llu/%.0fKB mem %.0f MB | waits fence %.0fms/%llu flush %.0fms/%llu all %.0fms/%llu | deferred: clears as load %llu, clear passes %llu | counters gpu %llu | %llu frames over", stat_draws, stat_skipped,
              stat_passes, stat_dispatches, stat_flushes, stat_gpu_s * 1000.0, (double)stat_wait_ns / 1e6 * 125.0 / 3.0, stat_compiles, stat_compile_ms, stat_feedback_copies,
              g_tex_live, g_tex_live_bytes / 1048576.0, g_views_live, (unsigned long)(g_snap_copies ? g_snap_copies.count : 0), (unsigned long long)stat_vcopy, stat_vcopy_bytes / 1024.0, foot / 1048576.0, stat_wait_by[0] / 24e3, (unsigned long long)stat_wait_n[0], stat_wait_by[1] / 24e3, (unsigned long long)stat_wait_n[1], stat_wait_by[2] / 24e3, (unsigned long long)stat_wait_n[2], (unsigned long long)stat_clears_as_load, (unsigned long long)stat_clear_passes,
-             (unsigned long long)stat_counters_gpu, pace_is_slow() ? "30" : "60", (unsigned long long)pace_frames_over());
+             (unsigned long long)stat_counters_gpu, (unsigned long long)pace_frames_over());
     stat_counters_gpu = 0;
     hud_draws += stat_draws, hud_passes += stat_passes, hud_dispatches += stat_dispatches;  // (renderer_hud's totals)
     hud_compiles += stat_compiles, hud_compile_ms += stat_compile_ms;
@@ -579,7 +579,7 @@ static void counters_resolve(void) {
                     g_last_gpu_frame_ticks = ticks - last_ticks;
                 last_out = out, last_ticks = ticks;
             } else {
-                out[1] = pace_end_counter(ctr_pend[i].start, out, ticks);
+                out[1] = ticks;
             }
             stat_counters_gpu++;
         }
@@ -6181,13 +6181,13 @@ static void exec_list(uint64_t handle, int depth) {
             if (!out) break;
             static int gpu = -1;
             if (gpu < 0) gpu = !(getenv("LARECOMP_MTL_COUNTER") && !strcmp(getenv("LARECOMP_MTL_COUNTER"), "cpu"));
-            static uint64_t *prev_out;  // (frame pacing: the pair's start)
+            static uint64_t *prev_out;  // (the pair's start)
             out[0] = 0;
             uint64_t now_ticks = ns_to_gpu_ticks(plat_now_ns());
             // (overlap) the game reads this pair before its GPU work is done: the end counter reports the latest
             // completed pair's GPU span after this pair's start (the frame before, as a frame-late measurement)
             if (gpu && overlap_on() && prev_out && out - prev_out == 2) now_ticks = prev_out[1] + g_last_gpu_frame_ticks;
-            out[1] = pace_end_counter(prev_out, out, now_ticks);
+            out[1] = now_ticks;
             if (gpu && type == 0) {  // (type 0: timestamp) the GPU's time at this point, once it's done
                 renderer_submit();
                 pthread_mutex_lock(&ctr_lock);
