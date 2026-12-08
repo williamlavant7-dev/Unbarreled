@@ -608,12 +608,18 @@ void interp_present_gpu(double ms) {
 // M3 Max at 5120x1440, 800 draws a frame: the game thread waited for it, the frame pacer went to 30). And no more
 // in-betweens than the game's 60 gets (one at 120 Hz): at 30, three a frame kept the render thread too busy for the
 // game ever to get back to 60. LARECOMP_INTERP_GPU_BUDGET=0: all made.
+// spaced_ms (Vulkan): the render thread also waits between a frame's images, each 0.97 of an image period after the
+// one before (device.c ip_space), and the game's next present waits for it. Those waits are counted too: left out,
+// two in-betweens a frame at 240 Hz (11 ms of waits) fit next to a DKCR level's 4-12 ms of render thread time, and
+// the level ran at 45. Metal times its images on the display (0: no waits).
+// Both budgets are of the game's own 1/60 s, not its measured interval: a game the in-betweens had slowed measured a
+// longer one, the same in-betweens fit it, and the game stayed slowed.
 #define TRY_FRAMES 120   // (game frames) a try's length, and the window late frames are counted in
 #define TRY_LATE 4       // late game frames a try may have (the clock coming up)
 #define KEEP_LATE 2      // ... and kept in-betweens in any TRY_FRAMES (more: a stutter that shows)
 static _Atomic bool budget_reset;
 void interp_budget_reset(void) { atomic_store(&budget_reset, true); }
-int interp_gpu_allowed(int mids, double interval_ms) {
+int interp_gpu_allowed(int mids, double interval_ms, double spaced_ms) {
     static int budget_on = -1;
     if (budget_on < 0) { const char *e = getenv("LARECOMP_INTERP_GPU_BUDGET"); budget_on = !e || atoi(e); }
     if (mids <= 0 || !budget_on) return mids;
@@ -694,14 +700,17 @@ int interp_gpu_allowed(int mids, double interval_ms) {
     }
     extern double pace_gpu_frame_ms(void);
     double game = pace_gpu_frame_ms(), img = interp_image_gpu_ms();
-    double D = fmin(fmax(interval_ms, 16.667), 50);
+    const double D = 16.667;
     if (game < 0 || img <= 0) return mids;
     double frac = on ? 0.92 : 0.85;
     double left = frac * D - game - pres;
     int allowed = left > 0 ? (int)(left / img) : 0;
-    if (rcpu >= 0 && img_cpu_ms > 0) {  // (the render thread's)
-        double cleft = frac * D - rcpu;
-        int c = cleft > 0 ? (int)(cleft / img_cpu_ms) : 0;
+    if (rcpu >= 0 && img_cpu_ms > 0) {  // (the render thread's: its own time, then k in-betweens and k + 1 waits)
+        int c = 0;
+        for (int k = 1; k <= mids; k++) {
+            double per = 0.97 * spaced_ms / (k + 1);
+            if (rcpu + img_cpu_ms + (k - 1) * fmax(img_cpu_ms, per) + per <= frac * D) c = k;
+        }
         if (c < allowed) allowed = c;
     }
     if (allowed > mids) allowed = mids;

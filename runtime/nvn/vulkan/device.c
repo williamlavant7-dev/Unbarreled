@@ -1602,7 +1602,7 @@ static uint64_t ip_log_last;
 static uint64_t ip_last_present;
 // (stats, ip_log: where the window's presents fell short of the refresh rate - gaps over 1.5 refresh periods, waits
 // that overslept by over half a period, and in-betweens not made, by reason)
-enum { IP_NOT_ALLOWED, IP_LOCKED, IP_NO_HOLD, IP_NOT_PREPARED, IP_CAPPED, IP_NO_BLEND, IP_NO_GPU, IP_NREASONS };
+enum { IP_NOT_ALLOWED, IP_LOCKED, IP_NO_HOLD, IP_NOT_PREPARED, IP_CAPPED, IP_NO_BLEND, IP_NO_GPU, IP_GAVE_WAY, IP_NREASONS };
 static uint64_t ip_presents, ip_gaps, ip_overslept, ip_not_made[IP_NREASONS];
 static double ip_gap_max;
 static void ip_space(void) {
@@ -1630,7 +1630,7 @@ static void ip_log(void) {
     if (!ip_log_last) ip_log_last = now;
     if (now - ip_log_last < 2000000000ull) return;
     double dt = (now - ip_log_last) / 1e9;
-    static const char *why[IP_NREASONS] = {"cut", "busy", "no copy", "not prepared", "lower display rate", "no blend", "no GPU time"};
+    static const char *why[IP_NREASONS] = {"cut", "busy", "no copy", "not prepared", "lower display rate", "no blend", "no GPU time", "game waiting"};
     char nm[200] = "";
     int o = 0;
     for (int i = 0; i < IP_NREASONS; i++)
@@ -1724,24 +1724,36 @@ static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
     mids_last = mids;
     // The GPU's time goes to the game's frames first (as on Metal): in-betweens only in what a game frame leaves of its
     // interval (interp.c interp_gpu_allowed; the in-betweens' submissions aren't counted in the game's time, exec.c).
-    // Fewer than the refresh rate wants: evenly spaced, each shown longer.
-    int allowed = interp_gpu_allowed(mids, interval_ns / 1e6);
+    // Fewer than the refresh rate wants: evenly spaced, each shown longer. (spaced_ms: the time a frame's images are
+    // spaced over, ip_space's waits on this thread, which the budget counts too.)
+    int allowed = interp_gpu_allowed(mids, interval_ns / 1e6, (mids + 1) * 1000.0 / hz);
     for (int m = allowed; m < mids; m++) interp_note_no_gpu();
     if (allowed < 1) { ip_not_made[IP_NO_GPU]++; ip_hz = 0; return 0; }
     ip_hz = hz * (allowed + 1) / (mids + 1);  // (presents spaced for the images made)
     if (!interp_replays_allowed(frame, total_frames, now)) { ip_not_made[IP_NOT_ALLOWED]++; return 0; }
     if (!interp_replay_lock()) { ip_not_made[IP_LOCKED]++; return 0; }
+    static int give_way = -1;  // LARECOMP_INTERP_GIVE_WAY=0: made anyway (research)
+    if (give_way < 0) { const char *e = getenv("LARECOMP_INTERP_GIVE_WAY"); give_way = !e || atoi(e); }
     int made = 0;
+    bool gave_way = false;
     if (ip_hold(b, false)) {
         extern void renderer_interp_replay(void);
         for (int m = 1; m <= allowed; m++) {
+            // The game's own frames come first (as on Metal): once a game thread waits for this thread - its next
+            // present waits for this one to finish - the rest of this frame's in-betweens are left out. Made anyway,
+            // each held the game back by its replay and one more image period.
+            if (give_way && rq_game_waiting()) {
+                for (; m <= allowed; m++) interp_note_given_way();
+                gave_way = true;
+                break;
+            }
             if (!interp_prepare((float)m / (float)(allowed + 1))) break;
             renderer_interp_replay();
             ip_present_mid(b);
             made++;
         }
         ip_hold(b, true);
-        if (!made) ip_not_made[IP_NOT_PREPARED]++;
+        if (!made) ip_not_made[gave_way ? IP_GAVE_WAY : IP_NOT_PREPARED]++;
     } else ip_not_made[IP_NO_HOLD]++;
     interp_replay_unlock();
     return made;
