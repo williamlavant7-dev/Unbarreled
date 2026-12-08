@@ -4,13 +4,16 @@
 //
 // What ships is only a list of variant records (runtime/nvn/shader_variants.txt): pipeline / compute state in NVN terms
 // (formats, vertex layout, blend state, ...) plus each shader's identity as a one-way hash of its code bytes. No
-// shader code ships in any form: the code is found by that hash in the player's own game files (the BNSH shader
-// containers in the romfs' shader archives, effects and UI archives, and in the main module's data), and each backend
-// builds the variants on the player's machine through the same code its draws use. The objects are kept for the game,
-// which finds them by content at first use (code addresses differ from run to run). Anything the list misses still
-// compiles at first use (asynchronously, as before) and is logged as a first visit.
+// shader code ships in any form: the code is found by that hash in the player's own game files (DKCR: Unity's Shader
+// and ComputeShader objects in romfs/Data; LAS: the BNSH shader containers in the romfs' shader archives, effects and
+// UI archives, and in the main module's data), and each backend builds the variants on the player's machine through
+// the same code its draws use. The objects are kept for the game, which finds them by content at first use (code
+// addresses differ from run to run). Anything the list misses still compiles at first use (asynchronously, as before)
+// and is logged as a first visit.
 //
-// The start screen runs it once the game files are set up or updated (runtime/ui/launcher.mm: a progress bar and
+// DKCR's files skip the start screen: the game's GPU device setup runs it (shader_prep_boot) - before the game's first
+// frame on a first start, with "Preparing shaders" and a bar on the window, and in the background on later starts.
+// LAS's start screen runs it once the game files are set up or updated (runtime/ui/launcher.mm: a progress bar and
 // Skip), and on every later start in the background (warm system shader caches: well under a second here); a PLAY
 // before that is done shows the same bar. One run at a time. Later
 // (phase 2): a Metal binary archive and periodic Vulkan pipeline cache saves (renderer_prepare_end), and a tag that
@@ -78,8 +81,8 @@ void shader_rec_note(const ShaderRec *r);
 // shader_rec_note, written by a background thread in batches and at exit; at most 20000 records), and the next
 // preparation does them after the shipped list ("[shader] prepared N + M seen before"), so a shader met once is
 // ready from the second run on. LARECOMP_SHADER_SEEN=0 turns it off (nothing recorded, nothing prepared from it).
-// The records' shaders are kept too (cache/shader_code.bin, shader_seen_code): for a game whose shaders preparation
-// can't find in its files (DKCR: Unity's compressed assets) that is where their code comes from.
+// The records' shaders are kept too (cache/shader_code.bin, shader_seen_code): where their code comes from when the
+// game files' index has it nowhere.
 bool shader_seen_on(void);
 bool shader_seen_any(void);  // the player's list has records (there is something to prepare)
 void shader_seen_note(const ShaderRec *r);
@@ -118,6 +121,9 @@ bool renderer_prepare_begin(void);
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vs, const ShaderBlob *fs);
 int renderer_prepare_pending(void);
 void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cache)
+void renderer_cache_tag(char *out, size_t n);  // its shader caches' tag (shader_cache_tag), once the GPU device is made
+// A window frame of black and the overlay only (menu_status): the game's thread, before the game's first present
+void renderer_status_frame(void);
 
 // Prepares every record of the shipped list (LARECOMP_SHADER_LIST=<file>: that list instead) from the game files in
 // romfs (the extracted romfs folder), then the player's own list (shader_seen_*). progress(done, total) is called now
@@ -126,11 +132,12 @@ void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cac
 // "[shader] prepared N + M seen before, not found K". Returns false
 // when it couldn't start (no list, no GPU device).
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
-// At game start (runtime/nvn/objects.c, the GPU device made): when no preparation ran in this process (the start
-// screen runs it for LAS; DKCR's files start the game without it) and the player's list has records, the same in the
-// background while the game boots - what a player met in earlier sessions is built before the game needs it, and builds
-// the game asks for go first (vulkan/exec.c). LARECOMP_SHADER_PREP=1 (tests): before the game's first frame instead;
-// =0: none.
+// At game start (runtime/nvn/objects.c, the GPU device made), when no preparation ran in this process (the start
+// screen runs it for LAS; DKCR's files start the game without it): on a first start - no cache/shader_prep.tag for
+// this shipped list, build, GPU and driver - before the game's first frame, the window showing the progress
+// (renderer_status_frame), so no draw of the first session waits on a build; on later starts in the background while
+// the game boots, where builds the game asks for go first (vulkan/exec.c). LARECOMP_SHADER_PREP=1 (tests): always
+// before the first frame; =0: none.
 void shader_prep_boot(const char *romfs);
 
 // ---- the shader caches' tag (Metal binary archive, Vulkan pipeline cache): this build, the translator, the prepared

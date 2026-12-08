@@ -331,6 +331,8 @@ static void pipeline_cache_tag(char *out, size_t n) {
     shader_cache_tag(out, n, gpu);
 }
 
+void renderer_cache_tag(char *out, size_t n) { pipeline_cache_tag(out, n); }  // (shader_prep.h)
+
 static void *pipeline_cache_saver(void *a) {  // every 3 minutes, when it grew
     (void)a;
     for (;;) {
@@ -1491,6 +1493,17 @@ void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h) 
     if (!s || !SDL_SavePNG(s, path)) LOG("[vk] saving %s failed: %s\n", path, SDL_GetError());
     else LOG("[vk] saved %s (%ux%u)\n", path, w, h);
     SDL_DestroySurface(s);
+}
+
+// Before the game's first present (shader_prep_boot, on the game's thread): nothing is queued for the render thread
+// yet, so the window image is made here as the render thread would.
+void renderer_status_frame(void) {
+    static const float black[4] = {0, 0, 0, 1};
+    static int n;  // LARECOMP_STATUS_SHOT=<png> (test): the 40th such frame (~2 s in) saved there
+    const char *shot = getenv("LARECOMP_STATUS_SHOT");
+    if (!vk_frame_begin(black)) return;
+    menu_render((void *)vk_cmd(), g_vk.sc_extent.width, g_vk.sc_extent.height);
+    vk_frame_end(shot && ++n == 40 ? shot : NULL);
 }
 
 // ================================================================== game presentation (metal.m backend_present)

@@ -48,12 +48,14 @@ The game draws through NVN, the Switch's GPU API, with shaders compiled for the 
 4. **Shaders** (`runtime/nvn/maxwell/translate.c`): the translator turns Maxwell shader code into GLSL for Vulkan.
    It's the most delicate part of the renderer: most GPU-specific bugs end up here.
 5. **Shader preparation** (`runtime/nvn/shader_prep.c`, `shader_seen.c`): shader variants are translated and built
-   into pipelines before the game needs them, so there are fewer compile hitches and less pop-in. The shipped list
-   (`shader_variants.txt`, records only, never shader code) is Link's Awakening's: its shaders are found in that
-   game's files. DKCR's shaders sit in Unity's compressed assets, so for DKCR only the player's own list is
-   prepared: every variant the game built in earlier sessions (`cache/shader_seen.txt`), with the code the game
-   handed over kept next to it (`cache/shader_code.bin`). That runs in the background while the game boots, on the
-   build workers' low-priority queue.
+   into pipelines before the game needs them, so a first visit anywhere has no compile hitch or pop-in. The shipped
+   list (`shader_variants.txt`) holds records only, never shader code: each variant's pipeline state and its
+   shaders' hashes, from play sessions of both releases (1.0.0 and 1.1.0 share few shaders). The code is found by
+   hash in the player's own game files: Unity's Shader objects (LZ4 blocks) and ComputeShader objects in
+   `romfs/Data`. After the shipped list come the variants this player met that it lacks
+   (`cache/shader_seen.txt`, their code kept in `cache/shader_code.bin`). A first start (or a new build, GPU or
+   driver) prepares before the game's first frame, with "Preparing shaders" and a bar on the black window; later
+   starts load from the caches in the background while the game boots, on the build workers' low-priority queue.
 6. **Texture replacements** (`runtime/nvn/texpatch.c`): the game's button prompt sheets are recognised by size,
    format and hash and redrawn in the chosen style (Xbox, PlayStation, Nintendo).
 7. **Output** (`output_scale.c`, `pace.c`): resolution, AMD FSR 1, SMAA, and frame pacing.

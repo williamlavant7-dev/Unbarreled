@@ -2086,8 +2086,27 @@ static void perf_overlay(float scale) {
 }
 
 // Whether menu_render draws anything: the menu, the keyboard, an overlay (FPS, the touch controls).
+// Before the game's first frame (a first start's shader preparation: shader_prep_boot): "Preparing shaders" and a bar
+// in the middle of the black window. done < 0: not shown.
+static std::atomic<int> g_status_done{-1}, g_status_total{0};
+extern "C" void menu_status(int done, int total) { g_status_total = total, g_status_done = done; }
+static void status_draw(float scale) {
+    int done = g_status_done.load(), total = g_status_total.load();
+    ImGuiIO &io = ImGui::GetIO();
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *font = g_font_big ? g_font_big : ImGui::GetFont();
+    float fs = ImGui::GetFontSize() * 1.2f, cx = io.DisplaySize.x * 0.5f, cy = io.DisplaySize.y * 0.5f;
+    const char *t = L("Preparing shaders");
+    ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, t);
+    dl->AddText(font, fs, ImVec2(cx - ts.x * 0.5f, cy - ts.y - 14 * scale), IM_COL32(255, 255, 255, 255), t);
+    float w = fminf(io.DisplaySize.x * 0.5f, 720 * scale), h = 10 * scale, f = total > 0 ? (float)done / (float)total : 0;
+    ImVec2 a(cx - w * 0.5f, cy + 10 * scale), b(cx + w * 0.5f, cy + 10 * scale + h);
+    dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 48), h * 0.5f);
+    if (f > 0) dl->AddRectFilled(a, ImVec2(a.x + w * fminf(f, 1.0f), b.y), IM_COL32(255, 255, 255, 230), h * 0.5f);
+}
+
 static bool render_needed(bool open, bool kbd, bool touch) {
-    return open || kbd || g_settings.show_fps || touch;
+    return open || kbd || g_settings.show_fps || touch || g_status_done.load() >= 0;
 }
 
 #ifdef __APPLE__
@@ -2137,7 +2156,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         fps_note(now, io.DeltaTime);
         // (only the FPS counter; input only reaches ImGui while the menu or the name entry is up)
         // (not the advanced overlay: it changes every frame)
-        if (!open && !kbd && !touch && !(g_settings.show_fps && g_settings.fps_advanced)) {
+        if (!open && !kbd && !touch && !(g_settings.show_fps && g_settings.fps_advanced) && g_status_done.load() < 0) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
@@ -2223,6 +2242,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         if (g_settings.fps_advanced) perf_overlay(scale);
         else fps_box(scale);
     }
+
+    if (g_status_done.load() >= 0) status_draw(scale);
 
     if (touch) touch_draw(ImGui::GetBackgroundDrawList(), io.DisplaySize.x, io.DisplaySize.y, g_font_big ? g_font_big : ImGui::GetFont(),
                           g_menu_font_big ? g_menu_font_big : ImGui::GetFont());

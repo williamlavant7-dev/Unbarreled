@@ -275,10 +275,15 @@ void shader_first_visit(const char *what, uint64_t a, uint64_t b, uint64_t id) {
 }
 
 // ------------------------------------------------------------------ index of the game files' shaders
-// Every shader in the player's game files, by code hash: the BNSH containers (nn::gfx shader files) in the shader
-// archives (*.bfsha), the effects (*.ptcl) and the UI archives (*.arc). Only locations are kept (file, offset). After
-// them, the shaders of the player's code cache (SHADER_CODE_FILE, shader_seen.c: idx_code).
-typedef struct { uint64_t hash; uint32_t file, off, size, const_offset, const_size; } IdxEnt;
+// Every shader in the player's game files, by code hash: Unity's Shader and ComputeShader objects (DKCR: idx_unity),
+// and the BNSH containers (nn::gfx shader files) in the shader archives (*.bfsha), the effects (*.ptcl) and the UI
+// archives (*.arc). Only locations are kept (file, offset; in an LZ4 block: the block's too). After them, the shaders
+// of the player's code cache (SHADER_CODE_FILE, shader_seen.c: idx_code).
+typedef struct {
+    uint64_t hash;
+    uint32_t file, off, size, const_offset, const_size;
+    uint32_t zoff, zsize, zdec;  // zsize != 0: off is in the LZ4 block of zsize bytes at zoff, zdec bytes decompressed
+} IdxEnt;
 static IdxEnt *idx_tab;
 static size_t idx_cap, idx_n;
 typedef struct { char *path; uint8_t *mem; } IdxSrc;  // a game file, or (the main module's read-only data) memory
@@ -287,7 +292,8 @@ static int idx_nfiles;
 static size_t idx_n_game;    // entries from the game files (the rest: the code cache)
 static int idx_code_file = -1;  // the code cache's idx_files index
 
-static void idx_add(uint64_t h, uint32_t file, uint32_t off, uint32_t size, uint32_t coff, uint32_t csize) {
+static void idx_add(IdxEnt e) {
+    uint64_t h = e.hash;
     if (!h) return;
     if (idx_n * 2 >= idx_cap) {
         size_t cap = idx_cap ? idx_cap * 2 : 16384;
@@ -306,7 +312,7 @@ static void idx_add(uint64_t h, uint32_t file, uint32_t off, uint32_t size, uint
         if (idx_tab[j].hash == h) return;
         j = (j + 1) & (idx_cap - 1);
     }
-    idx_tab[j] = (IdxEnt){h, file, off, size, coff, csize};
+    idx_tab[j] = e;
     idx_n++;
 }
 
@@ -376,7 +382,7 @@ static void idx_bnsh(const uint8_t *d, size_t n, size_t b, uint32_t file) {
             if (!coff || coff > csz || cs > csz - coff) continue;
             uint32_t len = coff + cs;
             if (!off_add(b + pcode)) continue;  // (variations share code: hash each once)
-            idx_add(shader_code_hash(d + b + pcode, len), file, (uint32_t)(b + pcode), len, coff, cs);
+            idx_add((IdxEnt){shader_code_hash(d + b + pcode, len), file, (uint32_t)(b + pcode), len, coff, cs});
         }
     }
 }
@@ -455,6 +461,157 @@ static void idx_dir(const char *dir, int depth) {
     closedir(dd);
 }
 
+// ---- Unity's serialized files (DKCR: romfs/Data/*.assets, level*, Resources/*; version 22, no type trees).
+// A shader stage in them is laid out as the game hands it to NVN: a control section (magic 0x98761234, 0x880 bytes)
+// and right after it the code (magic 0x12345678, compute 0x12345679), with the constants' offset at control + 0x700
+// and their size at + 0x6FC (the fields set_shaders reads). Shader objects keep their stages in LZ4 blocks, one or more
+// per platform; ComputeShader objects keep them as they are.
+enum { U_CTL_MAGIC = 0x98761234, U_CODE = 0x880, U_SHADER = 48, U_COMPUTE = 72 };
+
+static uint32_t be32(const uint8_t *d) { return (uint32_t)d[0] << 24 | (uint32_t)d[1] << 16 | (uint32_t)d[2] << 8 | d[3]; }
+
+// The stages in b[0..n): a decompressed block (z: the block, file offsets) or an object's bytes (base: their file offset)
+static int unity_stages(const uint8_t *b, size_t n, uint32_t file, uint32_t base, const IdxEnt *z) {
+    int found = 0;
+    for (size_t i = 0; i + U_CODE + 4 <= n; i += 4) {
+        if (rd32(b, i) != U_CTL_MAGIC) continue;
+        uint32_t magic = rd32(b, i + U_CODE);
+        if (magic != 0x12345678 && magic != 0x12345679) continue;
+        size_t c = i + U_CODE, room = n - c;
+        uint32_t coff = rd32(b, i + 0x700), cs = rd32(b, i + 0x6FC);
+        if (!coff || coff > room || cs > room - coff) continue;
+        uint32_t len = coff + cs;
+        idx_add((IdxEnt){shader_code_hash(b + c, len), file, z ? (uint32_t)c : base + (uint32_t)c, len, coff, cs,
+                         z ? z->zoff : 0, z ? z->zsize : 0, z ? z->zdec : 0});
+        found++;
+    }
+    return found;
+}
+
+// A Shader object's blocks: platform count, then per platform the blocks' offsets, then (count again) their compressed
+// lengths, then (count again) their decompressed lengths - each a u32 count and u32 values - then the blocks' bytes (u32
+// length). What comes before them varies with the shader, so they are found by that shape.
+typedef struct { uint32_t np, k[4]; size_t offs[4], cl[4], dl[4], bytes; uint32_t len; } UBlocks;
+static bool unity_blocks(const uint8_t *d, size_t n, UBlocks *t) {
+    for (size_t p = 0; p + 16 <= n; p += 4) {
+        uint32_t np = rd32(d, p);
+        if (np < 1 || np > 4) continue;
+        size_t q = p + 4, *tab[3] = {t->offs, t->cl, t->dl};
+        bool ok = true;
+        for (int s = 0; s < 3 && ok; s++) {
+            if (s && (q + 4 > n || rd32(d, q) != np)) { ok = false; break; }
+            if (s) q += 4;
+            for (uint32_t j = 0; j < np && ok; j++) {
+                uint32_t k = q + 4 <= n ? rd32(d, q) : 0;
+                q += 4;
+                if (k < 1 || k > 4096 || (s && k != t->k[j]) || q + 4ull * k > n) ok = false;
+                else t->k[j] = k, tab[s][j] = q, q += 4ull * k;
+            }
+        }
+        if (!ok || q + 4 > n) continue;
+        uint32_t len = rd32(d, q);
+        uint64_t sum = 0;
+        for (uint32_t j = 0; j < np; j++)
+            for (uint32_t i = 0; i < t->k[j]; i++) sum += rd32(d, t->cl[j] + 4 * i);
+        if (len != sum || rd32(d, t->offs[0]) != 0 || len > n - q - 4) continue;
+        t->np = np, t->bytes = q + 4, t->len = len;
+        return true;
+    }
+    return false;
+}
+
+static int unity_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    uint8_t h[48], *meta = NULL, *obj = NULL, *dec = NULL;
+    size_t obj_cap = 0, dec_cap = 0;
+    int found = 0;
+    fseek(f, 0, SEEK_END);
+    long fsize = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    // header (big-endian): version at 8, little-endian data at 16, metadata size at 20, file size at 24, data at 32
+    uint32_t msize = fread(h, 1, 48, f) == 48 ? be32(h + 20) : 0;
+    uint64_t doff = (uint64_t)be32(h + 32) << 32 | be32(h + 36);
+    bool ok = msize && be32(h + 8) >= 22 && be32(h + 8) < 64 && h[16] == 0 && fsize > 0 && fsize < 0x7FFFFFFF &&
+              ((uint64_t)be32(h + 24) << 32 | be32(h + 28)) == (uint64_t)fsize && msize < (64u << 20) &&
+              48 + (uint64_t)msize <= doff && doff <= (uint64_t)fsize;
+    if (ok) ok = (meta = malloc(msize)) && fread(meta, 1, msize, f) == msize;
+    // metadata: the Unity version (text), platform, type trees (none here), the types, the objects
+    size_t o = 0, m = msize;
+    int32_t types[4096];
+    uint32_t ntypes = 0, nobj = 0;
+    if (ok) {
+        while (o < m && meta[o]) o++;
+        ok = o + 10 <= m && meta[o + 5] == 0;  // (NUL, platform, no type trees)
+        o += 6;
+    }
+    if (ok) ntypes = rd32(meta, o), o += 4, ok = ntypes <= 4096;
+    for (uint32_t i = 0; ok && i < ntypes; i++) {  // class id, stripped, script type index, [script id], type hash
+        ok = o + 7 + 16 <= m;
+        if (!ok) break;
+        types[i] = (int32_t)rd32(meta, o);
+        o += 7 + (types[i] == 114 ? 16 : 0) + 16;  // (114: MonoBehaviour)
+        ok = o <= m;
+    }
+    if (ok && o + 4 <= m) nobj = rd32(meta, o), o += 4;
+    uint32_t file = (uint32_t)idx_nfiles;
+    for (uint32_t i = 0; ok && i < nobj; i++) {  // path id (8), start (8, from the data), size, type index
+        o = (o + 3) & ~(size_t)3;
+        if (o + 24 > m) break;
+        uint64_t start = doff + rd64(meta, o + 8);
+        uint32_t size = rd32(meta, o + 16), ti = rd32(meta, o + 20);
+        o += 24;
+        if (ti >= ntypes || (types[ti] != U_SHADER && types[ti] != U_COMPUTE)) continue;
+        if (!size || start + size > (uint64_t)fsize) continue;
+        if (size > obj_cap) free(obj), obj = malloc((obj_cap = size) + 16);  // (+16: rt_lz4_decompress reads a byte or two
+                                                                             //  past a damaged block)
+        if (!obj || fseek(f, (long)start, SEEK_SET) || fread(obj, 1, size, f) != size) continue;
+        UBlocks t;
+        if (types[ti] == U_COMPUTE || !unity_blocks(obj, size, &t)) {  // (raw)
+            found += unity_stages(obj, size, file, (uint32_t)start, NULL);
+            continue;
+        }
+        for (uint32_t j = 0; j < t.np; j++)
+            for (uint32_t k = 0; k < t.k[j]; k++) {
+                uint32_t bo = rd32(obj, t.offs[j] + 4 * k), cl = rd32(obj, t.cl[j] + 4 * k), dl = rd32(obj, t.dl[j] + 4 * k);
+                if (bo > t.len || cl > t.len - bo) continue;
+                uint32_t at = (uint32_t)(start + t.bytes + bo);
+                if (cl == dl) { found += unity_stages(obj + t.bytes + bo, cl, file, at, NULL); continue; }
+                if (dl > (256u << 20)) continue;
+                if (dl > dec_cap) free(dec), dec = malloc(dec_cap = dl);
+                if (!dec || rt_lz4_decompress(obj + t.bytes + bo, cl, dec, dl) != dl) continue;
+                IdxEnt z = {.zoff = at, .zsize = cl, .zdec = dl};
+                found += unity_stages(dec, dl, file, 0, &z);
+            }
+    }
+    if (found) {
+        idx_files = realloc(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
+        idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL};
+    }
+    free(meta), free(obj), free(dec);
+    fclose(f);
+    return found;
+}
+
+// romfs/Data and Data/Resources: every file that reads as a serialized file (the header checks out); others, as the
+// streamed resources (*.resS), fail the header check after 48 bytes
+static void idx_unity(const char *romfs) {
+    for (int sub = 0; sub < 2; sub++) {
+        char dir[1100];
+        snprintf(dir, sizeof dir, "%s/Data%s", romfs, sub ? "/Resources" : "");
+        DIR *dd = opendir(dir);
+        if (!dd) return;
+        for (struct dirent *e; (e = readdir(dd));) {
+            if (e->d_name[0] == '.') continue;
+            char p[1400];
+            snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+            struct stat sb;
+            if (stat(p, &sb) == 0 && S_ISREG(sb.st_mode)) unity_file(p);
+        }
+        closedir(dd);
+    }
+}
+
 // The player's code cache (shader_seen.c): each whole entry whose bytes still give its hash
 static void idx_code(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -469,7 +626,7 @@ static void idx_code(const char *path) {
         uint32_t size = hd[2], coff = hd[3], cs = hd[4];
         if (size > SHADER_CODE_ENTRY_MAX || off + 24 + size > 0xFFFFFFFFu || fread(buf, 1, size, f) != size) break;
         if (coff && coff <= size && cs <= size - coff && shader_code_hash(buf, size) == h) {
-            idx_add(h, file, (uint32_t)(off + 24), size, coff, cs);
+            idx_add((IdxEnt){h, file, (uint32_t)(off + 24), size, coff, cs});
             any = true;
         } else bad++;
         off += 24 + size;
@@ -484,6 +641,26 @@ static void idx_code(const char *path) {
     }
 }
 
+// LZ4 blocks decompressed for blob_read: the last few (records in a row often have their shaders in one)
+static struct { uint32_t file, zoff; uint8_t *d; } zc[4];
+static unsigned zc_next;
+static const uint8_t *zblock(const IdxEnt *e, FILE *f) {
+    for (int i = 0; i < 4; i++)
+        if (zc[i].d && zc[i].file == e->file && zc[i].zoff == e->zoff) return zc[i].d;
+    uint8_t *src = malloc((size_t)e->zsize + 16), *d = malloc(e->zdec);
+    bool ok = src && d && !fseek(f, (long)e->zoff, SEEK_SET) && fread(src, 1, e->zsize, f) == e->zsize &&
+              rt_lz4_decompress(src, e->zsize, d, e->zdec) == e->zdec;
+    free(src);
+    if (!ok) { free(d); return NULL; }
+    unsigned i = zc_next++ & 3;
+    free(zc[i].d);
+    zc[i].file = e->file, zc[i].zoff = e->zoff, zc[i].d = d;
+    return d;
+}
+static void zc_clear(void) {
+    for (int i = 0; i < 4; i++) free(zc[i].d), zc[i].d = NULL;
+}
+
 // The shader's code (+ its constants), read from the game files; NULL: not there
 static uint8_t *blob_read(const IdxEnt *e, ShaderBlob *b, FILE **files) {
     uint8_t *d = calloc(1, (size_t)e->size + 0x100);  // (zero padding past the constants)
@@ -491,7 +668,11 @@ static uint8_t *blob_read(const IdxEnt *e, ShaderBlob *b, FILE **files) {
     else {
         FILE **f = &files[e->file];
         if (!*f && !(*f = fopen(idx_files[e->file].path, "rb"))) { free(d); return NULL; }
-        if (fseek(*f, (long)e->off, SEEK_SET) || fread(d, 1, e->size, *f) != e->size) { free(d); return NULL; }
+        if (e->zsize) {
+            const uint8_t *z = zblock(e, *f);
+            if (!z || e->off > e->zdec || e->size > e->zdec - e->off) { free(d); return NULL; }
+            memcpy(d, z + e->off, e->size);
+        } else if (fseek(*f, (long)e->off, SEEK_SET) || fread(d, 1, e->size, *f) != e->size) { free(d); return NULL; }
     }
     *b = (ShaderBlob){d, e->size, NULL, e->const_offset, e->const_size};
     return d;
@@ -559,6 +740,15 @@ static double ms_now(void) {
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
+// The shipped list built with these caches: its hash and the backend's cache tag (this build, the translator, the GPU
+// and its driver). Written after a whole run; a start that finds another prepares before the game's first frame.
+#define PREP_TAG_FILE "cache/shader_prep.tag"
+static void prep_tag(char *out, size_t n) {
+    char cache[900];
+    renderer_cache_tag(cache, sizeof cache);
+    snprintf(out, n, "list %016" PRIx64 " | %s", shader_code_hash((const uint8_t *)shipped_list, strlen(shipped_list)), cache);
+}
+
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
 static _Atomic bool prep_started;  // (a run began in this process: shader_prep_boot)
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel) {
@@ -592,6 +782,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     static bool indexed;
     if (!indexed) {
         indexed = true;
+        idx_unity(romfs);
         idx_dir(romfs, 0);
         char main_nso[1100];  // (<game files>/exefs/main, next to romfs/)
         snprintf(main_nso, sizeof main_nso, "%s/../exefs/main", romfs);
@@ -625,8 +816,8 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     }
     // The records this run prepares, counted first so the count the start screen shows is real: lines that parse,
     // the player's own ones not in the shipped list, and only those whose shaders are in the game files or the code
-    // cache. The shipped list is LAS's: with no shader of the game files indexed (DKCR's are in Unity's assets) it
-    // isn't this game's, and only the player's own list is prepared.
+    // cache. The shipped list holds both DKCR releases' records (they share few shaders): the other release's aren't
+    // found. With no shader of the game files indexed it isn't this game's list, and only the player's own is prepared.
     int nwork = 0, cap = 0, missing = 0, nshipped = 0, nocode = 0;  // (work[0 .. nshipped): the shipped list's)
     char **work = NULL;
     bool other_game = !idx_n_game && !getenv("LARECOMP_SHADER_LIST");
@@ -669,7 +860,15 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         struct timespec ts = {0, 5000000};
         nanosleep(&ts, NULL);
     }
-    if (!(cancel && *cancel)) renderer_prepare_end();
+    if (!(cancel && *cancel)) {
+        renderer_prepare_end();
+        if (!getenv("LARECOMP_SHADER_LIST")) {  // (shader_prep_boot: later starts prepare in the background)
+            char tag[1024];
+            prep_tag(tag, sizeof tag);
+            if (!shader_cache_tag_ok(PREP_TAG_FILE, tag)) shader_cache_tag_write(PREP_TAG_FILE, tag);
+        }
+    }
+    zc_clear();
     PREP_REPORT(total);
 #undef PREP_REPORT
     free(work);
@@ -677,8 +876,8 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     free(files);
     free(list);
     free(seen);
-    // (not found: the shipped list's records - LAS's game files lack their shaders; seen ones without their code: met
-    // before the code cache kept it, or past its size limit)
+    // (not found: the shipped list's records of the other release; seen ones without their code: met before the code
+    // cache kept it, or past its size limit)
     LOG("[shader] prepared %d + %d seen before, not found %d%s%s (%d failed, %d seen without their code; index %zu "
         "shaders, %zu from the code cache, in %.0f ms; total %.0f ms)\n", prepared, prepared_seen, missing,
         cancel && *cancel ? ", " : "", cancel && *cancel ? "skipped" : "", failed, nocode, idx_n, idx_n - idx_n_game, t_idx,
@@ -692,13 +891,45 @@ static void *prep_boot_thread(void *arg) {
     return NULL;
 }
 
+// (before the first frame: the window shows the progress)
+void menu_status(int done, int total);  // runtime/ui/menu.h
+static _Atomic int boot_done, boot_total;
+static _Atomic bool boot_running;
+static void boot_progress(int done, int total) { boot_done = done, boot_total = total; }
+static void *prep_first_thread(void *arg) {
+    shader_prep_run(arg, boot_progress, NULL);
+    boot_running = false;
+    return NULL;
+}
+
 void shader_prep_boot(const char *romfs) {
     const char *e = getenv("LARECOMP_SHADER_PREP");
-    if (e && *e) {
-        if (atoi(e)) shader_prep_run(romfs, NULL, NULL);
+    if (e && *e && !atoi(e)) return;
+    if (!romfs || prep_started) return;
+    // A first start (or a new list, build, GPU or driver: prep_tag) builds everything from scratch, which takes longer
+    // than the game's boot leaves before its first draws: then before the first frame, so no draw of the first
+    // session waits on a build. Later starts load from the caches, quickly enough to run beside the boot.
+    char tag[1024];
+    prep_tag(tag, sizeof tag);
+    bool first = !shader_cache_tag_ok(PREP_TAG_FILE, tag);
+    if ((e && *e) || first) {
+        LOG("[shader] preparing before the first frame (%s)\n", e && *e ? "LARECOMP_SHADER_PREP=1" : "first start");
+        pthread_t t;
+        boot_running = true;
+        if (pthread_create(&t, NULL, prep_first_thread, (void *)romfs) != 0) {
+            shader_prep_run(romfs, NULL, NULL);
+            return;
+        }
+        while (boot_running) {  // (a window frame about every 50 ms)
+            menu_status(boot_done, boot_total);
+            renderer_status_frame();
+            struct timespec ts = {0, 50000000};
+            nanosleep(&ts, NULL);
+        }
+        pthread_join(t, NULL);
+        menu_status(-1, 0);
         return;
     }
-    if (!romfs || prep_started || !shader_seen_any()) return;
     pthread_t t;
     char *dir = strdup(romfs);
     if (pthread_create(&t, NULL, prep_boot_thread, dir) == 0) pthread_detach(t);
