@@ -69,6 +69,13 @@ int main(void) {
     char dialog[1600];
     driver_crash("C:\\Users\\Rigdon\\LAS Recomp\\extracted\\dkcrgame.dll", dialog, sizeof dialog);
     if (strncmp(dialog, "The game crashed", 16)) fails++, printf("FAIL game code under Rigdon: \"%.40s\"\n", dialog);
+    // game files whose romfs doesn't fit (runtime/main.c, game_romfs_fits): the sentence and the folder, no report
+    g_line[0] = 0, g_pc = 0;
+    rt_fatal_msg("game files in D:\\games\\unbarreled: There's no romfs folder next to the exefs folder.\n");
+    rt_crash_explain(dialog, sizeof dialog, NULL);
+    if (strcmp(dialog, "Your game files need fixing\n\nThere's no romfs folder next to the exefs folder.\nThen start "
+                       "Unbarreled again.\n\nGame files: D:\\games\\unbarreled"))
+        fails++, printf("FAIL game files: \"%s\"\n", dialog);
     printf("%s\n", fails ? "crash explain: FAILED" : "crash explain: all passed");
     return fails != 0;
 }
