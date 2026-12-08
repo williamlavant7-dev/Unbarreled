@@ -50,6 +50,10 @@ const char *game_release_label(const char *exefs_dir, char *buf, size_t size);
 bool game_version_select(const char *game_dir, char *why, size_t why_size);
 // The selected version (NULL before game_version_select).
 const GameVersion *game_version(void);
+// Whether game_dir's romfs goes with its exefs (version v): the folder is there, and its IL2CPP metadata is v's (the
+// game code reads another release's wrongly and crashes as it starts). false: why says what's wrong, in a sentence for
+// the player. A version without a known metadata size passes once the folder is there.
+bool game_romfs_fits(const char *game_dir, const GameVersion *v, char *why, size_t why_size);
 // The bytes of all the game's RomFS files in version v, summed (0: unknown). A copy with every file there but another
 // total has a damaged or changed file (issue #391). Only the totals ship.
 uint64_t game_romfs_bytes(const GameVersion *v);
