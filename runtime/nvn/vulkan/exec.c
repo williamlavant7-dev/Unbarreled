@@ -925,6 +925,28 @@ static VkSpan guest_copy_ex(uint64_t addr, uint64_t size, bool scan) {
 }
 static VkSpan guest_copy(uint64_t addr, uint64_t size) { return guest_copy_ex(addr, size, false); }
 
+// (frame interpolation) A replayed draw's uniform block comes from the frame's log or its blend (interp_cbuf), not from
+// guest memory, so guest_copy's sharing never applied: every draw uploaded its own copy. The draws of an object (its
+// depth pre-pass, colour pass, shadow) and of a pass bind the same blocks, so an in-between uploaded about 4x what the
+// game's own frame did: 16 MB each in a busy level, up to 1.4 GB a second (RTX 3060, 1.1.0). Draws
+// given the same bytes (one pointer: a twin's blend or its copy, interp_cbuf) share one copy within the replay; the
+// salt keeps one in-between's blend apart from the next one's.
+static uint64_t prof_replay_shared, prof_replay_copied;  // (VK_PROF)
+static VkSpan replay_copy(const void *src, uint64_t size) {
+    static struct { const void *src; uint64_t size, seq, salt; VkSpan span; } rcopy[GCOPY_TAB];
+    uint64_t seq = vk_pending_seq(), salt = interp_replay_salt();
+    uint64_t h = ((uint64_t)(uintptr_t)src * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
+    uint32_t slot = (uint32_t)(h ^ (h >> 32)) & (GCOPY_TAB - 1);
+    if (rcopy[slot].src == src && rcopy[slot].size == size && rcopy[slot].seq == seq && rcopy[slot].salt == salt) {
+        prof_replay_shared++;
+        return rcopy[slot].span;
+    }
+    VkSpan s = vk_transient_copy(src, size, 256);
+    rcopy[slot].src = src; rcopy[slot].size = size; rcopy[slot].seq = seq; rcopy[slot].salt = salt; rcopy[slot].span = s;
+    prof_replay_copied++;
+    return s;
+}
+
 // ================================================================== worker threads (shader / pipeline builds)
 // First-use compiles run off the render thread; draws needing them are skipped until ready (as on Metal).
 // LARECOMP_SYNC_SHADERS=1 builds on first use, blocking (deterministic tests).
@@ -1277,6 +1299,10 @@ const char *renderer_stats(void) {
             snprintf(stats_text + n, sizeof stats_text - n, " | const blocks %s: %llu reused %llu copied", cbuf_lean() ? "lean" : "full",
                      (unsigned long long)prof_cb_reused, (unsigned long long)prof_cb_copied);
             prof_cb_reused = prof_cb_copied = 0;
+            n = strlen(stats_text);
+            snprintf(stats_text + n, sizeof stats_text - n, " | replay blocks %llu shared %llu copied",
+                     (unsigned long long)prof_replay_shared, (unsigned long long)prof_replay_copied);
+            prof_replay_shared = prof_replay_copied = 0;
             n = strlen(stats_text);
             snprintf(stats_text + n, sizeof stats_text - n, " | hook pass %llu draws, %llu with known textures",
                      (unsigned long long)prof_hook_draws, (unsigned long long)prof_hook_known);
@@ -3860,7 +3886,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     if (g_interp_log && stage < 2) {  // (frame interpolation: logged / blended copy; compared over the bytes the shader reads)
         uint64_t used = si->cbuf_used[k] && si->cbuf_used[k] < size ? si->cbuf_used[k] : size;
         const void *src = interp_cbuf(stage, k, idx, (const void *)(uintptr_t)r.addr, size, used);
-        if (src != (const void *)(uintptr_t)r.addr) return ubo_span(vk_transient_copy(src, size, 256), size);
+        if (src != (const void *)(uintptr_t)r.addr) return ubo_span(replay_copy(src, size), size);
     }
     if (gc_lazy && si->uses_gmem && scan_once) return ubo_span(guest_copy_ex(r.addr, size, true), size);
     if (gc_lazy && si->uses_gmem) gc_scan_pointers((const uint32_t *)(uintptr_t)r.addr, size);
