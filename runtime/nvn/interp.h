@@ -49,7 +49,7 @@ bool interp_replays_allowed(uint64_t frame, uint64_t game_frame, uint64_t now);
 bool interp_prepare(float t);             // blends for an image at t (0 = previous frame, 1 = this one)
 bool interp_replay_lock(void);            // before replays: false when an object the frame used was freed
 void interp_replay_unlock(void);
-uint32_t interp_handles(const uint64_t **out);
+uint32_t interp_handles(const uint64_t **out);  // the lists the replays run: a copy of the frame's commands
 void interp_replay_begin(void);
 void interp_replay_end(void);
 void interp_frame_rotate(void);           // after the present: this frame becomes the previous one

@@ -48,6 +48,7 @@
 #include "../platform.h"
 #include "../settings.h"
 #include "interp.h"
+#include "nvn.h"
 
 bool g_interp_log, g_interp_replaying;
 uint64_t g_interp_present_frame;
@@ -90,7 +91,7 @@ typedef struct {
     DrawRec *draws; uint32_t ndraws, cap_draws;
     CbRec *cbs; uint32_t ncbs, cap_cbs;
     uint8_t *bytes; uint64_t nbytes, cap_bytes;
-    uint64_t *handles; uint32_t nhandles, cap_handles;
+    uint8_t *cmds; uint64_t ncmds, cap_cmds;  // the frame's commands as they ran (interp_list_submitted)
     bool overflow, destroyed;
     uint64_t free_gen;  // interp_free_begin's count when the frame's first list ran
 } Frame;
@@ -361,8 +362,8 @@ static void match_all(void) {
 }
 
 static void frame_reset(Frame *f) {
-    f->ndraws = f->ncbs = f->nhandles = f->nsto = f->ndout = 0;
-    f->nbytes = 0;
+    f->ndraws = f->ncbs = f->nsto = f->ndout = 0;
+    f->nbytes = f->ncmds = 0;
     f->overflow = f->destroyed = false;
 }
 
@@ -396,6 +397,34 @@ bool interp_replay_lock(void) {
 }
 void interp_replay_unlock(void) { pthread_mutex_unlock(&free_lock); }
 
+// The replays run a copy of the frame's commands, not the game's command memory: the game may record over a list once
+// the fence after it has signalled, and that can be before the frame's in-betweens are made (DKCR's world map load: a
+// replay followed records written over since to address 0 - a crash in exec_list). The copy is taken as each list is
+// submitted, just before the backend runs it, so it is what ran: jumps followed and calls flattened as the backends'
+// exec_list does, one run of records ending in CMD_END (interp_handles).
+#define CMDS_MAX (64ull << 20)  // (a frame's commands past this: no in-betweens for it)
+static void cmds_add(const void *src, uint64_t size) {
+    if (cur->ncmds + size + sizeof(CmdRec) > CMDS_MAX) { cur->overflow = true; return; }
+    while (cur->ncmds + size + sizeof(CmdRec) > cur->cap_cmds) {
+        cur->cap_cmds = cur->cap_cmds ? cur->cap_cmds * 2 : (1u << 20);
+        cur->cmds = realloc(cur->cmds, cur->cap_cmds);
+    }
+    memcpy(cur->cmds + cur->ncmds, src, size);
+    cur->ncmds += size;
+}
+static void cmds_list(uint64_t p, int depth) {
+    for (int guard = 0; guard < 10000000 && !cur->overflow; guard++) {
+        const CmdRec *r = (const CmdRec *)(uintptr_t)p;
+        if (r->op == CMD_END) return;
+        if (r->op == CMD_JUMP) { p = r->x[0]; continue; }
+        if (r->op == CMD_CALL) {
+            const uint64_t *h = (const uint64_t *)r->extra;
+            for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) cmds_list(h[i], depth + 1);
+        } else cmds_add(r, r->size);
+        p += r->size;
+    }
+}
+
 bool interp_list_submitted(uint64_t handle) {
     if (!g_interp_log || g_interp_replaying) return false;
     bool first = !frame_open;
@@ -405,8 +434,7 @@ bool interp_list_submitted(uint64_t handle) {
         cur->free_gen = atomic_load(&free_gen);
         atomic_store(&free_kinds, 0);
     }
-    GROW(cur->handles, cur->nhandles, cur->cap_handles, 64);
-    cur->handles[cur->nhandles++] = handle;
+    cmds_list(handle, 0);
     return first;
 }
 
@@ -1339,7 +1367,16 @@ bool interp_prepare(float t) {
     return true;
 }
 
-uint32_t interp_handles(const uint64_t **out) { *out = cur->handles; return cur->nhandles; }
+uint32_t interp_handles(const uint64_t **out) {
+    static uint64_t h;
+    if (!cur->cmds) return 0;
+    CmdRec *end = (CmdRec *)(cur->cmds + cur->ncmds);  // (cmds_add keeps room for it)
+    memset(end, 0, sizeof *end);
+    end->op = CMD_END, end->size = sizeof *end;
+    h = (uint64_t)(uintptr_t)cur->cmds;
+    *out = &h;
+    return 1;
+}
 
 // ---- replays (the pacer: rqueue.c takes the time out of the game thread's busy time while it waited for one)
 static _Atomic uint64_t rp_total_ns, rp_since;
