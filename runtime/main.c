@@ -225,6 +225,9 @@ static void boot(const char *root) {
 #endif
     char why[512];
     if (!game_version_select(root, why, sizeof why)) FATAL("%s\n", why);  // (the address table: game_addresses.h)
+    // 1.1.0 added Brazilian Portuguese text; 1.0.0 is told English for it (#16: with pt-BR served as English, players
+    // put in a fan translation that crashed the game)
+    g_game_new_languages = strcmp(game_version()->key, "dkcr_v1_0_0") != 0;
     if (!gamelib_load(root, why, sizeof why)) FATAL("%s\n", why);
     loader_load(exefs);
     {

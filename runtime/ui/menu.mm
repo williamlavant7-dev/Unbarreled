@@ -1361,8 +1361,8 @@ static void general_draw(float scale) {
     opt_section("General");
     {
         // what the game is told the console's language is: its text follows this (runtime/settings.c), and the menus
-        // at once. Each language by its own name (the row leaves names it has no translation for as they are). The
-        // menus' own languages (pt-BR) have no game text: the game stays English.
+        // at once. Each language by its own name (the row leaves names it has no translation for as they are). 1.0.0
+        // has no Brazilian Portuguese text: the game stays English there.
         const char *code = settings_menu_language(), *auto_name = "English";
         for (int i = 1; i < N_LANGUAGES; i++)
             if (!strcmp(code, g_language_codes[i])) auto_name = g_language_endonyms[i];
