@@ -482,7 +482,9 @@ const void *interp_cbuf(int stage, int k, int slot, const void *src, uint64_t si
         CbRec *c = &cur->cbs[rp_cb];
         if (c->stage != stage || c->slot != slot || c->size != size) { st_replay_cb_miss++; return src; }
         rp_cb++;
-        return c->blend >= 0 ? blend_bytes + c->blend : cur->bytes + c->off;
+        if (c->blend >= 0) return blend_bytes + c->blend;
+        // (a twin shown as it is: its twin's bytes - the same pointer, so the draws reading them share one upload, cbuf_info)
+        return cur->bytes + (c->dup >= 0 ? cur->cbs[c->dup].off : c->off);
     }
     if (!frame_open || !cur->ndraws) return src;
     DrawRec *d = &cur->draws[cur->ndraws - 1];
