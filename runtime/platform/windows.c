@@ -309,6 +309,42 @@ int plat_thread_realtime_check(uint64_t period_ns) { (void)period_ns; return -1;
 static char g_log_path[MAX_PATH], g_log_latest[MAX_PATH];
 static char g_log_tag[MAX_PATH + 16];
 static HANDLE g_log_mutex;
+static HANDLE g_log_file = INVALID_HANDLE_VALUE;  // (the session log: stderr's own handle, or the log writer's)
+
+// The log writer. Every thread wrote its log lines to the file itself, and a hard drive that was busy (a save being
+// synced, a drive reorganizing its data) held such a write for up to a second: the thread froze that long, and the game
+// with it when that was the render thread (it logs its stats every 2 s) or the game's main thread. They now write into
+// a pipe, and this thread empties it into the file. Whatever ends the process first lets it catch up (plat_log_flush).
+static HANDLE g_log_pipe = INVALID_HANDLE_VALUE;  // (its reading end)
+static volatile LONG g_log_marks_sent, g_log_marks_written, g_log_writer_gone;
+
+static DWORD WINAPI log_writer(void *arg) {
+    (void)arg;
+    static char buf[64 << 10];
+    DWORD n;
+    while (ReadFile(g_log_pipe, buf, sizeof buf, &n, NULL) && n) {
+        DWORD kept = 0, marks = 0, w;
+        for (DWORD i = 0; i < n; i++)  // (a 0 byte is plat_log_flush's mark: never in the log's text)
+            if (buf[i]) buf[kept++] = buf[i];
+            else marks++;
+        for (DWORD at = 0; at < kept; at += w)
+            if (!WriteFile(g_log_file, buf + at, kept - at, &w, NULL) || !w) break;
+        if (marks) InterlockedAdd(&g_log_marks_written, (LONG)marks);
+    }
+    InterlockedExchange(&g_log_writer_gone, 1);
+    return 0;
+}
+
+// Everything logged so far is in the file: a mark goes into the pipe behind it, and the writer counts the marks it
+// passed. (At most 5 s: a drive that doesn't answer at all doesn't keep the process from ending.)
+void plat_log_flush(void) {
+    fflush(stdout);
+    fflush(stderr);
+    if (g_log_pipe == INVALID_HANDLE_VALUE) return;
+    LONG want = InterlockedIncrement(&g_log_marks_sent);
+    fputc(0, stderr);
+    for (int i = 0; i < 5000 && g_log_marks_written < want && !g_log_writer_gone; i++) Sleep(1);
+}
 
 static bool lock_logs(void) {
     DWORD r = g_log_mutex ? WaitForSingleObject(g_log_mutex, 5000) : WAIT_FAILED;
@@ -400,11 +436,11 @@ static void prune_logs(const char *dir) {
 // creation times can collide for simultaneous launches. The startup mutex also covers this replacement.
 static void publish_log(void) {
     if (!g_log_path[0] || !lock_logs()) return;
-    fflush(stdout); fflush(stderr);
+    plat_log_flush();
     HANDLE latest = CreateFileA(g_log_latest, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     BY_HANDLE_FILE_INFORMATION current, session;
-    HANDLE source = (HANDLE)_get_osfhandle(_fileno(stderr));
+    HANDLE source = g_log_file;
     char tag[sizeof g_log_tag]; DWORD got = 0;
     bool copy = latest != INVALID_HANDLE_VALUE && ReadFile(latest, tag, strlen(g_log_tag), &got, NULL) &&
                 got == strlen(g_log_tag) && !memcmp(tag, g_log_tag, got) && GetFileInformationByHandle(latest, &current) &&
@@ -490,12 +526,23 @@ static void log_to_file_without_console(void) {
     if (!freopen("NUL", "ab", stderr) || !freopen("NUL", "ab", stdout)) {
         CloseHandle(file); g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return;
     }
-    int fd = _open_osfhandle((intptr_t)file, _O_WRONLY | _O_APPEND | _O_BINARY);
+    // stderr is the log writer's pipe (1 MB: minutes of logging while the drive doesn't answer), else the file itself
+    HANDLE to = file, pipe_in;
+    g_log_file = file;
+    if (CreatePipe(&g_log_pipe, &pipe_in, NULL, 1 << 20)) {
+        HANDLE t = CreateThread(NULL, 0, log_writer, NULL, 0, NULL);
+        if (t) CloseHandle(t), to = pipe_in;
+        else CloseHandle(g_log_pipe), CloseHandle(pipe_in), g_log_pipe = INVALID_HANDLE_VALUE;
+    }
+    int fd = _open_osfhandle((intptr_t)to, _O_WRONLY | _O_BINARY | (to == file ? _O_APPEND : 0));
     if (fd < 0 || _dup2(fd, _fileno(stderr)) != 0) {
-        if (fd < 0) CloseHandle(file); else _close(fd);
+        if (fd < 0) CloseHandle(to); else _close(fd);
+        if (to != file) CloseHandle(file);  // (the writer ends: its pipe is closed)
+        g_log_pipe = g_log_file = INVALID_HANDLE_VALUE;
         g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return;
     }
     _close(fd);
+    if (to == file) g_log_file = (HANDLE)_get_osfhandle(_fileno(stderr));  // (the one that stays open)
     setvbuf(stderr, NULL, _IONBF, 0);
     _dup2(_fileno(stderr), _fileno(stdout));
     _putenv_s("LASRECOMP_LOG_FILE", g_log_path);
@@ -660,8 +707,7 @@ void plat_exec(char *const argv[]) {
     STARTUPINFOW si = {.cb = sizeof si};
     PROCESS_INFORMATION pi;
     BOOL ok;
-    fflush(stdout);
-    fflush(stderr);
+    plat_log_flush();  // (the new process appends to the same log)
     if (!argv) {
         ok = CreateProcessW(NULL, GetCommandLineW(), NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
     } else {

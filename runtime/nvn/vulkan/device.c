@@ -148,7 +148,7 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
         (stop || atomic_fetch_add_explicit(&n, 1, memory_order_relaxed) < 500)) LOG("[vk] %s\n", d->pMessage);
     if (stop) {
         LOG("[vk] stopping at the first validation error\n");
-        fflush(stderr);
+        plat_log_flush();
         _Exit(EXIT_FAILURE);  // do not run GPU cleanup after the validation failure
     }
     return VK_FALSE;
@@ -179,7 +179,7 @@ static void create_instance(void) {
     if (r != VK_SUCCESS && validate) {
         if (strict) {
             LOG("[vk] cannot create an instance with required validation (%d)\n", r);
-            fflush(stderr);
+            plat_log_flush();
             _Exit(EXIT_FAILURE);
         }
         LOG("[vk] validation layer unavailable (%d); continuing without\n", r);
@@ -205,7 +205,7 @@ static void create_instance(void) {
         VkResult result = f ? f(g_vk.inst, &mi, NULL, &messenger) : VK_ERROR_EXTENSION_NOT_PRESENT;
         if (result != VK_SUCCESS && strict) {
             LOG("[vk] required validation callback unavailable (%d)\n", result);
-            fflush(stderr);
+            plat_log_flush();
             _Exit(EXIT_FAILURE);
         }
         if (result == VK_SUCCESS) LOG("[vk] validation enabled%s\n", strict ? " (stop on error)" : "");
@@ -2036,7 +2036,7 @@ static _Noreturn void validation_exit(void) {
 // LARECOMP_EXIT_AFTER_SHOT: the test run ends with its shot. As it always did (_exit: no cache save), except under
 // validation: backend_quit, then validation_exit.
 static void exit_after_shot(void) {
-    fflush(stderr);
+    plat_log_flush();
     if (validating) {
         backend_quit();
         validation_exit();

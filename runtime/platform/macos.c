@@ -78,6 +78,8 @@ void plat_exec(char *const argv[]) {
     if (plat_exe_path(path, sizeof path)) execv(path, *_NSGetArgv());
 }
 
+void plat_log_flush(void) { fflush(stdout), fflush(stderr); }
+
 // Fatal error: what happened in plain words (runtime/crash_explain.c) - an alert when running as the app (the
 // terminal shows the log otherwise). CFUserNotification: safe from any thread, no run loop needed.
 void plat_fatal_notice(void) {
