@@ -627,12 +627,9 @@ int interp_gpu_allowed(int mids, double interval_ms) {
     uint64_t now = plat_now_ns();
     double gap = last ? (now - last) / 1e6 : 0;
     last = now;
-    extern bool pace_is_slow(void);
-    bool slow = pace_is_slow();  // (the game held in its 30 fps mode)
-    int late = gap > 100.0 ? TRY_LATE + 1 : gap > (slow ? 50.0 : 25.0);
+    int late = gap > 100.0 ? TRY_LATE + 1 : gap > 25.0;
     enum { EST, TRYING, KEPT };
     static int state = EST, n, nlate, wait, wait_for = 60, made, cap, on;
-    static bool slow_at_start;
     static uint64_t win_t0;  // (when the current TRY_FRAMES window started)
     {   // a new situation: the next try soon (a level change, a setting, a pause)
         extern const char *game_level_name(void);
@@ -669,12 +666,12 @@ int interp_gpu_allowed(int mids, double interval_ms) {
     }
     if (state == TRYING || state == KEPT) {
         n++, nlate += late;
-        bool fell = (state == TRYING ? nlate > TRY_LATE : nlate > KEEP_LATE) || (slow && !slow_at_start);
+        bool fell = state == TRYING ? nlate > TRY_LATE : nlate > KEEP_LATE;
         // and its rate over the window: frames all a little slow are none of them late (an RTX 3080 Ti at 4x: 18 ms
         // frames, the game at 56 for 8 s with one in-between a frame kept)
         double rate = n >= TRY_FRAMES && now > win_t0 ? n / ((now - win_t0) / 1e9) : 0;
-        if (n >= TRY_FRAMES && rate < 0.95 * (slow ? 30 : 60)) fell = true;
-        if (fell && state == KEPT && made > 1 && !(slow && !slow_at_start)) {  // (the last one added was one too many)
+        if (n >= TRY_FRAMES && rate < 0.95 * 60) fell = true;
+        if (fell && state == KEPT && made > 1) {  // (the last one added was one too many)
             made--, cap = made, n = nlate = 0, win_t0 = now;
         } else if (fell) {
             wait_for = wait_for * 2 > 480 ? 480 : wait_for * 2;
@@ -711,7 +708,7 @@ int interp_gpu_allowed(int mids, double interval_ms) {
     on = allowed;
     if (allowed > 0) { wait = 0; return allowed; }
     if (++wait < wait_for) return 0;
-    state = TRYING, n = nlate = 0, slow_at_start = slow, made = 1, cap = mids, win_t0 = now;
+    state = TRYING, n = nlate = 0, made = 1, cap = mids, win_t0 = now;
     return 1;
 }
 

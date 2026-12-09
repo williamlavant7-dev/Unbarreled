@@ -15,7 +15,6 @@ typedef struct {
     double cpu_game, cpu_render;  // the game's thread and the render thread busy, % of a frame (-1: no render thread)
     double gpu;               // the GPU busy with the game, % of a frame (-1: no GPU timer)
     double work_ms;           // a frame's work: the longest of the two threads' CPU time and the GPU's (moving average)
-    bool hold30;              // frame pacing is holding the game at 30
 } PaceHud;
 void pace_hud(PaceHud *h);
 

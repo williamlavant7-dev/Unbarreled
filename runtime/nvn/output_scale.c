@@ -92,9 +92,9 @@ int rt_game_dynres(void) {
                             // 20 fps. The floor as close to 30 as it gets is the better trade (Retroid Pocket 5 in
                             // standard performance mode)
 #define DYN_MENU_SETTLE 1.0 // s after the menu closes before Dynamic decides again (its last frames, W settling)
-#define DYN_CPU_FRAMES 6    // frames of the pacer's last 60 over by CPU time (pace.c pace_cpu_frames) from which the late
-                            // frames are the CPU's: no step down for them (a lower resolution can't help, and a paced GPU
-                            // reads inflated behind a slow CPU), and no probe for 60 from the pacer's hold of them
+#define DYN_CPU_FRAMES 6    // frames of the last 60 over by CPU time (pace.c pace_cpu_frames) from which the late frames
+                            // are the CPU's: no step down for them (a lower resolution can't help, and a paced GPU reads
+                            // inflated behind a slow CPU)
 static double g_dyn = 1.0;
 static double g_dyn_floor = 0.5;  // (set from the setting and the window: dyn_set_floor)
 static unsigned g_down_hist;  // the last decisions over budget (bit 0: the latest)
@@ -175,24 +175,6 @@ static double g_pc_ceil = 2.0, g_pc_until = -1e9, g_pc_wait = 10.0, g_pc_hit_at 
 #define DYN_PC_FALLOUT_G 1.08  // ... with G over its on-time measure there by this
 static double g_pc_set_at = -1e9;                                // when the ceiling was last set
 static double g_pc_ok_f = -1, g_pc_ok_g = -1, g_pc_ok_at = -1e9;  // the factor the frames were last on time at (paced), G then, when
-// The frame pacer holds the game's 30 fps mode for its own reasons (pace.c: frames shown late or busy - a raise's
-// fallout, a hitch burst, the CPU, the window's image) while Dynamic holds nothing itself: every frame then comes 33 ms
-// apart whatever the factor, so late frames say nothing about it, and a paced GPU's time says nothing either (its
-// clock drops the longer it idles at 30: an iPhone 15 Pro read G + W 12 ms at 0.80 just held and 23 ms at 0.65 15 s
-// later). Each decision's late frames stepped the factor down before (0.80 -> 0.31 in 3 s, a ceiling at each step),
-// at the floor the inflated G + W read as 60 out of reach, so Dynamic held 30 of its own and climbed while 30 fit -
-// and the climb raised the GPU time the pacer's way back wanted under its limit: 65 s at 30 fps where 60 fit at 0.80.
-// Now a paced GPU's factor holds still through the pacer's hold (no step for late frames, no ceiling; its test for a
-// raise - frames on time - can't pass at 33 ms a frame. A GPU that isn't paced steps down on G + W over 60's budget
-// and raises on its prediction, as it did), and since its time at 30 can't tell the pacer when 60 fits again, Dynamic
-// asks for 60 at the factor it has once the hold has lasted the probe wait (pace_try_60, as from its own hold); the
-// ceiling's wait, time under it at 60, goes on after the hold. A probe that fails is
-// held again within ~1.5 s: its late frames step down as ever (a step, then the fallout rule), and the wait doubles.
-// The pacer holds for the GPU only once Dynamic is at its floor (pace.c "Resolution first"), so the pacer's hold is
-// at the floor already - the probe tries 60 there - or the CPU's, which no factor helps (a probe that went to the
-// floor on a second failure is gone: it only lowered a CPU-bound hold's resolution).
-static double g_pace_hold_at = -1;  // when the pacer's hold began (-1: not held)
-static bool g_pace_probe;           // the probe out is from the pacer's hold
 static double g_chain_from = -1, g_chain_at;  // the factor before this run of steps down taken with frames on time; the last
 #define DYN_CHECK_SHARE 0.33  // a step down's measured saving at least this share of the predicted one
 // A paced GPU's climb was a step a second. At 60 fps a factor over what the chip's power budget sustains isn't late at
@@ -201,18 +183,17 @@ static double g_chain_from = -1, g_chain_at;  // the factor before this run of s
 // factor before the first cut showed (0.65 -> 0.90 in 4 s at t=178 of the 2026-11-13 log), and the fallout of the spike
 // walked it back a step at a time through 30 fps holds. A paced raise now waits DYN_PC_RAISE_WAIT before the next, so a
 // cut shows at the step that caused it, twice that at a ceiling set in the last 2 minutes or a step either side of it
-// (the ones that failed last time; pc_raise_wait). A return to 60 (a probe, the pacer's release) waits the same before a
-// raise. A GPU that isn't paced keeps its second: the clock there is no part of the measure.
+// (the ones that failed last time; pc_raise_wait). A return to 60 (a probe) waits the same before a raise. A GPU that
+// isn't paced keeps its second: the clock there is no part of the measure.
 #define DYN_PC_RAISE_WAIT 2.0
 // The device's thermal state (output_scale_thermal: 0 nominal, 1 fair, 2 serious, 3 critical). At serious and critical
 // the chip can't hold its clock at the power 60 fps costs at a factor it holds cold: the same iPhone held a steady 60 at
 // 0.65-0.70 for 40 s at a time, and every climb to 0.75-0.85 ran ~2 s, had its clock cut, and ended in a 30 fps hold
 // (6 holds, 24 of 110 two-second windows near 30 fps in 226 s). Its steps down read as the fallout of a raise (held at
-// the factor) and its probes from the pacer's hold tried the factor the hold had, which was the one just cut. The heat
-// rules, on at serious / critical and off once the state has been cooler for DYN_HEAT_COOL_S:
+// the factor). The heat rules, on at serious / critical and off once the state has been cooler for DYN_HEAT_COOL_S:
 // - a step a DYN_HEAT_RAISE_WAIT (twice that at a ceiling or a step either side of it), so a climb is caught one step over;
-// - late within DYN_HEAT_CUT_S of a step up or a return to 60 (a probe, the pacer's release) at that factor is the clock
-//   being cut, and that factor is the heat ceiling: raises stay under it for DYN_HEAT_WAIT (the ceiling's 10 s let the
+// - late within DYN_HEAT_CUT_S of a step up or a return to 60 (a probe) at that factor is the clock being cut, and that
+//   factor is the heat ceiling: raises stay under it for DYN_HEAT_WAIT (the ceiling's 10 s let the
 //   climb back into the cut every time), doubling to DYN_HEAT_WAIT_MAX when the same factor is cut again (another
 //   factor's cut starts at DYN_HEAT_WAIT: 2026-11-13 log 4, 15 minutes at serious - the waits doubled across different
 //   factors to 8 minutes, and the phone sat at 0.60-0.65 where 0.70 held). Late with no step up in the last
@@ -222,10 +203,7 @@ static double g_chain_from = -1, g_chain_at;  // the factor before this run of s
 // - once the wait is out the climb goes onto the ceiling (a probe of it), and a steady DYN_HEAT_STEADY_S there moves it
 //   one step up: the climb back over factors cut at this heat is a step at a time, each proven. (It lifted the ceiling
 //   outright: 10 s steady at 0.70 and it went 0.70 -> 0.95 in 16 s, through three factors cut minutes before, into a cut
-//   and a slide back.) The scene getting lighter under it ends its wait early (the paced ceiling's rule); cooling lifts it;
-// - a probe from the pacer's hold tries a step under the factor the hold had (or the last factor that ran 60 steady at
-//   this heat, if lower), never the floor: the aim is the highest factor that holds a steady 60 at this heat, not a
-//   bounce into another hold.
+//   and a slide back.) The scene getting lighter under it ends its wait early (the paced ceiling's rule); cooling lifts it.
 // Cooler for DYN_HEAT_COOL_S (fair / nominal: the chip has its clock back): the heat ceiling is lifted and today's rules
 // are back.
 #define DYN_HEAT_RAISE_WAIT 4.0
@@ -276,14 +254,13 @@ static double g_h_step_at = -1e9;  // ... when the hold last stepped down: late 
 static int g_h_late_hist[4];  // frames late at the hold's cadence, the last 4 decisions
 // The factor Dynamic had at 60 when the FPS target 30's hold began (-1: none - the session began at the target). The
 // target back at 60 goes straight to it (under the 60 side's ceilings and heat waits, which are the 60 cadence's own):
-// the hold climbs to 1.00 on a paced GPU (30 fits there), and 1.00 at 60 was 10 s of the pacer's hold - it saw the hold
-// still on as the target changed, Dynamic deciding again only after the menu's second - then a probe and a slide
+// the hold climbs to 1.00 on a paced GPU (30 fits there), and 1.00 at 60 was late frames, then a slide
 // 1.00 -> 0.85 -> ... -> 0.50 (at heat straight to 0.45). Without a 60 factor the factor stays: a fresh start's 1.00,
 // the 60 rules take it from there (a paced step down is two or three steps at once when frames miss 60 outright).
 static double g_f60 = -1;
 static double g_ok_since = -1;      // (paced) since when the frames have been on time at g_dyn (-1: they aren't)
-static double g_up_at = -100, g_up_f = -1;  // the last step up or return to 60 (a raise, a probe, the pacer's release): when, to what
-// the wait after a paced raise (or a return to 60: a probe, the pacer's release) to `up` before the next step (see
+static double g_up_at = -100, g_up_f = -1;  // the last step up or return to 60 (a raise, a probe): when, to what
+// the wait after a paced raise (or a return to 60: a probe) to `up` before the next step (see
 // DYN_PC_RAISE_WAIT): twice as long a step either side of a ceiling set in the last 2 minutes or at it (the raise that
 // failed last time, the step under it that was late in its fallout, the ceiling itself), or of the heat ceiling
 static double pc_raise_wait(double now, double up) {
@@ -433,15 +410,12 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         start = 0;
         if (getenv("LARECOMP_DYN_START")) g_dyn = dyn_grid(fmin(1.0, atof(getenv("LARECOMP_DYN_START"))));
     }
-    // FPS target 30 (pace_target_30: the setting, or outdoors with "30 outdoors, 60 indoors"): held at 30 from
-    // the start - the factor only goes down when even 30 doesn't fit, and 60 is never looked for (the hold starts at
-    // the next decision, below). When the target goes back to 60 (indoors, or the setting changed) that hold ends at
-    // once - here, before the menu and the settle, so the frame pacer sees it ended as it decides (it held 30 for "dynamic
-    // resolution at its floor" otherwise: output_scale_dynamic_state) - and a paced GPU goes back to the factor it had
-    // at 60 (g_f60); a GPU that isn't paced keeps its factor and aims for 60 again, as it would have.
-    extern bool pace_target_30(void);
+    // FPS target 30 (the setting): held at 30 from the start - the factor only goes down when even 30 doesn't fit, and 60
+    // is never looked for (the hold starts at the next decision, below). When the target goes back to 60 that hold ends
+    // at once - here, before the menu and the settle - and a paced GPU goes back to the factor it had at 60 (g_f60); a
+    // GPU that isn't paced keeps its factor and aims for 60 again, as it would have.
     static bool was_t30;
-    bool t30 = pace_target_30();
+    bool t30 = settings_fps_target() == FPS_TARGET_30;
     if (was_t30 && !t30 && g_hold_dt > 0) {
         double to = g_dyn;
         if (g_paced) {
@@ -460,8 +434,8 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         g_dyn_n = g_dyn_gpu_n = 0, g_dyn_gpu_sum = g_dyn_win_sum = 0, g_sum_ms = 0, g_sum_n = 0;  // (the hold's frames: not 60's)
         g_down_hist = 0, g_down_fast_votes = 0, g_dyn_good = 0, g_prev_G = -1;
         memset(g_down_gw, 0, sizeof g_down_gw);
-        // (the first second at 60: the clock comes back up from the hold's cadence over the first frames - the pacer's
-        // probe gives it the same second - and the frames at the new factor settle)
+        // (the first second at 60: the clock comes back up from the hold's cadence over the first frames, and the frames
+        // at the new factor settle)
         g_dyn_cool_until = fmax(g_dyn_cool_until, now + 1.0);
     }
     was_t30 = t30;
@@ -527,7 +501,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         heat_reset();
         g_up_at = now, g_up_f = g_dyn;  // (the factor it has now: late at it soon is its clock cut, as after a step up to it)
         LOG("[dynres] thermal %s: heat rules on - a step up every %.0f s, a factor whose clock is cut is a ceiling for %.0f s or "
-            "more, probes from the pacer's hold a step under\n", THERMAL_NAME[g_thermal], DYN_HEAT_RAISE_WAIT, DYN_HEAT_WAIT);
+            "more\n", THERMAL_NAME[g_thermal], DYN_HEAT_RAISE_WAIT, DYN_HEAT_WAIT);
     } else if (g_hot && g_thermal < 2) {
         if (g_cool_since < 0) g_cool_since = now;
         else if (now - g_cool_since >= DYN_HEAT_COOL_S) {
@@ -550,20 +524,11 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     }
     // a paced GPU in a hold at 30 (see g_h_ceil): by lateness at the hold's cadence, not G + W
     bool paced_hold = gpu && g_paced && g_hold_dt > 0 && hold_vsyncs() == 2;
-    extern bool pace_is_slow(void);
-    bool pacer_hold = gpu && g_hold_dt == 0 && !t30 && pace_is_slow();  // (see g_pace_hold_at)
-    // the CPU's late frames (pace.c "Resolution first": the game thread's or the render thread's CPU time over a frame in
-    // DYN_CPU_FRAMES of the pacer's last 60): not the GPU's load - no step down, held or not, and no probe for 60 from the
-    // pacer's hold of them (a 20 ms game thread stepped a paced GPU 1.00 -> 0.80 before the pacer's hold, and each probe
-    // from that hold three steps further, to the floor)
+    // the CPU's late frames (the game thread's or the render thread's CPU time over a frame in DYN_CPU_FRAMES of the
+    // last 60: pace.c pace_cpu_frames): not the GPU's load - no step down, held or not (a 20 ms game thread stepped a
+    // paced GPU 1.00 -> 0.80)
     extern int pace_cpu_frames(void);
     bool cpu_frames = g_hold_dt == 0 && pace_cpu_frames() >= DYN_CPU_FRAMES;
-    if (pacer_hold && g_pace_hold_at < 0) g_pace_hold_at = now;
-    if (!pacer_hold && g_pace_hold_at >= 0) {  // (the hold's time wasn't time under the ceiling: its wait goes on after)
-        if (g_pc_until > g_pace_hold_at) g_pc_until += now - g_pace_hold_at;
-        g_pace_hold_at = -1;
-        dyn_went_up(now, g_dyn);  // (a return to 60 at this factor: see DYN_HEAT_CUT_S)
-    }
     bool win_setting = g_win_setting;
     g_win_setting = false;
     if (win_setting) g_w_at1 = g_w_below = -1;  // (another upscaler / anti-aliasing: the window step measured again)
@@ -616,7 +581,6 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
                         G, g_dyn, g_floor, g_dyn_floor, W);
                     g_hold_dt = 0, g_probing = true, g_probe_start = now, g_probe_good = 0, g_probe_from = g_dyn;
                     dyn_went_up(now, g_dyn);
-                    pace_try_60();  // (the game's 30 fps mode, if the frame pacer holds it, ends too: pace.c)
                 }
             }
         }
@@ -624,9 +588,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         // while frames wait for the display: UHD 770, 1080p window, G 15.9 ms at 0.50 held at 30 against 9-11 at 60),
         // so the hold's own measure may never show 60 fitting again (it stayed at 30 for the rest of a run). Idle by the
         // floor's estimate, not the GPU's time now: held, the factor climbs while 30 fits (G + W up to 26 ms), so the GPU
-        // looked busy and no probe came (Retroid Pocket 5 at 0.85). The probe ends the frame pacer's hold of the game's
-        // 30 fps mode too (pace_try_60): it only lowered the resolution before, the game stayed at 30 and every probe
-        // failed (pace.c). Every probe
+        // looked busy and no probe came (Retroid Pocket 5 at 0.85). Every probe
         // wait (10 s, doubling each time a probe fails, at most a minute) it tries 60 at the floor; a probe that fails is
         // back in the hold within ~1.5 s at the factor it had, with frames that were at 30 anyway. After a failed probe
         // the next one waits until the floor's estimate is 10% under what that probe measured there (the scene got
@@ -638,51 +600,14 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
         // (paced: G + W at 30 says nothing of 60 - a probe every probe wait, which doubles at each failure to a minute)
         bool probe_ok = paced_hold || (now - g_probe_fail_at > 120.0 && g_probe_fail_gw <= 1.15 * DYN_BUDGET) || (floor_gw > 0 && floor_gw < 0.9 * g_probe_fail_gw);
         double idle_gw = floor_gw > 0 ? floor_gw : avg_gpu;
-        // (paced: its time at 30 says nothing of 60 - a probe every probe wait, as from the pacer's hold)
+        // (paced: its time at 30 says nothing of 60 - a probe every probe wait)
         if (g_hold_dt > 0 && !hold_up && !t30 && hold_vsyncs() == 2 && (idle_gw < 0.7 * g_hold_dt || paced_hold) && now >= g_probe_at && probe_ok) {
             LOG("[dynres] held at 30 with the GPU %.0f%% busy at the floor (game %.1f + window %.1f ms at %.2f): its clock may "
                 "be down, trying 60 at %.2f\n", 100 * idle_gw / g_hold_dt, G, W, g_dyn, g_dyn_floor);
-            pace_try_60();
             g_hold_dt = 0, g_probing = true, g_probe_start = now, g_probe_good = 0;
             g_hold_up_votes = g_hold_miss = g_hold_met_votes = 0;
             g_probe_from = g_dyn, g_dyn = g_dyn_floor;
             dyn_went_up(now, g_dyn);
-        }
-        // The pacer's hold with Dynamic holding nothing (see g_pace_hold_at) and a probe out - from the pacer's hold, or
-        // its own hold's at the floor above: held again after the pacer's second of grace and its frames, the probe
-        // failed, and Dynamic's own hold didn't take over (held_back: the floor with G + W over the budget, 4 decisions
-        // in a row - it puts the probe's factor back itself; a floor right at the budget never gave it those, and the
-        // probe stayed out for good). A probe taken at the floor (Dynamic's own hold's) goes back to the factor it left;
-        // one from the pacer's hold keeps the step its late frames took
-        if (pacer_hold && g_probing && now - g_probe_start >= 4.0) {
-            g_probe_wait = fmin(g_probe_wait * 2, DYN_PROBE_MAX);
-            g_probe_fail_at = now;
-            if (g_dyn < g_probe_from && !g_pace_probe) {
-                LOG("[dynres] 60 fps didn't fit at %.2f: back to %.2f\n", g_dyn, g_probe_from);
-                g_dyn = g_probe_from;
-            }
-            g_probing = g_pace_probe = false;
-            g_probe_at = now + g_probe_wait;
-        }
-        if (pacer_hold && g_paced && !g_probing && now - g_pace_hold_at >= g_probe_wait && now >= g_probe_at && !cpu_frames) {
-            double to = g_dyn;
-            // (at heat: a step under the factor the hold had - the one whose clock was cut -, or the last factor that ran
-            // 60 steady at this heat if that's lower, and under the heat ceiling; a probe that fails keeps its step)
-            if (g_hot && !at_floor()) {
-                to = dyn_grid(g_dyn - DYN_STEP);
-                if (g_heat_ok_f > 0 && g_heat_ok_f < to) to = g_heat_ok_f;
-                if (to >= g_heat_ceil - 1e-6) to = dyn_grid(g_heat_ceil - DYN_STEP);
-            }
-            LOG("[dynres] the frame pacer has held 30 fps for %.0f s (game %.1f + window %.1f ms at %.2f): trying 60 at %.2f%s\n",
-                now - g_pace_hold_at, G, W, g_dyn, to, g_hot && to < g_dyn ? " (a step under at this heat)" : "");
-            pace_try_60();
-            g_probing = g_pace_probe = true;
-            g_probe_start = now, g_probe_good = 0, g_probe_from = g_dyn;
-            g_dyn = to;
-            dyn_went_up(now, to);
-            // (the frames were on time at this factor before the hold: a probe that comes late is its fallout first - see
-            // DYN_PC_FALLOUT - so it takes a step, not one each decision of the spike)
-            if (g_pc_ok_f >= g_dyn - 1e-6) g_pc_ok_at = now;
         }
         if (g_hold_dt > 0) budget = g_hold_dt * 0.87;
         // Target 30: the frames themselves must come every 33.3 ms. G + W fitting the hold's budget isn't enough where the
@@ -731,7 +656,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
             g_hold_miss = g_hold_up_votes = g_hold_met_votes = 0;
             // a probe that failed, or one met a moment ago that didn't last: wait longer for the next
             if (g_probing || now - g_probe_ok_at < 30.0) g_probe_wait = fmin(g_probe_wait * 2, DYN_PROBE_MAX);
-            // (a probe is judged within 8 s: the pacer's second of grace, its 60 frames, then this hold's second)
+            // (a probe is judged within 8 s)
             if (g_probing && now - g_probe_start < 8.0) g_probe_fail_gw = G + W, g_probe_fail_at = now;
             if (g_probing && now - g_probe_start < 8.0 && g_probe_from > g_dyn) {  // (a probe failed: the hold's factor again)
                 LOG("[dynres] 60 fps didn't fit: back to %.2f\n", g_probe_from);
@@ -749,12 +674,10 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
                 LOG("[dynres] game %.1f + window %.1f ms at %.2f (a frame every %.1f ms): 60 fps out of reach, holding %.0f "
                     "fps; the factor goes up while G + W fits %.1f ms\n", G, W, g_dyn, avg_dt, 1000 / g_hold_dt, budget);
         }
-        // a probe met 60: two decisions in a row (one could be the game's own frames before its 30 fps mode ends). One from
-        // the pacer's hold: the frames on time (G + W may read over the budget on a paced GPU with the frames on time)
-        bool met60 = g_pace_probe ? !pacer_hold && nlate <= 1 && avg_dt < 20 : avg_gpu <= DYN_BUDGET && avg_dt < 20;
+        // a probe met 60: four decisions in a row
+        bool met60 = avg_gpu <= DYN_BUDGET && avg_dt < 20;
         g_probe_good = g_probing && g_hold_dt == 0 && met60 ? g_probe_good + 1 : 0;
-        if (g_probe_good >= 4 || (g_pace_probe && !pacer_hold && now - g_probe_start >= 8.0))  // (not held again in 8 s: met)
-            g_probing = g_pace_probe = false, g_probe_good = 0, g_probe_ok_at = now, g_probe_wait = 10.0;
+        if (g_probe_good >= 4) g_probing = false, g_probe_good = 0, g_probe_ok_at = now, g_probe_wait = 10.0;
     }
     // the last step down's check (see g_paced): its first measure
     if (g_chk_from > 0 && g_dyn == g_chk_from) g_chk_from = -1;  // (undone already)
@@ -793,12 +716,9 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     // (and a late frame now with 3 or more in the last second: a factor a little over makes one late every few frames,
     // under 2 a quarter second - it sat at 0.80 at 55 fps for 46 s)
     static int late_hist[4];  // late frames of the last 4 decisions (a second)
-    // (the pacer's hold: its 33 ms frames aren't late frames - see g_pace_hold_at -, nor are those of the first second of a
-    // probe of it: the pacer's grace, the clock coming back up)
-    bool no_late = pacer_hold || (g_pace_probe && now - g_probe_start < 1.0);
-    memmove(late_hist + 1, late_hist, 3 * sizeof *late_hist), late_hist[0] = no_late || g_hold_dt > 0 ? 0 : nlate;  // (held: 33 ms frames aren't late)
+    memmove(late_hist + 1, late_hist, 3 * sizeof *late_hist), late_hist[0] = g_hold_dt > 0 ? 0 : nlate;  // (held: 33 ms frames aren't late)
     int late4 = late_hist[0] + late_hist[1] + late_hist[2] + late_hist[3];
-    if (paced) slow = !no_late && ((nlate >= 2 && nlate * 6 >= N) || (nlate >= 1 && late4 >= 3)) && avg_gpu > 0.8 * budget;
+    if (paced) slow = ((nlate >= 2 && nlate * 6 >= N) || (nlate >= 1 && late4 >= 3)) && avg_gpu > 0.8 * budget;
     // the hold's own: late at its cadence (see g_h_ceil), the same votes
     memmove(g_h_late_hist + 1, g_h_late_hist, 3 * sizeof *g_h_late_hist), g_h_late_hist[0] = g_hold_dt > 0 ? nlate_h : 0;
     int late4_h = g_h_late_hist[0] + g_h_late_hist[1] + g_h_late_hist[2] + g_h_late_hist[3];
@@ -834,14 +754,8 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     // Frames missing vsync often (a frame every 20 ms on average) with the GPU near the budget count as over too. The
     // frames missing 60 outright (G + W over a whole refresh) acts sooner.
     bool must = false;
-    if (g_hold_dt == 0 && !hold_wait && paced && no_late) {  // (a paced GPU's time at 30: its clock - see g_pace_hold_at)
-        g_down_hist = 0, g_down_fast_votes = 0;
-        memset(g_down_gw, 0, sizeof g_down_gw);
-    } else if (g_hold_dt == 0 && !hold_wait) {
-        // (not while the frame pacer holds the game at 30 with G + W inside 60's budget: the frames come every 33 ms for the
-        // pacer's reasons - the CPU, the window's image, the GPU's lowered clock - and a lower factor doesn't change that.
-        // A Retroid stepped 0.45 -> 0.40 -> 0.33 there with the GPU at 12 ms)
-        bool over = slow || (gpu && !cpu_frames && avg_dt > 20.0 && avg_gpu > (pace_is_slow() ? budget : 0.8 * budget));
+    if (g_hold_dt == 0 && !hold_wait) {
+        bool over = slow || (gpu && !cpu_frames && avg_dt > 20.0 && avg_gpu > 0.8 * budget);
         if (over && !slow) slow = true;  // (the steps below go by `slow`)
         g_down_hist = (g_down_hist << 1 | over) & 15;
         memmove(g_down_gw + 1, g_down_gw, 3 * sizeof *g_down_gw);
@@ -861,7 +775,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     if (paced && !slow && nlate == 0 && !spikes) g_pc_ok_f = g_dyn, g_pc_ok_g = G, g_pc_ok_at = now;
     // ... and for how long (at heat: steady 60 for DYN_HEAT_STEADY_S at a factor is the one to probe from; at the heat
     // ceiling - a probe of it once its wait was out - it moves the ceiling a step up: the next step is the next probe)
-    if (paced && !slow && nlate == 0 && !spikes && !no_late) { if (g_ok_since < 0) g_ok_since = now; }
+    if (paced && !slow && nlate == 0 && !spikes) { if (g_ok_since < 0) g_ok_since = now; }
     else g_ok_since = -1;
     // (the hold's: steady at its heat ceiling moves that a step up - see g_h_ceil)
     if (paced_hold && !slow && nlate_h == 0 && !spikes) { if (g_h_ok_since < 0) g_h_ok_since = now; }
@@ -907,8 +821,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
                 // (paced, the frames missing 60 outright - half of them or more a vsync late - at a factor they were on
                 // time at a moment ago, with no step up in the last 4 s (a raise's failure is one step back: the step
                 // under it fit) and the heat rules off (a clock cut inflates every factor alike): the scene got heavier.
-                // The frame pacer leaves the GPU's late frames to Dynamic above its floor now (pace.c "Resolution
-                // first"), and a step a second from 1.00 to a 0.65 floor is seconds of late frames, so this goes
+                // A step a second from 1.00 to a 0.65 floor is seconds of late frames, so this goes
                 // several steps at once: towards where G + W is predicted to fit, as a GPU that isn't paced goes - but
                 // this G already carries some of the fallout (the iPhone's first late quarter second at 1.00 read 18.8
                 // against 13.5 on time), so by how many frames are late instead of by G alone: two steps with half of
@@ -1085,8 +998,6 @@ decided:
 }
 
 double output_scale_dynamic_factor(void) { return g_dyn; }
-static bool g_dyn_active;  // (Dynamic is the resolution in use: output_scale, not pinned)
-int output_scale_dynamic_state(void) { return !g_dyn_active ? 0 : at_floor() || g_hold_dt > 0 ? 1 : 2; }
 static volatile int g_render_w, g_render_h;  // (the last frame's render size: the FPS counter's, menu.mm)
 void output_scale_render_size(int *w, int *h) { *w = g_render_w, *h = g_render_h; }
 double output_scale_dynamic_hold_fps(void) { return g_hold_dt > 0 ? 1000 / g_hold_dt : 0; }
@@ -1170,9 +1081,8 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     // render height in units of the Switch's 1080 lines
     double h, dyn = 1.0;
     int mode = g_settings.dyn_res ? RES_DYNAMIC : g_settings.res_mode;  // (Dynamic: up to the display, the setting aside)
-    if (mode != RES_DYNAMIC) g_dyn_active = false;
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
-    // not a setting): the frame pacer's 30 fps hold and backoff were learned under the old load (pace.c).
+    // not a setting): what frame pacing counted was under the old load (pace.c).
     static int p_mode = -1, p_ups, p_aa, p_fps;
     if (p_mode >= 0) {
         extern void pace_settings_changed(const char *what);
@@ -1193,7 +1103,6 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
             if (pinned < 0) pinned = getenv("LARECOMP_DYN_TEST") ? atof(getenv("LARECOMP_DYN_TEST")) : 0;
             if (pinned > 0) dyn = pinned;
             else { dyn_update(now, game_ms, win_ms, h * 1080); dyn = g_dyn; }
-            g_dyn_active = pinned <= 0;
         }
         else if (mode == RES_Q75) h *= 0.75;
         else if (mode == RES_Q25) h *= 0.25;
