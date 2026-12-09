@@ -230,7 +230,7 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | `LARECOMP_SPIKE_EVERY` | frames | How often `LARECOMP_SPIKE_MS` stalls (default 60). |
 | `LARECOMP_SPIKE_FROM` | frame | First frame for spikes (default 2700). |
 | `LARECOMP_TICK_SCALE` | number | Scale the game's clock (default 1). |
-| `LARECOMP_INTERP` | `on`, `off` (or `0`), `measure` | Override the frame generation setting. `measure` logs and matches without extra images. |
+| `LARECOMP_INTERP` | `on`, `off` (or `0`), `measure` | Override the frame generation setting. The setting is hidden for now (`FRAME_GENERATION_SHOWN`, `runtime/settings.h`), so `on` is the only way to turn it on. `measure` logs and matches without extra images. |
 | `LARECOMP_INTERP_HZ` | Hz | Use this display refresh rate for frame generation instead of the one reported. |
 | `LARECOMP_PCORE` | 0 | Linux / Windows: no pinning to performance cores. |
 | `LARECOMP_PCORE_GUEST` | 0 | Linux: let game threads run on all cores. |

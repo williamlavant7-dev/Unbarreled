@@ -884,10 +884,12 @@ static void tab_display(void) {
                "resolution, so their edges are sharper. Higher uses more graphics memory. 0.5x is faster with blockier "
                "edges. Off removes them.");
 
-    opt_section("Experimental");  // (user 2026-11-12)
-    opt_toggle("Frame Generation", &g_settings.frame_interp, false,
-               "Draws extra images between the game's frames for smoother motion, up to your display's refresh rate. On "
-               "a 120 Hz display the game shows 120 fps. Some visual glitches are possible.");
+    if (FRAME_GENERATION_SHOWN) {  // (hidden for now: settings.h)
+        opt_section("Experimental");  // (user 2026-11-12)
+        opt_toggle("Frame Generation", &g_settings.frame_interp, false,
+                   "Draws extra images between the game's frames for smoother motion, up to your display's refresh "
+                   "rate. On a 120 Hz display the game shows 120 fps. Some visual glitches are possible.");
+    }
     opt_end();
 }
 
