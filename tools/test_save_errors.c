@@ -54,8 +54,8 @@ int main(int argc, char **argv) {
     assert(!commit_mount(&mount) && first_byte(path) == 'a');
     assert_clean(&fs);
 
-    // A failed write (disk full after a short write, a zero-byte write) or flush: the game is told it worked, the
-    // Commit drops that save and the committed one stays.
+    // A failed write (disk full after a short write, a zero-byte write): the game is told it worked, the Commit drops
+    // that save and the committed one stays.
     written = 0; write_fail_after = 4;
     save(&mount, "bbbbbbbbbb", 10); write_fail_after = -1;
     assert(!commit_mount(&mount) && first_byte(path) == 'a'); assert_clean(&fs);
@@ -63,10 +63,13 @@ int main(int argc, char **argv) {
     assert(!commit_mount(&mount) && first_byte(path) == 'a'); assert_clean(&fs);
     opened = open_file(&mount, "/slot.bin", 2); assert(!opened.result);
     assert(!write_file(opened.objects[0], "d", 1, 0));
+    // A Flush doesn't sync a working copy (the Commit does, on the save writer): a disk that can't sync then
+    // doesn't fail it, and the save lands at the Commit.
     IpcReq flush = {.cmd=2}; IpcResp response = {0};
     sync_error = 1; file(opened.objects[0], &flush, &response); sync_error = 0;
     assert(!response.result); close_file(opened.objects[0]);
-    assert(!commit_mount(&mount) && first_byte(path) == 'a'); assert_clean(&fs);
+    assert(!commit_mount(&mount) && first_byte(path) == 'd'); assert_clean(&fs);
+    put_file(path, 'a', 32);
 
     // The Commit itself fails (syncing the working copy): success for the game, committed save kept, copy dropped.
     save(&mount, "e", 1);
@@ -113,6 +116,6 @@ int main(int argc, char **argv) {
     assert(write_file(opened.objects[0], "j", 1, 0)); write_fail_after = -1;
     close_file(opened.objects[0]);
     assert(first_byte(path) == 'i' && !fs.npending && !commit_mount(&mount));
-    puts("Save errors: staging, short writes, write/flush/commit failures (game told success, committed save kept), "
+    puts("Save errors: staging, short writes, write/commit failures (game told success, committed save kept), flush, "
          "recovery and SD behavior passed");
 }

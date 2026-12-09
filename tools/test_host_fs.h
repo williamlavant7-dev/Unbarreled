@@ -19,8 +19,10 @@ ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) {
 static int sync_error, write_interrupts, write_zero;
 static size_t write_limit, written;
 static int64_t write_fail_after = -1;
+static int sync_delay_ms;  // (a slow disk)
 static int test_sync(int fd) {
     if (sync_error) { errno = EIO; return -1; }
+    if (sync_delay_ms) usleep(sync_delay_ms * 1000);
     return fsync(fd);
 }
 static ssize_t test_write(int fd, const void *p, size_t n, off_t off) {
@@ -44,8 +46,13 @@ const char *g_romfs_dir;
 int rt_romfs_files;
 uint64_t rt_romfs_bytes;
 int rt_romfs_missing;
+int rt_romfs_mods;
+const char *rt_data_root(void) { return "."; }
+bool settings_mod_off(const char *name) { return false; }
 const char *rando_seed_dir(void) { return NULL; }
 bool romfs_layout(const char *p, RomfsLayout *l, char *why, size_t n) { abort(); }
+bool romfs_layout_mods(const char *dir, const char *const *mods, int nmods, RomfsLayout *out, char *why, size_t why_size,
+                       int *replaced, int *added) { abort(); }
 bool rando_romfs_override(const char *p, char *out, size_t n) { abort(); }
 void romfs_file_read_hook(const char *p) { abort(); }
 void enemy_random_filter(const char *p, uint64_t off, uint8_t *d, uint64_t n) {}
@@ -56,7 +63,6 @@ void weather_cycle_save_read(const char *p, uint64_t a, int64_t o, int64_t n) {}
 void weather_cycle_save_written(const char *p, uint64_t a, int64_t o, int64_t n) {}
 void dpad_items_save_read(const char *p, uint64_t a, int64_t o, int64_t n) {}  // (runtime/hle/dpad_items.c)
 void dpad_items_save_written(const char *p, uint64_t a, int64_t o, int64_t n) {}
-void pace_hitch(const char *why) {}  // (runtime/nvn/pace.c: a save commit is a stall)
 static int notices;  // save-failed warnings shown (fs.c tells the player once per run)
 void menu_save_failed(const char *folder) { notices++; }
 #ifdef __linux__
@@ -81,7 +87,6 @@ bool game_romfs_check_file(GameRomfsCheck *c, const char *rel, uint64_t size, ui
 int game_romfs_check_end(GameRomfsCheck *c) { return 0; }
 bool game_romfs_exefs_copy(const char *game_dir, const char *rel, uint64_t size) { return false; }
 __attribute__((constructor)) static void test_ga_init(void) { test_ga.LIVE_SAVE = (uintptr_t)live_save; }
-#include "../runtime/hle/flags_ext.c"
 Service *service_new(const char *name, ServiceHandler handler, void *state) {
     Service *s = calloc(1, sizeof *s); s->name = name; s->handler = handler; s->state = state; return s;
 }
@@ -103,6 +108,6 @@ static uint32_t write_file(Service *s, const void *p, size_t n, unsigned option)
     uint64_t args[3] = {option, 0, n}; IpcReq q = {.cmd=1, .data=(const uint8_t *)args, .na=1};
     q.a[0] = (IpcBuf){(uintptr_t)p, n}; IpcResp r = {0}; file(s, &q, &r); return r.result;
 }
-static uint32_t commit_mount(Service *s) {
-    IpcReq q = {.cmd=10}; IpcResp r = {0}; filesystem(s, &q, &r); return r.result;
+static uint32_t commit_mount(Service *s) {  // (and the save writer done: what the game's next call on a mount sees)
+    IpcReq q = {.cmd=10}; IpcResp r = {0}; filesystem(s, &q, &r); save_writer_idle(); return r.result;
 }

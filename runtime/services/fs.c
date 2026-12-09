@@ -313,6 +313,7 @@ static int ov_file_fd(int i) {
 
 // Reboot: the next seed builds its own index / overlay when the game opens the RomFS again.
 static void mounts_reset(void);
+static void save_writer_idle(void);
 RT_ON_RESET(fs_reset) {
     pthread_mutex_lock(&g_ov_lock);
     ov_fds_close();
@@ -326,6 +327,7 @@ RT_ON_RESET(fs_reset) {
     npatches = 0;
     rom_files = NULL, rom_nfiles = 0, rom_data_off = 0;
     base_close();
+    save_writer_idle();  // (the old boot's last save)
     mounts_reset();  // (the old boot's mounts are gone with it)
     g_save_dir = "save";
 }
@@ -527,6 +529,7 @@ static Service *open_romfs_storage(void) {
 // file - so a crash or power loss mid-save leaves the last committed save, never a half-written one (the save
 // backups PR #55 was closed in favour of this). Reads see the pending copy, as the Switch's do before a commit. A
 // copy left by a crash is dropped at the next mount (uncommitted, as on the Switch). The SD card mount writes in place.
+// The syncing and replacing is done by the save writer thread, not by the game's Commit call (see save_writer).
 // A save that can't be written (save folder not writable, disk full, ...) is dropped whole and the committed save
 // stays as it was, but the game is never told: its SDK aborts on any failed OpenFile / Write / Flush / Commit (the
 // crash dialog), and it has no "could not save" path anyway. The player gets one warning (save_failed) instead.
@@ -697,26 +700,103 @@ static void drop_slot(const char *path) {
 }
 // Commit always succeeds for the game (see save_failed). A save that failed is dropped whole. If only the sidecar's
 // rename failed (the data is already replaced), its working copy stays for the next mount to finish the pair.
-static void commit(HostFs *fs) {
-    extern void pace_hitch(const char *why);  // nvn/pace.c
-    if (fs->npending) pace_hitch("a save commit");
-    for (int i = 0; i < fs->npending; i++) {
-        const char *path = fs->pending[i];
-        if (fs->failed[i]) {
+static void commit_slots(HostFs *fs, int n, char (*pending)[1100], const bool *failed) {
+    for (int i = 0; i < n; i++) {
+        const char *path = pending[i];
+        if (failed[i]) {
             drop_slot(path);
             save_failed(fs, "dropped the failed save", path, 0);
         } else if (!commit_slot(path)) {
             int error = errno;
-            char pending[1200];
+            char work[1200];
             struct stat st;
-            snprintf(pending, sizeof pending, "%s.pending", path);
-            if (!stat(pending, &st)) {
+            snprintf(work, sizeof work, "%s.pending", path);
+            if (!stat(work, &st)) {
                 drop_slot(path);
                 save_failed(fs, "could not commit", path, error);
             } else LOG("[save] committed %s, but not its flags sidecar yet (%s): the next mount finishes it\n", path,
                        strerror(error));
         } else LOG("[save] committed %s\n", path);
     }
+}
+
+// The save writer. DKCR saves on its main thread as a level starts and as it ends, and syncing the working copies to
+// the disk there took 30 ms to over a second on a hard drive: the game froze for that long, at random. Its Commit now
+// hands the working copies to this thread, which syncs and replaces them in order, and the game goes on. Every other
+// call on a save mount, a new mount, a reboot and quitting first wait for it (save_writer_idle), so nothing reads or
+// stages a save while it is half-committed. A crash meanwhile leaves the last committed save or this one, never a mix
+// (commit_slot is made for that).
+typedef struct SaveJob {  // a Commit: the mount's working copies as they were then
+    HostFs *fs;
+    int n;
+    char pending[PENDING_MAX][1100];
+    bool failed[PENDING_MAX];
+    struct SaveJob *next;
+} SaveJob;
+static pthread_mutex_t g_writer_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_writer_cond = PTHREAD_COND_INITIALIZER;  // (a commit queued, or the writer went idle)
+static SaveJob *g_jobs, **g_jobs_tail = &g_jobs;
+static bool g_writer_busy, g_writer_started;
+
+static void *save_writer(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_writer_lock);
+    for (;;) {
+        while (!g_jobs) pthread_cond_wait(&g_writer_cond, &g_writer_lock);
+        SaveJob *j = g_jobs;
+        if (!(g_jobs = j->next)) g_jobs_tail = &g_jobs;
+        g_writer_busy = true;
+        pthread_mutex_unlock(&g_writer_lock);
+        commit_slots(j->fs, j->n, j->pending, j->failed);
+        free(j);
+        pthread_mutex_lock(&g_writer_lock);
+        g_writer_busy = false;
+        pthread_cond_broadcast(&g_writer_cond);
+    }
+    return NULL;
+}
+
+// Wait until every commit handed to the writer is on the disk. (Also an atexit handler: registered after the
+// renderer's, so it runs before that one ends the process.)
+static void save_writer_idle(void) {
+    pthread_mutex_lock(&g_writer_lock);
+    while (g_jobs || g_writer_busy) pthread_cond_wait(&g_writer_cond, &g_writer_lock);
+    pthread_mutex_unlock(&g_writer_lock);
+}
+
+// the job to the writer (started on the first commit); false if it can't be started
+static bool writer_queue(SaveJob *j) {
+    pthread_mutex_lock(&g_writer_lock);
+    if (!g_writer_started) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, save_writer, NULL)) { pthread_mutex_unlock(&g_writer_lock); return false; }
+        pthread_detach(t);
+        g_writer_started = true;
+        atexit(save_writer_idle);
+    }
+    *g_jobs_tail = j;
+    g_jobs_tail = &j->next;
+    pthread_cond_broadcast(&g_writer_cond);
+    pthread_mutex_unlock(&g_writer_lock);
+    return true;
+}
+
+static void commit(HostFs *fs) {
+    if (!fs->npending) return;
+    SaveJob *j = calloc(1, sizeof *j);
+    if (j) {
+        j->fs = fs;
+        j->n = fs->npending;
+        memcpy(j->pending, fs->pending, sizeof j->pending);
+        memcpy(j->failed, fs->failed, sizeof j->failed);
+        fs->npending = 0;
+        if (writer_queue(j)) return;
+        commit_slots(j->fs, j->n, j->pending, j->failed);  // (no writer thread: here, as before)
+        free(j);
+        return;
+    }
+    save_writer_idle();  // (no memory for the job: here, after the commits before it)
+    commit_slots(fs, fs->npending, fs->pending, fs->failed);
     fs->npending = 0;
 }
 // Recover pairs before dropping abandoned working copies: deleting the data copy first would make an
@@ -825,8 +905,9 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 2:  // Flush
-        if (f->dropped) break;
-        if (fsync(f->fd) && f->fs) file_failed(f, "flush", errno);
+        // (not a save file's working copy: its Commit syncs it, on the save writer - here it froze the game too)
+        if (f->dropped || f->fs) break;
+        fsync(f->fd);
         break;
     case 3:  // SetSize
         if (f->dropped) break;
@@ -911,6 +992,7 @@ static int rm_rf(const char *p, bool keep_root) {
 static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     HostFs *fs = s->state;
     char p[2048], p2[2048];
+    if (fs->journaled && req->cmd != 10) save_writer_idle();  // (a Commit still being written: see save_writer)
     host_path(fs, in_path(req, 0), p, sizeof p);
     switch (req->cmd) {
     case 0: {  // CreateFile(option, size)
@@ -988,6 +1070,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
 }
 
 static Service *open_host_fs(const char *sub) {
+    save_writer_idle();  // (its working copies aren't left over from a crash: never dropped below)
     HostFs *fs = calloc(1, sizeof *fs);
     if (getenv("LARECOMP_SAVE_DIR")) g_save_dir = getenv("LARECOMP_SAVE_DIR");  // test runs use a scratch copy
     snprintf(fs->root, sizeof fs->root, "%s/%s", g_save_dir, sub);
