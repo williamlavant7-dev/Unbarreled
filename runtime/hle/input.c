@@ -1033,17 +1033,17 @@ static bool p2_connected(void);
 static void p2_changed(void) {
     LOG("[input] player 2 %s\n", p2_connected() ? "connected" : "disconnected");
     if (!style_event_p2) return;
-    pthread_mutex_lock(&g_klock);
+    kernel_lock();
     kernel_signal(style_event_p2);
-    pthread_mutex_unlock(&g_klock);
+    kernel_unlock();
 }
 HLE_FUNC("_ZN2nn3hid27BindNpadStyleSetUpdateEventERKjPNS_2os15SystemEventTypeENS3_14EventClearModeE", hid_bind_style_event) {
     uint32_t w, r;
     KEvent *ev = kernel_create_event_pair(&w, &r);
     if (*(uint32_t *)(uintptr_t)c->x[0] == 1) style_event_p2 = ev;
-    pthread_mutex_lock(&g_klock);
+    kernel_lock();
     kernel_signal(ev);
-    pthread_mutex_unlock(&g_klock);
+    kernel_unlock();
     uint64_t clear_mode = c->x[2];
     c->x[0] = c->x[1];
     c->x[1] = r;

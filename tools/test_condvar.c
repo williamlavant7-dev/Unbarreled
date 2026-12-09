@@ -38,19 +38,19 @@ static void *signal_waiter(void *unused) {
     // Wait until the real waiter has atomically released its mutex and joined
     // the condition queue; do not depend on a scheduling delay in the test.
     for (;;) {
-        pthread_mutex_lock(&g_klock);
+        klock_lock();
         bool ready = g_waitlist == &waiter && waiter.wait_kind == WAIT_CONDVAR;
         if (ready && contended) mutex_word = 0x222;
-        pthread_mutex_unlock(&g_klock);
+        klock_unlock();
         if (ready) break;
         sched_yield();
     }
     svc_signal_process_wide_key((uint64_t)&condition_word, 1);
     if (contended) {
-        pthread_mutex_lock(&g_klock);
+        klock_lock();
         assert(waiter.wait_kind == WAIT_MUTEX);
         mutex_release((uint64_t)&mutex_word);
-        pthread_mutex_unlock(&g_klock);
+        klock_unlock();
     }
     return NULL;
 }
@@ -69,7 +69,7 @@ static void *arbiter_adder(void *unused) {
 int main(void) {
     waiter.handle = 0x130;
     waiter.prio = 46;
-    pthread_cond_init(&waiter.cond, NULL);
+    kc_init(&waiter.cond);
     t_cur = &waiter;
     for (int i = 0; i < 40; i++) {
         mutex_word = waiter.handle;
@@ -119,7 +119,7 @@ int main(void) {
         pthread_join(adder, NULL);
         assert(arbiter_word == (uint32_t)(2 * arbiter_adds + kernel_delta));
     }
-    pthread_cond_destroy(&waiter.cond);
+    kc_destroy(&waiter.cond);
     puts("PASS: timeout returns unlocked; repeated SDK reacquire; signal returns owned; contended ownership transfer; "
          "cancel kept for WaitSynchronization; atomic address arbiter updates");
     return 0;
