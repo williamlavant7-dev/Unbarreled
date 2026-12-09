@@ -26,7 +26,50 @@
 #define PSEUDO_PROCESS 0xFFFF8001u
 #define WAITERS_BIT 0x40000000u
 
-pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
+// The kernel lock. Guest threads hand Horizon mutexes and condition variables to each other through it, and the game
+// leans on that: on a level's loading screen Unity's loading thread and the main thread trade one lock ~10,000 times
+// in a row, a frame of 100+ ms at ~11 us a handoff. winpthreads' mutex and condition variable cost ~3 us per handoff
+// between two threads, Windows' own slim lock and condition variable ~0.4 us, so on Windows the kernel uses those.
+#ifdef _WIN32
+static SRWLOCK g_klock = SRWLOCK_INIT;
+_Static_assert(sizeof(KCond) == sizeof(CONDITION_VARIABLE), "KCond is a CONDITION_VARIABLE");
+#define KCOND_INIT {0}
+static inline void klock_lock(void) { AcquireSRWLockExclusive(&g_klock); }
+static inline void klock_unlock(void) { ReleaseSRWLockExclusive(&g_klock); }
+static inline bool klock_trylock(void) { return TryAcquireSRWLockExclusive(&g_klock) != 0; }
+static inline void kc_init(KCond *c) { InitializeConditionVariable((PCONDITION_VARIABLE)c); }
+static inline void kc_destroy(KCond *c) { (void)c; }
+static inline void kc_signal(KCond *c) { WakeConditionVariable((PCONDITION_VARIABLE)c); }
+static inline void kc_broadcast(KCond *c) { WakeAllConditionVariable((PCONDITION_VARIABLE)c); }
+static inline void kc_wait(KCond *c) { SleepConditionVariableSRW((PCONDITION_VARIABLE)c, &g_klock, INFINITE, 0); }
+static int64_t ns_until(const struct timespec *ts) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    return (int64_t)(ts->tv_sec - now.tv_sec) * 1000000000 + (ts->tv_nsec - now.tv_nsec);
+}
+// Until an absolute CLOCK_REALTIME deadline, as pthread_cond_timedwait: false once it has passed. Windows takes
+// milliseconds (rounded up here: never back before the deadline).
+static inline bool kc_timedwait(KCond *c, const struct timespec *ts) {
+    int64_t ns = ns_until(ts);
+    if (ns <= 0) return false;
+    if (SleepConditionVariableSRW((PCONDITION_VARIABLE)c, &g_klock, (DWORD)((ns + 999999) / 1000000), 0)) return true;
+    return ns_until(ts) > 0;
+}
+#else
+static pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
+#define KCOND_INIT PTHREAD_COND_INITIALIZER
+static inline void klock_lock(void) { pthread_mutex_lock(&g_klock); }
+static inline void klock_unlock(void) { pthread_mutex_unlock(&g_klock); }
+static inline bool klock_trylock(void) { return pthread_mutex_trylock(&g_klock) == 0; }
+static inline void kc_init(KCond *c) { pthread_cond_init(c, NULL); }
+static inline void kc_destroy(KCond *c) { pthread_cond_destroy(c); }
+static inline void kc_signal(KCond *c) { pthread_cond_signal(c); }
+static inline void kc_broadcast(KCond *c) { pthread_cond_broadcast(c); }
+static inline void kc_wait(KCond *c) { pthread_cond_wait(c, &g_klock); }
+static inline bool kc_timedwait(KCond *c, const struct timespec *ts) { return pthread_cond_timedwait(c, &g_klock, ts) == 0; }
+#endif
+void kernel_lock(void) { klock_lock(); }
+void kernel_unlock(void) { klock_unlock(); }
 static __thread KThread *t_cur;
 
 // ------------------------------------------------------------------ handle table
@@ -51,9 +94,9 @@ KObject *handle_get(uint32_t h) {
 }
 
 uint32_t kernel_new_handle(KObject *o) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     uint32_t h = handle_alloc(o);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return h;
 }
 
@@ -67,7 +110,7 @@ static void handle_close(uint32_t h) {
 // Threads blocked in WaitSynchronization; object signals wake only these (caller holds g_klock).
 static KThread *g_syncwaiters;
 
-static void wake(KThread *t) { pthread_cond_signal(&t->cond); }
+static void wake(KThread *t) { kc_signal(&t->cond); }
 
 void kernel_signal(KObject *o) {
     // caller holds g_klock
@@ -94,17 +137,17 @@ static void deadline(struct timespec *ts, int64_t timeout_ns) {
 }
 
 // Sleep on the current thread's condition. Returns false on timeout. Caller holds g_klock.
-static pthread_cond_t g_nothread_cond = PTHREAD_COND_INITIALIZER;
+static KCond g_nothread_cond = KCOND_INIT;
 // Time this thread spent blocked in the kernel (waits, sleeps): idle, not work. Frame pacing (nvn/pace.c)
 // takes the presenting thread's: a frame's busy time is its period minus this.
 __thread uint64_t g_blocked_ns;
 
 static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
-    pthread_cond_t *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
+    KCond *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
     uint64_t t0 = plat_now_ns();
     bool r = true;
-    if (timeout_ns < 0) pthread_cond_wait(cv, &g_klock);
-    else r = pthread_cond_timedwait(cv, &g_klock, ts) == 0;
+    if (timeout_ns < 0) kc_wait(cv);
+    else r = kc_timedwait(cv, ts);
     g_blocked_ns += plat_now_ns() - t0;
     return r;
 }
@@ -207,17 +250,17 @@ static KThread *g_threads;  // every thread of this boot (g_klock)
 // thread stops at its next safe point - the same ones a reboot unwinds at - where every guest register is in its
 // Cpu. A thread inside an svc (kernel waits included) already is at one: it counts as stopped at once and parks on
 // its way out. svcSetThreadActivity returns once the thread is stopped, so GetThreadContext3 right after reads it.
-static pthread_cond_t g_suspend_cond = PTHREAD_COND_INITIALIZER;  // (g_klock) a thread parked or was resumed
+static KCond g_suspend_cond = KCOND_INIT;  // (g_klock) a thread parked or was resumed
 static int g_suspend_reqs;  // threads asked to pause, for a cheap check at every safe point (__atomic)
 
 static void suspend_point(KThread *t) {
     if (!__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST)) return;
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     t->parked = true;
-    pthread_cond_broadcast(&g_suspend_cond);
-    while (__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST) && !g_rt_unwind) pthread_cond_wait(&g_suspend_cond, &g_klock);
+    kc_broadcast(&g_suspend_cond);
+    while (__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST) && !g_rt_unwind) kc_wait(&g_suspend_cond);
     t->parked = false;
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
 }
 
 void rt_unwind_point(void) {
@@ -237,7 +280,7 @@ static void wait_stopped(KThread *t);
 
 static uint32_t set_thread_activity(KThread *t, uint64_t activity) {
     if (activity > 1) return R_INVALID_ENUM;
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     bool was = t->suspend_req;
     if (activity == 1 && !was) {
         __atomic_store_n(&t->suspend_req, true, __ATOMIC_SEQ_CST);
@@ -245,12 +288,12 @@ static uint32_t set_thread_activity(KThread *t, uint64_t activity) {
     } else if (activity == 0 && was) {
         __atomic_store_n(&t->suspend_req, false, __ATOMIC_SEQ_CST);
         __atomic_sub_fetch(&g_suspend_reqs, 1, __ATOMIC_SEQ_CST);
-        pthread_cond_broadcast(&g_suspend_cond);
+        kc_broadcast(&g_suspend_cond);
     }
     // Pausing another thread: wait until it is stopped. Pausing itself: the caller is in this svc, and parks on its
     // way out.
     if (activity == 1 && t != t_cur) wait_stopped(t);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return R_OK;
 }
 
@@ -264,7 +307,7 @@ static void wait_stopped(KThread *t) {
         clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += 1000000;
         if (ts.tv_nsec >= 1000000000) ts.tv_sec++, ts.tv_nsec -= 1000000000;
-        pthread_cond_timedwait(&g_suspend_cond, &g_klock, &ts);
+        kc_timedwait(&g_suspend_cond, &ts);
         if (!warned && plat_now_ns() - t0 > 2000000000ull) {  // (a guest loop with no safe point in it)
             warned = true;
             LOG("[kernel] pausing thread %llu: still running after 2 s (pc %llx)\n", (unsigned long long)t->id,
@@ -275,13 +318,13 @@ static void wait_stopped(KThread *t) {
 
 // GetThreadContext3: the Switch's ThreadContext (0x320 bytes) of a stopped thread.
 static uint32_t get_thread_context(uint64_t out, KThread *t) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     // A paused thread that was inside an svc counts as stopped at once, but on its way out it clears in_svc a moment
     // before it parks. Reading its context in that gap failed, and the SDK aborts on that (an intermittent svcBreak
     // at startup, from the garbage collector's stop-the-world). It runs no guest code in the gap, so wait it out.
     if (t != t_cur && __atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST)) wait_stopped(t);
     bool ok = t != t_cur && thread_stopped(t);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     if (!ok) return 0xEA01;  // (not stopped: the kernel's "invalid state")
     uint8_t *o = (uint8_t *)(uintptr_t)out;
     const Cpu *c = &t->cpu;
@@ -318,18 +361,18 @@ static void *thread_main(void *arg) {
         suspend_point(t);  // (paused before it started: it starts when resumed)
         guest_call(&t->cpu, t->entry);
     }
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     t->finished = true;
     g_live_threads--;
     kernel_signal(&t->obj);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     t_cur = NULL;
     return NULL;
 }
 
 static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int prio, int core) {
     KThread *t = calloc(1, sizeof *t);
-    pthread_cond_init(&t->cond, NULL);
+    kc_init(&t->cond);
     t->obj.type = KOBJ_THREAD;
     t->entry = entry;
     t->prio = prio;
@@ -338,7 +381,7 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     t->cpu.sp = stack_top & ~15ull;
     t->cpu.excl_addr = ~0ull;
     t->cpu.thread = t;
-    pthread_mutex_lock(&g_klock);  // (two guest threads may create threads at once: one id and TLS slot each)
+    klock_lock();  // (two guest threads may create threads at once: one id and TLS slot each)
     t->id = next_thread_id++;
     g_live_threads++;
     t->tlr = TLS_BASE + tls_used;
@@ -346,7 +389,7 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     t->cpu.tpidrro = t->tlr;
     t->anext = g_threads;
     g_threads = t;
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return t;
 }
 
@@ -390,9 +433,9 @@ static void *hang_watch(void *arg);
 void kernel_run_main(KThread *t, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4) {
     t->cpu.x[0] = x0; t->cpu.x[1] = x1; t->cpu.x[2] = x2; t->cpu.x[3] = x3; t->cpu.x[4] = x4;
     thread_start(t);  // the host main thread goes on to run the window event loop
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     g_main_thread = t;
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     static bool watching;
     const char *e = getenv("LARECOMP_HANG_DUMP");
     uint64_t s = e ? strtoull(e, NULL, 10) : 30;
@@ -518,11 +561,11 @@ static bool kt_timed_key(uint64_t key, bool add) {
 }
 
 static uint32_t svc_arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     uint32_t v = __atomic_load_n(u32p(addr), __ATOMIC_SEQ_CST);
     kt(KT_LOCK, addr, 0, v, 0, owner, tag);
     if (v != (owner | WAITERS_BIT)) {
-        pthread_mutex_unlock(&g_klock);
+        klock_unlock();
         return R_OK;
     }
     KThread *t = t_cur;
@@ -531,16 +574,16 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) 
     t->wait_tag = tag;
     uint32_t r = block_current(-1);
     kt(KT_LOCK_END, addr, 0, rdw(addr), 0, 0, r);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return r == R_CANCELLED ? R_OK : r;
 }
 
 static uint32_t svc_arbitrate_unlock(uint64_t addr) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     uint32_t before = rdw(addr);
     mutex_release(addr);
     kt(KT_UNLOCK, addr, 0, before, rdw(addr), 0, 0);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return R_OK;
 }
 
@@ -548,7 +591,7 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
     static long late_us = -1;  // (test) LARECOMP_DEBUG_CV_LATE_WAIT=<us>: every condition variable wait starts that late
     if (late_us < 0) late_us = getenv("LARECOMP_DEBUG_CV_LATE_WAIT") ? atol(getenv("LARECOMP_DEBUG_CV_LATE_WAIT")) : 0;
     if (late_us > 0) usleep((useconds_t)late_us);  // (forces notify-before-wait races in the game's code: hle/delegate_null.c)
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     KThread *t = t_cur;
     uint32_t mbefore = rdw(mutex), kbefore = rdw(key);
     // The key says "waiters" before the mutex is let go, as Horizon does. nn::os's Signal / Broadcast read the key in
@@ -569,12 +612,12 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
     // controller thread's timer-event wait).
     uint32_t r = block_current(timeout);
     if (traced) kt(KT_WAIT_END, key, mutex, rdw(key), rdw(mutex), 0, r);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return r;
 }
 
 static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     uint32_t kbefore = rdw(key);
     int woken = 0;
     bool any_left = false;
@@ -600,7 +643,7 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
         if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key) any_left = true;
     if (!any_left) __atomic_store_n(u32p(key), 0, __ATOMIC_SEQ_CST);
     if (!kt_timed_key(key, false)) kt(KT_SIGNAL, key, 0, kbefore, rdw(key), (uint32_t)woken, (uint32_t)count);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
 }
 
 // ------------------------------------------------------------------ address arbiter
@@ -608,7 +651,7 @@ enum { ARB_WAIT_LESS = 0, ARB_DEC_WAIT_LESS = 1, ARB_WAIT_EQ = 2 };
 enum { ARB_SIGNAL = 0, ARB_SIGNAL_INC_EQ = 1, ARB_SIGNAL_MOD_EQ = 2 };
 
 static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value, int64_t timeout) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     int32_t cur = (int32_t)__atomic_load_n(u32p(addr), __ATOMIC_SEQ_CST);
     bool wait;
     if (type == ARB_WAIT_LESS) wait = cur < value;
@@ -619,13 +662,13 @@ static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value
         while ((wait = (int32_t)v < value) &&
                !__atomic_compare_exchange_n(u32p(addr), &v, v - 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
     } else if (type == ARB_WAIT_EQ) wait = cur == value;
-    else { pthread_mutex_unlock(&g_klock); return R_INVALID_ENUM; }
-    if (!wait) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
-    if (timeout == 0) { pthread_mutex_unlock(&g_klock); return R_TIMEOUT; }
+    else { klock_unlock(); return R_INVALID_ENUM; }
+    if (!wait) { klock_unlock(); return R_INVALID_STATE; }
+    if (timeout == 0) { klock_unlock(); return R_TIMEOUT; }
     t_cur->wait_kind = WAIT_ARBITER;
     t_cur->wait_addr = addr;
     uint32_t r = block_current(timeout);
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return r;
 }
 
@@ -651,7 +694,7 @@ static bool arbiter_update(uint64_t addr, int32_t expected, int32_t desired) {
 }
 
 static uint32_t svc_signal_to_address(uint64_t addr, uint32_t type, int32_t value, int32_t count) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     uint32_t r = R_OK;
     if (type == ARB_SIGNAL) {
         arbiter_wake(addr, count);
@@ -670,14 +713,14 @@ static uint32_t svc_signal_to_address(uint64_t addr, uint32_t type, int32_t valu
     } else {
         r = R_INVALID_ENUM;
     }
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return r;
 }
 
 // ------------------------------------------------------------------ wait synchronization
 
 static uint32_t svc_wait_synchronization(uint64_t handles_ptr, int32_t count, int64_t timeout, int32_t *index) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     struct timespec ts;
     if (timeout > 0) deadline(&ts, timeout);
     KThread *t = t_cur;
@@ -715,7 +758,7 @@ static uint32_t svc_wait_synchronization(uint64_t handles_ptr, int32_t count, in
         if (!ok) { r = R_TIMEOUT; goto out; }
     }
 out:
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
     return r;
 }
 
@@ -868,7 +911,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x0F: x[0] = R_OK; break;  // SetThreadCoreMask
     case 0x10: x[0] = t_cur->core; break;  // GetCurrentProcessorNumber
     case 0x11: case 0x12: case 0x17: {  // SignalEvent / ClearEvent / ResetSignal
-        pthread_mutex_lock(&g_klock);
+        klock_lock();
         KObject *o = handle_get((uint32_t)x[0]);
         if (!o) x[0] = R_INVALID_HANDLE;
         else {
@@ -876,12 +919,12 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             if (!ev) x[0] = R_INVALID_HANDLE;
             else {
                 if (imm == 0x11) kernel_signal(ev);
-                else if (imm == 0x17 && !ev->signaled) { x[0] = R_INVALID_STATE; pthread_mutex_unlock(&g_klock); break; }
+                else if (imm == 0x17 && !ev->signaled) { x[0] = R_INVALID_STATE; klock_unlock(); break; }
                 else ev->signaled = false;
                 x[0] = R_OK;
             }
         }
-        pthread_mutex_unlock(&g_klock);
+        klock_unlock();
         break;
     }
     case 0x13: {  // MapSharedMemory(handle, addr, size, perm)
@@ -907,9 +950,9 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     case 0x16:  // CloseHandle
-        pthread_mutex_lock(&g_klock);
+        klock_lock();
         handle_close((uint32_t)x[0]);
-        pthread_mutex_unlock(&g_klock);
+        klock_unlock();
         x[0] = R_OK;
         break;
     case 0x18: {  // WaitSynchronization(_, handles, count, timeout)
@@ -919,14 +962,14 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     case 0x19: {  // CancelSynchronization
-        pthread_mutex_lock(&g_klock);
+        klock_lock();
         KObject *o = handle_get((uint32_t)x[0]);
         if (o && o->type == KOBJ_THREAD) {
             ((KThread *)o)->cancel = true;
             wake((KThread *)o);
             x[0] = R_OK;
         } else x[0] = R_INVALID_HANDLE;
-        pthread_mutex_unlock(&g_klock);
+        klock_unlock();
         break;
     }
     case 0x1A: x[0] = svc_arbitrate_lock((uint32_t)x[0], x[1], (uint32_t)x[2]); break;
@@ -986,9 +1029,9 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 18: v = 0x01009D901BC56000ull; break;  // the program ID (DKCR HD's, as in its main.npdm)
         case 20: v = 0; break;
         case 24:  // free thread count (DKCR's newer SDK asks)
-            pthread_mutex_lock(&g_klock);
+            klock_lock();
             v = g_live_threads < THREAD_LIMIT ? (uint64_t)(THREAD_LIMIT - g_live_threads) : 0;
-            pthread_mutex_unlock(&g_klock);
+            klock_unlock();
             break;
         case 28: v = 0; break;  // alias region extra size (firmware 18+; DKCR's newer SDK asks): none, as for a game
         default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, x[3]);
@@ -1057,11 +1100,11 @@ void kernel_stop_threads(void (*idle)(void)) {
     uint64_t t0 = plat_now_ns(), logged = t0;
     for (;;) {
         int live = 0;
-        pthread_mutex_lock(&g_klock);
+        klock_lock();
         for (KThread *t = g_threads; t; t = t->anext)
             if (t->started && !t->finished) { live++; wake(t); }
-        pthread_cond_broadcast(&g_nothread_cond);
-        pthread_mutex_unlock(&g_klock);
+        kc_broadcast(&g_nothread_cond);
+        klock_unlock();
         if (!live) break;
         uint64_t now = plat_now_ns();
         if (now - logged > 3000000000ull) {  // (a thread that never reaches a safe point: who and where)
@@ -1093,7 +1136,7 @@ void kernel_stop_threads(void (*idle)(void)) {
 // stack: the game function that waits). Doesn't wait for g_klock: a hang may hold it (then says so).
 void kernel_dump_threads(const char *prefix) {
     bool locked = false;
-    for (int i = 0; i < 100 && !(locked = pthread_mutex_trylock(&g_klock) == 0); i++) usleep(1000);
+    for (int i = 0; i < 100 && !(locked = klock_trylock()); i++) usleep(1000);
     if (!locked) LOG("%s g_klock held for 100+ ms: read without it\n", prefix);
     static const char *const kinds[] = {"-", "mutex", "condvar", "arbiter"};
     extern const char *hle_name_at(uint64_t pc);
@@ -1190,7 +1233,7 @@ void kernel_dump_threads(const char *prefix) {
             }
         }
     }
-    if (locked) pthread_mutex_unlock(&g_klock);
+    if (locked) klock_unlock();
 }
 
 // The hang dump, one facility for the whole runtime. LARECOMP_HANG_DUMP=<s> (default 30, 0 off), checked every
@@ -1219,12 +1262,12 @@ static void *hang_watch(void *arg) {
         if (resumed) { resumed--; continue; }  // (just back: the waits still carry start times from before the pause)
         char why[256];
         int n = 0;
-        pthread_mutex_lock(&g_klock);
+        klock_lock();
         KThread *m = g_main_thread;  // (the current boot's: kernel_reset clears it)
         uint64_t since = m ? m->wait_since : 0, now = plat_now_ns();
         bool stuck = m && m->started && !m->finished && (m->wait_kind != WAIT_NONE || m->in_sync_wait) && since < now &&
                      now - since >= s * 1000000000ull && since != dumped_since;
-        pthread_mutex_unlock(&g_klock);
+        klock_unlock();
         if (stuck) {
             n = snprintf(why, sizeof why, "main guest thread in one kernel wait for %llu s", (unsigned long long)s);
             dumped_since = since;
@@ -1248,10 +1291,10 @@ static void *hang_watch(void *arg) {
 // Reboot, step 2 (threads stopped): a fresh kernel. Kernel objects are leaked rather than freed: host statics
 // can still point at some (vi.c's vsync event, signalled by its host timer thread).
 void kernel_reset(void) {
-    pthread_mutex_lock(&g_klock);
+    klock_lock();
     for (KThread *t = g_threads, *next; t; t = next) {
         next = t->anext;
-        pthread_cond_destroy(&t->cond);
+        kc_destroy(&t->cond);
         free(t);
     }
     g_threads = NULL;
@@ -1264,7 +1307,7 @@ void kernel_reset(void) {
     tls_used = 0;
     next_thread_id = 0x50;
     g_rt_unwind = 0;
-    pthread_mutex_unlock(&g_klock);
+    klock_unlock();
 }
 
 void kernel_init(void) {

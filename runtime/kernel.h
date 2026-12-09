@@ -10,6 +10,12 @@ _Static_assert(SETHEAP_OFF >= GUEST_STACK_OFF + STACK_SIZE || SETHEAP_OFF + SETH
                "the stacks run into the SetHeapSize heap");
 _Static_assert(GUEST_STACK_OFF + STACK_SIZE <= GUEST_SIZE, "the stacks run past the window's end");
 
+#ifdef _WIN32
+typedef struct { void *ptr; } KCond;  // a Windows CONDITION_VARIABLE (kernel.c)
+#else
+typedef pthread_cond_t KCond;
+#endif
+
 typedef enum { KOBJ_THREAD = 1, KOBJ_EVENT, KOBJ_SESSION, KOBJ_SHMEM, KOBJ_TMEM } KType;
 typedef enum { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDVAR, WAIT_ARBITER } WaitKind;
 
@@ -40,7 +46,7 @@ struct KThread {
     uint32_t wait_tag, wait_result;
     KThread *wnext;
     KThread *snext;        // in WaitSynchronization (g_syncwaiters)
-    pthread_cond_t cond;   // each thread sleeps on its own condition; wakers signal it directly
+    KCond cond;            // each thread sleeps on its own condition; wakers signal it directly
     // in-place reboot (kernel_stop_threads): thread_main's setjmp point, where the thread unwinds to and ends
     jmp_buf unwind;
     bool started, finished;
@@ -70,7 +76,9 @@ typedef struct {
     uint64_t addr, size;
 } KTransferMem;
 
-extern pthread_mutex_t g_klock;
+// The kernel lock, g_klock (kernel.c): every kernel object, wait and wake goes through it.
+void kernel_lock(void);
+void kernel_unlock(void);
 extern KThread *g_waitlist;
 
 KObject *handle_get(uint32_t h);

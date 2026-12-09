@@ -42,9 +42,9 @@ static void *vsync_thread(void *arg) {
         if (g_settings.pause_unfocused && !test_run && !ui_window_focused()) continue;
         __atomic_add_fetch(&g_vsync_count, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&g_vsync_ns, now, __ATOMIC_RELEASE);
-        pthread_mutex_lock(&g_klock);
+        kernel_lock();
         kernel_signal(vsync_event);
-        pthread_mutex_unlock(&g_klock);
+        kernel_unlock();
     }
     return NULL;
 }

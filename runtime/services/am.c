@@ -26,9 +26,9 @@ static void am_init_once(void) {
     if (msg_event) return;
     msg_event = kernel_create_event_pair(&msg_event_w, &msg_event_r);
     msg_queue[msg_count++] = 15;  // FocusStateChanged
-    pthread_mutex_lock(&g_klock);
+    kernel_lock();
     kernel_signal(msg_event);
-    pthread_mutex_unlock(&g_klock);
+    kernel_unlock();
 }
 
 static uint32_t new_event(void) {
@@ -44,7 +44,7 @@ static void common_state_getter(Service *s, IpcReq *req, IpcResp *resp) {
     switch (req->cmd) {
     case 0: resp->copy_handles[resp->ncopy++] = msg_event_r; break;  // GetEventHandle
     case 1:  // ReceiveMessage
-        pthread_mutex_lock(&g_klock);
+        kernel_lock();
         if (msg_count) {
             OUT(uint32_t, 0) = msg_queue[0];
             memmove(msg_queue, msg_queue + 1, --msg_count * sizeof(uint32_t));
@@ -53,7 +53,7 @@ static void common_state_getter(Service *s, IpcReq *req, IpcResp *resp) {
         } else {
             resp->result = AM_NO_MESSAGE;
         }
-        pthread_mutex_unlock(&g_klock);
+        kernel_unlock();
         break;
     case 5: OUT(uint8_t, 0) = 1; resp_size(resp, 1); break;   // GetOperationMode: docked
     case 6: OUT(uint32_t, 0) = 1; resp_size(resp, 4); break;  // GetPerformanceMode: boost

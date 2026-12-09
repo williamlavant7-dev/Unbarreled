@@ -694,9 +694,9 @@ static void *renderer_tick(void *arg) {
             r->wav_bytes += frame_bytes;
             if ((r->elapsed_frames & 255) == 0) { wav_header(r->wav, r->wav_bytes, r->wav_ch); fflush(r->wav); }
         }
-        pthread_mutex_lock(&g_klock);
+        kernel_lock();
         kernel_signal(r->event);
-        pthread_mutex_unlock(&g_klock);
+        kernel_unlock();
     }
     return NULL;
 }
@@ -1202,9 +1202,9 @@ static void *audout_thread(void *arg) {
             a->played += frames;
         }
         pthread_mutex_unlock(&a->lock);
-        pthread_mutex_lock(&g_klock);
+        kernel_lock();
         kernel_signal(a->event);
-        pthread_mutex_unlock(&g_klock);
+        kernel_unlock();
     }
     return NULL;
 }
