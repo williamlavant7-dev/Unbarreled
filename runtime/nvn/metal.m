@@ -2293,7 +2293,7 @@ static bool ip_present(NvnTexture *t, uint64_t frame, bool repeat) {
     for (int i = 0; i < n; i++) mids += sh[i].t != 1.0f;
     // The GPU's time goes to the game's frames first: in-betweens only in what a game frame leaves of its interval
     // (interp.c interp_gpu_allowed). Too few fit: spread evenly over the interval.
-    int allowed = interp_gpu_allowed(mids, s1 > s0 ? (s1 - s0) / 1e6 : 16.667);
+    int allowed = interp_gpu_allowed(mids, s1 > s0 ? (s1 - s0) / 1e6 : 16.667, 0);
     if (mids && interp_replay_lock()) {
         int mid_i = 0;
         float nsx, nsy, nax = g_al_x, nay = g_al_y;
