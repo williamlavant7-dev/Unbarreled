@@ -80,24 +80,56 @@ static void to_calendar(int64_t t, IpcResp *resp, int utc) {
     resp_size(resp, 0x20);
 }
 
+static int64_t wall_as_utc(struct tm *tm) {  // a broken-down time read as UTC
+#ifdef _WIN32
+    return (int64_t)_mkgmtime(tm);
+#else
+    return (int64_t)timegm(tm);
+#endif
+}
+
+// Seconds east of UTC at posix time t in the host zone. The Windows CRT has no local time before 1970, so earlier
+// times (1970-01-01 and the day before it, in zones east of UTC) take the offset at the epoch.
+static int64_t local_offset(int64_t t) {
+    time_t tt = (time_t)(t < 0 ? 0 : t);
+    struct tm tm;
+    if (!localtime_r(&tt, &tm)) return 0;
+    return wall_as_utc(&tm) - (int64_t)tt;
+}
+
+// CalendarTime in the host zone -> PosixTime array (C buffer) + s32 count: the inverse of to_calendar(t, resp, 0).
+// As on the Switch, a wall-clock time skipped by a DST change has no answer and one repeated by it has two (earlier
+// first). After it mounts the save, the game asks for 1 January of each year from 2037 down to 1971 and of this year,
+// then reads each year week by week through ToCalendarTimeWithMyRule (about 3500 calls, ~1 ms).
+static void to_posix(IpcReq *req, IpcResp *resp) {
+    const uint8_t *in = req->data;
+    struct tm tm = {0};
+    tm.tm_year = *(uint16_t *)in - 1900; tm.tm_mon = in[2] - 1; tm.tm_mday = in[3];
+    tm.tm_hour = in[4]; tm.tm_min = in[5]; tm.tm_sec = in[6];
+    int64_t wall = wall_as_utc(&tm);
+    // the zone's offsets a day either side; each that shows this wall-clock time is an answer
+    int64_t before = local_offset(wall - 86400), after = local_offset(wall + 86400);
+    int64_t found[2];
+    int n = 0;
+    if (local_offset(wall - before) == before) found[n++] = wall - before;
+    if (after != before && local_offset(wall - after) == after) found[n++] = wall - after;
+    if (n == 2 && found[1] < found[0]) { int64_t t = found[0]; found[0] = found[1]; found[1] = t; }
+    IpcBuf *out = out_buf(req, 0);
+    int room = out ? (int)(out->size / 8) : 0;
+    if (n > room) n = room;
+    for (int i = 0; i < n; i++) ((int64_t *)(uintptr_t)out->addr)[i] = found[i];
+    OUT(int32_t, 0) = n;
+    resp_size(resp, 4);
+}
+
 static void timezone_service(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
     case 0: memcpy(resp->data, "UTC", 4); resp_size(resp, 0x24); break;  // GetDeviceLocationName
     case 100: to_calendar(IN(int64_t, 0), resp, 1); break;  // ToCalendarTime(rule buffer)
     case 101: to_calendar(IN(int64_t, 0), resp, 0); break;  // ToCalendarTimeWithMyRule
-    case 201: {  // ToPosixTimeWithMyRule -> count + buffer of posix times
-        const uint8_t *in = req->data;
-        struct tm tm = {0};
-        tm.tm_year = *(uint16_t *)in - 1900; tm.tm_mon = in[2] - 1; tm.tm_mday = in[3];
-        tm.tm_hour = in[4]; tm.tm_min = in[5]; tm.tm_sec = in[6]; tm.tm_isdst = -1;
-        int64_t t = mktime(&tm);
-        if (req->nc) *(int64_t *)(uintptr_t)req->c[0].addr = t;
-        else if (req->nb) *(int64_t *)(uintptr_t)req->b[0].addr = t;
-        OUT(uint32_t, 0) = 1;
-        resp_size(resp, 4);
-        break;
-    }
+    // ToPosixTime's TimeZoneRule buffer isn't read (LoadTimeZoneRule fills none): the host zone answers both
+    case 201: case 202: to_posix(req, resp); break;  // ToPosixTime(rule buffer), ToPosixTimeWithMyRule
     default: LOG("[time] ITimeZoneService cmd %u (ok)\n", req->cmd); resp_size(resp, 0x10);
     }
 }
