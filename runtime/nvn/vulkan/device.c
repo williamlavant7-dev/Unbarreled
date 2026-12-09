@@ -1891,6 +1891,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     extern void vk_prof_frame(uint64_t frame, uint64_t present_ns);
     vk_prof_frame(frame, SDL_GetTicksNS() - t0);
     frames++;
+    extern void vk_tex_ahead_pump(void);  // (textures.c: textures prepared ahead, uploaded before the first use)
+    vk_tex_ahead_pump();
     static long shot_every = -1;
     if (shot_every < 0) { const char *e = getenv("LARECOMP_SCREENSHOT_EVERY"); shot_every = e ? atol(e) : 0; }
     {   // LARECOMP_GPUPROF_AT=<frame>[,<frame>...]: GPU time per pass of those frames ("[gpuprof]" in the log)
