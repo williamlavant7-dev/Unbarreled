@@ -346,6 +346,27 @@ void plat_log_flush(void) {
     for (int i = 0; i < 5000 && g_log_marks_written < want && !g_log_writer_gone; i++) Sleep(1);
 }
 
+// stderr into the writer's pipe (1 MB: minutes of logging while the drive doesn't answer), the writer into `file`;
+// false: nothing changed
+static bool log_writer_start(HANDLE file) {
+    HANDLE pipe_in;
+    if (!CreatePipe(&g_log_pipe, &pipe_in, NULL, 1 << 20)) return false;
+    g_log_file = file;
+    HANDLE t = CreateThread(NULL, 0, log_writer, NULL, 0, NULL);
+    int fd = t ? _open_osfhandle((intptr_t)pipe_in, _O_WRONLY | _O_BINARY) : -1;
+    if (fd >= 0 && _dup2(fd, _fileno(stderr)) == 0) {
+        _close(fd);
+        CloseHandle(t);
+        return true;
+    }
+    if (fd >= 0) _close(fd);
+    else CloseHandle(pipe_in);
+    if (t) CloseHandle(t);  // (it ends: its pipe is closed)
+    else CloseHandle(g_log_pipe);
+    g_log_pipe = g_log_file = INVALID_HANDLE_VALUE;
+    return false;
+}
+
 static bool lock_logs(void) {
     DWORD r = g_log_mutex ? WaitForSingleObject(g_log_mutex, 5000) : WAIT_FAILED;
     return r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;
@@ -435,8 +456,8 @@ static void prune_logs(const char *dir) {
 // without hard links, copy on exit instead. The unique session header identifies who owns the latest report;
 // creation times can collide for simultaneous launches. The startup mutex also covers this replacement.
 static void publish_log(void) {
-    if (!g_log_path[0] || !lock_logs()) return;
     plat_log_flush();
+    if (!g_log_path[0] || !lock_logs()) return;
     HANDLE latest = CreateFileA(g_log_latest, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     BY_HANDLE_FILE_INFORMATION current, session;
@@ -492,7 +513,21 @@ static void log_to_file_without_console(void) {
     const char *inherited = getenv("LASRECOMP_LOG_FILE");
     bool fresh = !inherited || !*inherited;
     HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if (fresh && !g_cli && err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN) return;
+    if (fresh && !g_cli && err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN) {
+        // A launcher's log file (RecompLauncher's) is written by the log writer too; a pipe or a console stays as it is.
+        // Its handle goes with stderr's old descriptor: the copy becomes the standard error a relaunch inherits.
+        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE), copy;
+        if (GetFileType(err) != FILE_TYPE_DISK ||
+            !DuplicateHandle(GetCurrentProcess(), err, GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS)) return;
+        if (!log_writer_start(copy)) { CloseHandle(copy); return; }
+        SetStdHandle(STD_ERROR_HANDLE, copy);
+        if (out == err) {  // (stdout had the very same handle, closed with stderr's: it goes into the pipe too)
+            if (_get_osfhandle(_fileno(stdout)) != _get_osfhandle(_fileno(stderr))) _dup2(_fileno(stderr), _fileno(stdout));
+            SetStdHandle(STD_OUTPUT_HANDLE, copy);
+        }
+        atexit(publish_log);  // (only its catching up: there's no session log to publish)
+        return;
+    }
     char dir[MAX_PATH];
     DWORD n = GetModuleFileNameA(NULL, dir, sizeof dir);
     if (!n || n >= sizeof dir) return;
@@ -526,23 +561,15 @@ static void log_to_file_without_console(void) {
     if (!freopen("NUL", "ab", stderr) || !freopen("NUL", "ab", stdout)) {
         CloseHandle(file); g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return;
     }
-    // stderr is the log writer's pipe (1 MB: minutes of logging while the drive doesn't answer), else the file itself
-    HANDLE to = file, pipe_in;
-    g_log_file = file;
-    if (CreatePipe(&g_log_pipe, &pipe_in, NULL, 1 << 20)) {
-        HANDLE t = CreateThread(NULL, 0, log_writer, NULL, 0, NULL);
-        if (t) CloseHandle(t), to = pipe_in;
-        else CloseHandle(g_log_pipe), CloseHandle(pipe_in), g_log_pipe = INVALID_HANDLE_VALUE;
+    if (!log_writer_start(file)) {  // (the file itself then, as before the writer)
+        int fd = _open_osfhandle((intptr_t)file, _O_WRONLY | _O_APPEND | _O_BINARY);
+        if (fd < 0 || _dup2(fd, _fileno(stderr)) != 0) {
+            if (fd < 0) CloseHandle(file); else _close(fd);
+            g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return;
+        }
+        _close(fd);
+        g_log_file = (HANDLE)_get_osfhandle(_fileno(stderr));
     }
-    int fd = _open_osfhandle((intptr_t)to, _O_WRONLY | _O_BINARY | (to == file ? _O_APPEND : 0));
-    if (fd < 0 || _dup2(fd, _fileno(stderr)) != 0) {
-        if (fd < 0) CloseHandle(to); else _close(fd);
-        if (to != file) CloseHandle(file);  // (the writer ends: its pipe is closed)
-        g_log_pipe = g_log_file = INVALID_HANDLE_VALUE;
-        g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return;
-    }
-    _close(fd);
-    if (to == file) g_log_file = (HANDLE)_get_osfhandle(_fileno(stderr));  // (the one that stays open)
     setvbuf(stderr, NULL, _IONBF, 0);
     _dup2(_fileno(stderr), _fileno(stdout));
     _putenv_s("LASRECOMP_LOG_FILE", g_log_path);
