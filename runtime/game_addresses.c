@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "rt.h"
 
@@ -118,6 +119,50 @@ bool game_version_select(const char *game_dir, char *why, size_t why_size) {
 }
 
 const GameVersion *game_version(void) { return g_version; }
+
+// The IL2CPP metadata's size in each release: the game code and its metadata are built together, so it tells which
+// release a romfs is. 1.0.0's main program with 1.1.0's romfs crashed 2 s in, hashing the metadata's types (#3, #5);
+// a missing romfs was only found after the 30 to 60 minute build (#1, #6). Only the sizes ship.
+#define ROMFS_METADATA "Data/Managed/Metadata/global-metadata.dat"
+static const struct { const char *key; uint64_t size; } romfs_metadata[] = {
+    {"dkcr", 10834000},
+    {"dkcr_v1_0_0", 9727320},
+};
+
+bool game_romfs_fits(const char *game_dir, const GameVersion *v, char *why, size_t why_size) {
+    char path[1200];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/romfs", game_dir);
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        snprintf(why, why_size, "There's no romfs folder next to the exefs folder.");
+        return false;
+    }
+    uint64_t want = 0;
+    for (size_t i = 0; i < sizeof romfs_metadata / sizeof *romfs_metadata; i++)
+        if (v && !strcmp(romfs_metadata[i].key, v->key)) want = romfs_metadata[i].size;
+    if (!want) return true;
+    snprintf(path, sizeof path, "%s/romfs/" ROMFS_METADATA, game_dir);
+    if (stat(path, &st) != 0) {
+        snprintf(path, sizeof path, "%s/romfs/romfs/" ROMFS_METADATA, game_dir);
+        snprintf(why, why_size, "%s", stat(path, &st) == 0
+                 ? "The romfs folder has another romfs folder inside it: use the inner one."
+                 : "The romfs folder is missing the game's files (no " ROMFS_METADATA ").");
+        return false;
+    }
+    if ((uint64_t)st.st_size == want) return true;
+    const GameVersion *other = NULL;
+    for (size_t i = 0; i < sizeof romfs_metadata / sizeof *romfs_metadata; i++)
+        if ((uint64_t)st.st_size == romfs_metadata[i].size)
+            for (size_t k = 0; k < sizeof versions / sizeof *versions; k++)
+                if (!strcmp(versions[k].key, romfs_metadata[i].key)) other = &versions[k];
+    if (other)
+        snprintf(why, why_size, "The exefs folder is version %s, but the romfs folder is version %s. Use both folders "
+                 "from the same version.", v->label, other->label);
+    else
+        snprintf(why, why_size, "The romfs folder doesn't go with the exefs folder (version %s): its files are damaged "
+                 "or from another version. Copy both folders again.", v->label);
+    return false;
+}
 
 uint64_t game_romfs_bytes(const GameVersion *v) {
     if (!v) return 0;

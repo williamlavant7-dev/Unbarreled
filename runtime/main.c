@@ -458,27 +458,36 @@ static bool prep_copy(const char *src, const char *dir, const GameVersion *v) {
 
 static int prepare_run(const char *game, const char *update) {
     remove("prepare.done");
-    if (game) {
-        const GameVersion *v = game_version_of(game);
-        if (!v) {
-            prep_say("wrong-input game That isn't Donkey Kong Country Returns HD. Choose the folder that has its exefs "
-                     "and romfs folders in it.");
-            return 2;
-        }
-        if (!prep_copy(game, ".", v)) return 1;
+    // (both picks are checked before anything is copied: a wrong update was found only after the game's 15 GB)
+    char why[400];
+    const GameVersion *gv = game ? game_version_of(game) : NULL, *uv = update ? game_version_of(update) : NULL;
+    if (game && !gv) {
+        prep_say("wrong-input game That isn't Donkey Kong Country Returns HD. Choose the folder that has its exefs "
+                 "and romfs folders in it.");
+        return 2;
+    }
+    if (game && !game_romfs_fits(game, gv, why, sizeof why)) {
+        prep_say("wrong-input game %s", why);
+        return 2;
     }
     if (update) {
-        const GameVersion *v = game_version_of(update), *main_v = game_version_of(".");
-        if (!v || v == main_v) {
-            prep_say(v ? "wrong-input update That's the same version as your game. Choose the update's game files (1.1.0), or leave it out."
-                       : "wrong-input update Those aren't the update's game files. Choose the folder that has its exefs and romfs folders in it.");
+        if (!uv || uv == (game ? gv : game_version_of("."))) {
+            prep_say(uv ? "wrong-input update That's the same version as your game. Choose the update's game files (1.1.0), or leave it out."
+                        : "wrong-input update Those aren't the update's game files. Choose the folder that has its exefs and romfs folders in it.");
             return 2;
         }
+        if (!game_romfs_fits(update, uv, why, sizeof why)) {
+            prep_say("wrong-input update %s", why);
+            return 2;
+        }
+    }
+    if (game && !prep_copy(game, ".", gv)) return 1;
+    if (update) {
         char dir[64];
-        snprintf(dir, sizeof dir, "versions/%s", v->label);
+        snprintf(dir, sizeof dir, "versions/%s", uv->label);
         g_prep_from = 0.1;
-        if (!prep_copy(update, dir, v)) return 1;
-        snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", v->key);  // (the update from now on)
+        if (!prep_copy(update, dir, uv)) return 1;
+        snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", uv->key);  // (the update from now on)
         settings_save();
     }
     const char *root = game_dir_for_version(".");
@@ -486,6 +495,10 @@ static int prepare_run(const char *game, const char *update) {
     if (!v) {
         prep_say("wrong-input game Choose your Donkey Kong Country Returns HD game files: the folder that has its exefs "
                  "and romfs folders in it.");
+        return 2;
+    }
+    if (!game_romfs_fits(root, v, why, sizeof why)) {  // (copied by an earlier release, which didn't check)
+        prep_say("wrong-input %s %s", strcmp(root, ".") ? "update" : "game", why);
         return 2;
     }
     mkdir("mods", 0755);  // (recomplauncher.json's Open Mods Folder button)
@@ -584,6 +597,11 @@ int main(int argc, char **argv) {
                                  : "Put your own Donkey Kong Country Returns HD game files next to unbarreled.exe:\n"
                                    "the exefs and romfs folders. Then start Unbarreled again.", NULL);
         return 0;
+    }
+    {   // (before the build: a romfs that isn't there was only found after it, and one of another release crashed)
+        char why[400], dir[4096];
+        if (game_version_of(root) && !game_romfs_fits(root, game_version_of(root), why, sizeof why))
+            FATAL("game files in %s: %s\n", realpath(root, dir) ? dir : root, why);
     }
     if (game_version_of(root) && !gamelib_present(root) && gamebuild_available()) root = first_start_build(root);
     // Workaround: the start screen still sets up and checks Link's Awakening's files (its file list, its versions) and

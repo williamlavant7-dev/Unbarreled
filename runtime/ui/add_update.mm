@@ -73,6 +73,8 @@ static void picked(void *, const char *const *list, int) {
     const GameVersion *v = game_version_of(g_src.c_str());
     if (!v) { fail("Those aren't the update's game files. Choose the folder that has its exefs and romfs folders in it."); return; }
     if (strcmp(v->key, UPDATE_KEY)) { fail("That's the original release (1.0.0). Choose the update's game files (1.1.0)."); return; }
+    char why[400];
+    if (!game_romfs_fits(g_src.c_str(), v, why, sizeof why)) { fail(why); return; }
     fprintf(stderr, "[update] adding the update's game files from %s\n", g_src.c_str());
     g_state = ADD_UPDATE_COPYING;
     pthread_t th;

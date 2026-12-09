@@ -73,8 +73,13 @@ bool rt_fatal_is_driver(void) { return in_gpu_driver(g_pc) || has("VK_") || has(
 void rt_crash_explain(char *out, size_t n, const char *log_path) {
     static const char *const report = "Please report it as a GitHub issue and attach the log file below. "
                                       "Your progress up to your last save or autosave is safe.";
-    char head[160], what[400];
-    if (rt_romfs_files >= 0 && rt_romfs_files < ROMFS_FILES) {
+    char head[160], what[800];
+    const char *files = !strncmp(g_line, "game files in ", 14) ? g_line + 14 : NULL, *said = files ? strstr(files, ": ") : NULL;
+    if (said && has("romfs folder")) {  // (runtime/main.c: game_romfs_fits, before the build)
+        snprintf(head, sizeof head, "Your game files need fixing");
+        snprintf(what, sizeof what, "%sThen start Unbarreled again.\n\nGame files: %.*s", said + 2, (int)(said - files),
+                 files);
+    } else if (rt_romfs_files >= 0 && rt_romfs_files < ROMFS_FILES) {
         snprintf(head, sizeof head, "Your game files are incomplete");
         snprintf(what, sizeof what, "Unbarreled found %d of the game's %d files, and the game stopped when it needed "
                  "one that's missing. Copy your game files again so none are missing, then set them up again on the "
