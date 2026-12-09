@@ -42,6 +42,7 @@ extern "C" {
 #include "../settings.h"
 #include "../nvn/output_scale.h"
 #include "../nvn/hud_stats.h"
+#include "../nvn/interp.h"
 #include "../menu_sfx.h"
 #include "menu.h"
 void input_reset(void);
@@ -884,10 +885,12 @@ static void tab_display(void) {
                "resolution, so their edges are sharper. Higher uses more graphics memory. 0.5x is faster with blockier "
                "edges. Off removes them.");
 
-    opt_section("Experimental");  // (user 2026-11-12)
-    opt_toggle("Frame Generation", &g_settings.frame_interp, false,
-               "Draws extra images between the game's frames for smoother motion, up to your display's refresh rate. On "
-               "a 120 Hz display the game shows 120 fps. Some visual glitches are possible.");
+    if (FRAME_GENERATION_SHOWN) {  // (hidden for now: settings.h)
+        opt_section("Experimental");  // (user 2026-11-12)
+        opt_toggle("Frame Generation", &g_settings.frame_interp, false,
+                   "Draws extra images between the game's frames for smoother motion, up to your display's refresh "
+                   "rate. On a 120 Hz display the game shows 120 fps. Some visual glitches are possible.");
+    }
     opt_end();
 }
 
@@ -1964,7 +1967,7 @@ static void perf_overlay(float scale) {
     // frame's own time sits at the target while it keeps up): 60's, or 30's while the game runs at 30 (Internal FPS
     // target 30, or frame pacing holding it there); under Frame Generation the game's own frame rate before it
     float target = ph.hold30 || settings_fps_target() == FPS_TARGET_30 ? 33.3f : 16.7f;
-    if (g_settings.frame_interp && ph.fps > 0 && shown > ph.fps * 1.3)
+    if (interp_wanted() == INTERP_ON && ph.fps > 0 && shown > ph.fps * 1.3)
         snprintf(head, sizeof head, L("%.0f game, %.1f / %.1f ms"), ph.fps, ph.work_ms, target);
     else snprintf(head, sizeof head, "%.1f / %.1f ms", ph.work_ms, target);
     struct Line { const char *label; char value[80]; ImU32 col; };

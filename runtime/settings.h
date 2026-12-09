@@ -96,6 +96,11 @@ typedef struct {
     char game_version[24];
 } Settings;
 
+// Frame Generation is hidden for now: no menu row, and a saved "on" is kept but not used (interp_wanted). In testing
+// with it on, the end of a busy level uploaded 3-5 GB every 2 s and dropped to 36-56 fps (about 1 run in 3, both game
+// versions), and on 1.0.0 the GPU import of a heap chunk in use was refused twice (Diddy's body went undrawn). Neither
+// cause is found yet. LARECOMP_INTERP=on still turns it on for testing.
+#define FRAME_GENERATION_SHOWN 0
 
 enum { N_SCREEN_FILTERS = 4 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)

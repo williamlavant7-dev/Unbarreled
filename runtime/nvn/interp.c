@@ -61,7 +61,7 @@ int interp_wanted(void) {
         if (env >= 0) LOG("[interp] LARECOMP_INTERP=%s\n", e);
     }
     if (env >= 0) return env;
-    return g_settings.frame_interp ? INTERP_ON : INTERP_OFF;
+    return FRAME_GENERATION_SHOWN && g_settings.frame_interp ? INTERP_ON : INTERP_OFF;
 }
 
 typedef struct {
