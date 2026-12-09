@@ -50,7 +50,7 @@ NVN(nvnDeviceInitialize) {
         rq_hang_watch_start();  // (before anything of the renderer can hang: rqueue.c)
         backend_init();
         extern void shader_prep_boot(const char *romfs);
-        shader_prep_boot(g_romfs_dir);  // (LARECOMP_SHADER_PREP=1, tests: what the start screen's setup does)
+        shader_prep_boot(g_romfs_dir);  // (what earlier sessions met, built in the background while the game boots)
     }
     LOG("[nvn] device initialized\n");
     RET(1);

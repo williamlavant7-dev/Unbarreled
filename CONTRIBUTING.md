@@ -96,6 +96,9 @@ untranslated text shows in English.
 
 `python tools/test_save.py` exercises the save handlers against temporary files, without game data.
 
+`python tools/test_shader_index.py` checks the shader preparation's index of the game files' shaders (Unity's Shader
+and ComputeShader objects) on synthetic files, without game data.
+
 Build-cache regression tests use synthetic inputs and the production scheduler:
 `python tools/test_build_cache.py` and `python tools/test_gamebuild_resume.py`. Also run
 `python tools/test_windows_processes.py` to check independent helper process trees, descendant cleanup and crash exit

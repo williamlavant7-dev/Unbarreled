@@ -18,6 +18,9 @@ bool menu_handle_event(const SDL_Event *e);
 bool menu_is_open(void);
 // Any thread: a save failed (runtime/services/fs.c) - the menu opens with a notice naming the save folder.
 void menu_save_failed(const char *folder);
+// Any thread: "Preparing shaders" and a bar over a black window until the game's first frame (done < 0: none). Drawn by
+// renderer_status_frame (runtime/nvn/shader_prep.h).
+void menu_status(int done, int total);
 // Main thread: apply window requests (fullscreen) made from the menu.
 void menu_apply_window_requests(void *sdl_window);
 // iOS: the app is in the background, nothing may be drawn (metal.m; false elsewhere)

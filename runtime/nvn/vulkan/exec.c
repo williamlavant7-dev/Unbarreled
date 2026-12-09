@@ -926,10 +926,14 @@ static VkSpan guest_copy_ex(uint64_t addr, uint64_t size, bool scan) {
 static VkSpan guest_copy(uint64_t addr, uint64_t size) { return guest_copy_ex(addr, size, false); }
 
 // ================================================================== worker threads (shader / pipeline builds)
-// First-use compiles run off the render thread; draws needing them are skipped until ready (as on Metal).
+// First-use builds run off the render thread; draws needing them are skipped until ready (as on Metal). A program is
+// one job (both stages translated, then compiled to SPIR-V modules): translate.c is re-entrant, so the workers and the
+// preparing thread (shader_prep_boot, while the game plays) translate at the same time instead of taking turns.
+// Two queues: the game's builds, and shader preparation's (prep_job), taken only when the game's queue is empty - the
+// preparation runs while the game plays (shader_prep_boot), and what the game needs now goes first.
 // LARECOMP_SYNC_SHADERS=1 builds on first use, blocking (deterministic tests).
 typedef struct Job { void (*fn)(void *); void *arg; struct Job *next; } Job;
-static Job *jobs_head, *jobs_tail;
+static Job *jobs_head, *jobs_tail, *low_head, *low_tail;
 static pthread_mutex_t jobs_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t jobs_cond = PTHREAD_COND_INITIALIZER;
 
@@ -938,10 +942,17 @@ static void *worker(void *a) {
     plat_thread_default_core();  // (not the big cores of the thread that started it: platform.h)
     for (;;) {
         pthread_mutex_lock(&jobs_lock);
-        while (!jobs_head) pthread_cond_wait(&jobs_cond, &jobs_lock);
-        Job *j = jobs_head;
-        jobs_head = j->next;
-        if (!jobs_head) jobs_tail = NULL;
+        while (!jobs_head && !low_head) pthread_cond_wait(&jobs_cond, &jobs_lock);
+        Job *j;
+        if (jobs_head) {
+            j = jobs_head;
+            jobs_head = j->next;
+            if (!jobs_head) jobs_tail = NULL;
+        } else {
+            j = low_head;
+            low_head = j->next;
+            if (!low_head) low_tail = NULL;
+        }
         pthread_mutex_unlock(&jobs_lock);
         j->fn(j->arg);
         free(j);
@@ -981,62 +992,34 @@ static bool sync_shaders(void) {
     return v;
 }
 
-// Shader translation: one dedicated thread (the translator isn't re-entrant - translate.c's RSC2 string ring - and
-// translating on the game thread cost up to ~90 ms per frame on entering an area). Compiles go on to the workers.
-static pthread_mutex_t translate_lock = PTHREAD_MUTEX_INITIALIZER;  // (compute shaders translate on the game thread)
-static Job *tjobs_head, *tjobs_tail;
-static pthread_mutex_t tjobs_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t tjobs_cond = PTHREAD_COND_INITIALIZER;
-static void *translator(void *a) {
-    (void)a;
-    plat_thread_default_core();
-    for (;;) {
-        pthread_mutex_lock(&tjobs_lock);
-        while (!tjobs_head) pthread_cond_wait(&tjobs_cond, &tjobs_lock);
-        Job *j = tjobs_head;
-        tjobs_head = j->next;
-        if (!tjobs_head) tjobs_tail = NULL;
-        pthread_mutex_unlock(&tjobs_lock);
-        j->fn(j->arg);
-        free(j);
-    }
-    return NULL;
-}
-static bool sync_shaders(void);
-static void run_translate(void (*fn)(void *), void *arg) {
-    if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) { started = true; pthread_t t; pthread_create(&t, NULL, translator, NULL); }
-    Job *j = malloc(sizeof *j);
-    j->fn = fn; j->arg = arg; j->next = NULL;
-    pthread_mutex_lock(&tjobs_lock);
-    if (tjobs_tail) tjobs_tail->next = j; else tjobs_head = j;
-    tjobs_tail = j;
-    pthread_cond_signal(&tjobs_cond);
-    pthread_mutex_unlock(&tjobs_lock);
+static void workers_start(void) {
+    // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them)
+    int n = plat_cpu_count();  // (the process's affinity mask: a process held to a few cores, few workers)
+    if (n <= 0) n = SDL_GetNumLogicalCPUCores();
+    n -= 4;
+    if (n < 4) n = 4;
+    if (n > 16) n = 16;
+    for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
 }
 
-static void run_job(void (*fn)(void *), void *arg) {
+// first: to the front of the queue - a draw's pipeline, whose program is ready (the last step before it can draw: behind a
+// burst of program builds it waited for all of them, so a new area's objects appeared only once every one was done), and
+// a compute program the render thread waits for (dispatch_compute). low: shader preparation's queue (first in, first out)
+static void run_job_q(void (*fn)(void *), void *arg, bool first, bool low) {
     if (sync_shaders()) { fn(arg); return; }
-    static bool started;
-    if (!started) {
-        started = true;
-        // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them)
-        int n = plat_cpu_count();  // (the process's affinity mask: a process held to a few cores, few workers)
-        if (n <= 0) n = SDL_GetNumLogicalCPUCores();
-        n -= 4;
-        if (n < 4) n = 4;
-        if (n > 16) n = 16;
-        for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
-    }
+    static pthread_once_t started = PTHREAD_ONCE_INIT;  // (the render thread and the preparing thread both queue)
+    pthread_once(&started, workers_start);
     Job *j = malloc(sizeof *j);
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
-    if (jobs_tail) jobs_tail->next = j; else jobs_head = j;
-    jobs_tail = j;
+    if (low) { if (low_tail) low_tail->next = j; else low_head = j; low_tail = j; }
+    else if (first) { j->next = jobs_head; jobs_head = j; if (!jobs_tail) jobs_tail = j; }
+    else { if (jobs_tail) jobs_tail->next = j; else jobs_head = j; jobs_tail = j; }
     pthread_cond_signal(&jobs_cond);
     pthread_mutex_unlock(&jobs_lock);
 }
+static void run_job_ex(void (*fn)(void *), void *arg, bool first) { run_job_q(fn, arg, first, false); }
+static void run_job(void (*fn)(void *), void *arg) { run_job_q(fn, arg, false, false); }
 
 // ================================================================== state
 typedef struct {
@@ -1960,7 +1943,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
 #define MAX_BIND 96
 typedef struct {
     ShaderInfo *vi, *fi;
-    uint64_t code[2], cmax[2];  // translation inputs (copied: translated on the translator thread)
+    uint64_t code[2], cmax[2];  // translation inputs (copied: translated on a build worker)
     uint32_t csize[2];          // (their compiler constants' size, at code + cmax: maxwell_const_data)
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
@@ -2109,17 +2092,13 @@ static void compile_program(void *arg) {
     slow_build(t0, "modules vs/fs", p->code[0], p->code[1]);
 }
 
-// Translates both stages (false: failed, logged). Holds the translator for the whole program.
+// Translates both stages (false: failed, logged). Any thread: the translator's inputs set here are this thread's.
 static bool translate_program_now(Prog *p) {
     maxwell_gmem_base = HEAP_BASE;
     maxwell_gmem_size = HEAP_MAX;
     maxwell_gmem_chunk_shift = gmem_chunk_shift();
-    pthread_mutex_lock(&translate_lock);
     {   // (debug) LARECOMP_DBG_FS=<fs code addr hex>:<pc hex>:<reg>: that fragment shader outputs the register's value at
         // that pc (+1000 / +2000: its low / high f16), as renderer.m
-        extern const uint8_t *maxwell_dbg_code;
-        extern uint32_t maxwell_dbg_pc;
-        extern int maxwell_dbg_reg;
         static int parsed;
         static unsigned long long dbg_addr;
         static unsigned dbg_pc;
@@ -2141,7 +2120,6 @@ static bool translate_program_now(Prog *p) {
         p->fi = maxwell_translate((const uint8_t *)(uintptr_t)p->code[1], p->cmax[1], STAGE_FRAGMENT, &p->fkey);
     }
     maxwell_const_data = NULL, maxwell_const_size = 0;
-    pthread_mutex_unlock(&translate_lock);
     if (!p->vi->msl) {
         LOG("[shader] VS translate failed: %s (code %llx)\n", p->vi->error, (unsigned long long)p->code[0]);
         atomic_store(&p->state, 2);
@@ -2156,12 +2134,12 @@ static bool translate_program_now(Prog *p) {
     return true;
 }
 
-static void translate_program(void *arg) {
+static void translate_program(void *arg) {  // (a build worker: translated and compiled in one job)
     Prog *p = arg;
     if (!translate_program_now(p)) return;
     save_glsl(p->vi->msl, p->code[0], "vs");
     save_glsl(p->fi->msl, p->code[1], "fs");
-    run_job(compile_program, p);
+    compile_program(p);
 }
 
 // ================================================================== prepared objects (shader_prep.h)
@@ -2296,7 +2274,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     }
     p->vkey = *vkey;
     p->fkey = *fkey;
-    run_translate(translate_program, p);
+    run_job(translate_program, p);
     return p;
 }
 
@@ -6334,9 +6312,7 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
     maxwell_gmem_chunk_shift = gmem_chunk_shift();
     ShaderKey k = {0};
     k.glsl = 1;
-    pthread_mutex_lock(&translate_lock);
     cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
-    pthread_mutex_unlock(&translate_lock);
     cp->p.vi = cp->si;
     if (!cp->si->msl) {
         LOG("[compute] translate failed: %s (code %llx)\n", cp->si->error, (unsigned long long)addr);
@@ -6364,6 +6340,7 @@ static CsProg *compute_program(NvnProgram *np) {
     if (shader_rec_recording()) {
         ShaderRec rec = {.kind = 'C', .vs = shader_stage_hash(ss), .local = {local[0], local[1], local[2]}};
         shader_rec_note(&rec);
+        shader_seen_code(ss, rec.vs);
     }
     uint64_t ch = shader_stage_hash(ss);
     CsProg *cp = ch && prep_cs_n ? PREP_GET(prep_cs, cs_content_key(ch, local)) : NULL;  // prepared before the game
@@ -6381,13 +6358,13 @@ static CsProg *compute_program(NvnProgram *np) {
     if (!translate_compute(cp, (const uint8_t *)(uintptr_t)ss->code_addr, ss->const_offset ? ss->const_offset : 0x10000, ss->code_addr))
         return cp;
     save_glsl(cp->si->msl, ss->code_addr, "cs");
-    run_job(build_compute, cp);
+    run_job_ex(build_compute, cp, true);  // (first: the dispatch waits for it - dispatch_compute)
     return cp;
 }
 
 // ================================================================== shader preparation (shader_prep.h)
-// Each record: translated here (one thread, the translator isn't re-entrant), compiled and built on the worker
-// threads (run_job), kept in the prep_* tables for the game.
+// Each record: translated here (the preparing thread), compiled and built on the worker threads (their low queue, in
+// order: a prepared pipeline's job waits for its program's), kept in the prep_* tables for the game.
 typedef struct { void (*fn)(void *); void *arg; } PrepJob;
 static void prep_job_run(void *a) {
     PrepJob *j = a;
@@ -6399,7 +6376,7 @@ static void prep_job(void (*fn)(void *), void *arg) {
     PrepJob *j = malloc(sizeof *j);
     j->fn = fn, j->arg = arg;
     prep_pending++;
-    run_job(prep_job_run, j);
+    run_job_q(prep_job_run, j, false, true);
 }
 
 static _Atomic int prep_pipe_dups;  // records whose pipeline another record already made
@@ -6425,7 +6402,7 @@ typedef struct { Pipe *pp; ShaderRec r; } PrepPipe;
 static void prep_pipeline(void *arg) {
     PrepPipe *a = arg;
     Prog *pr = a->pp->k.prog;
-    // its program's compile was queued before (the queue is first in, first out): wait for it to finish
+    // its program's compile was queued before (the low queue is first in, first out): a worker has it, wait for it
     while (atomic_load(&pr->state) == 0) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
     if (atomic_load(&pr->state) != 1) { atomic_store(&a->pp->state, 2); free(a); return; }
     const ShaderRec *r = &a->r;
@@ -7333,8 +7310,10 @@ static void draw_(CmdRec *r, bool indexed) {
                 ShaderRec rec;
                 rec_from_state(&rec, vkey.flip_x, mode);
                 shader_rec_note(&rec);
+                shader_seen_code(&st.program->stages[0], rec.vs);
+                shader_seen_code(&st.program->stages[1], rec.fs);
             }
-            pp = prep_pipes_n ? PREP_GET(prep_pipes, ph) : NULL;  // prepared before the game
+            pp = prep_pipes_n ? PREP_GET(prep_pipes, ph) : NULL;  // prepared before the game (or while it boots)
             if (pp && memcmp(&pp->k, &k, sizeof k)) pp = NULL;
             if (!pp) {
                 uint64_t vh = shader_stage_hash(&st.program->stages[0]), fh = shader_stage_hash(&st.program->stages[1]);
@@ -7346,7 +7325,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 }
                 pp = calloc(1, sizeof *pp);
                 pp->k = k;
-                run_job(build_pipeline, pp);
+                run_job_ex(build_pipeline, pp, true);
             }
             pipe_tab[pslot].key = ph;
             pipe_tab[pslot].pipe = pp;

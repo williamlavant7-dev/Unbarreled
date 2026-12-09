@@ -32,12 +32,12 @@ bool maxwell_glsl_fast_minmax;  // the GPU's min / max / clamp for fmin / fmax /
 bool maxwell_glsl_push;  // c1 inlined + push constants by default (exec.c: Mali, Adreno)
 bool maxwell_glsl_tint_branch;  // the recolour code behind a specialization constant (exec.c: Adreno, Mali)
 bool maxwell_glsl_quad_deriv;  // fragment quad xor shuffles through derivatives (exec.c: no subgroups in fragment shaders)
-const uint8_t *maxwell_const_data;
-uint32_t maxwell_const_size;
+__thread const uint8_t *maxwell_const_data;  // (the caller's, per thread: shader.h)
+__thread uint32_t maxwell_const_size;
 bool maxwell_gmem_mirror;  // (shader.h)
-const uint8_t *maxwell_dbg_code;
-uint32_t maxwell_dbg_pc;
-int maxwell_dbg_reg;
+__thread const uint8_t *maxwell_dbg_code;
+__thread uint32_t maxwell_dbg_pc;
+__thread int maxwell_dbg_reg;
 const uint8_t *maxwell_dbg_vs;
 
 #define RZ 255
@@ -626,8 +626,8 @@ static void write_tex_result(Ctx *c, int slot, const char *call, uint32_t mask, 
 
 // Integer texel coordinates in guest units -> the (possibly larger) allocation of texture slot `slot`.
 static const char *RSC2(Ctx *c, int slot, const char *fmt, ...) {
-    static char bufs[4][1024];
-    static int bi;
+    static __thread char bufs[4][1024];  // (each translating thread its own ring)
+    static __thread int bi;
     char *o = bufs[bi++ & 3];
     char inner[700];
     va_list ap;
@@ -2227,7 +2227,7 @@ static bool glsl_early_tests(const Ctx *c) {
 // may run: x8 per enclosing loop, x1/2 per enclosing if / else (predicated instructions included). The vertex shader
 // takes up to 16 words from push offset 0, the fragment shader the rest of the 64 (PanVK's 256 bytes) after it: the
 // caller sets maxwell_push_base / maxwell_push_cap around each translation.
-uint32_t maxwell_push_base, maxwell_push_cap = 64;
+__thread uint32_t maxwell_push_base, maxwell_push_cap = 64;
 static void push_promote(Ctx *c, Str *body) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("LARECOMP_VK_PUSH_CB"); on = e ? atoi(e) != 0 : maxwell_glsl_push; }
@@ -2706,7 +2706,7 @@ static bool brx_table_labels(Ctx *c, const uint8_t *code, size_t i, size_t end, 
 // the entries pushed after it (a BRK out of an SSY region leaves no SSY behind; CONT keeps its PCNT). The state
 // machine's separate stacks keep such an entry, which nothing pops again in compiled code.
 typedef struct { uint32_t n; uint32_t v[48]; uint8_t k[48]; } StackState;  // (no padding: compared with memcmp)
-static unsigned ss_why[8];  // (why a shader kept its stacks: the progress line)
+static unsigned ss_why[8];  // (why a shader kept its stacks: the progress line; counted atomically, as below)
 static const BrxTab *brx_tab(const BrxTab *brx, int nbrx, size_t i) {
     for (int k = 0; k < nbrx; k++) if (brx[k].at == i) return &brx[k];
     return NULL;
@@ -2782,7 +2782,7 @@ static bool static_stacks_resolve(const uint64_t *code, size_t end, const uint8_
     }
 #undef ENQ
     free(at); free(seen); free(work);
-    if (!ok) ss_why[why & 7]++;
+    if (!ok) __atomic_fetch_add(&ss_why[why & 7], 1, __ATOMIC_RELAXED);
     return ok;
 }
 
@@ -3371,9 +3371,9 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
         if (ss) {
             c->pop_target = calloc(end + 1, sizeof *c->pop_target);
             c->static_stacks = static_stacks_resolve((const uint64_t *)code, end, label, c->pop_target, c->brx, c->nbrx);
-            static unsigned ss_yes, ss_no;  // (a progress line now and then: how many shaders lost their stacks)
-            if (c->static_stacks) ss_yes++; else ss_no++;
-            if ((ss_yes + ss_no) % 500 == 0)
+            static unsigned ss_yes, ss_no, ss_all;  // (a progress line now and then: how many shaders lost their stacks;
+            __atomic_fetch_add(c->static_stacks ? &ss_yes : &ss_no, 1, __ATOMIC_RELAXED);  // several threads translate)
+            if ((__atomic_add_fetch(&ss_all, 1, __ATOMIC_RELAXED)) % 500 == 0)
                 fprintf(stderr, "[shader] static stacks: %u branchy shaders resolved, %u kept their stacks (no label %u, paths disagree %u, overflow %u, call / indirect %u, empty pop %u, pop target %u)\n", ss_yes, ss_no, ss_why[1], ss_why[2], ss_why[3], ss_why[4], ss_why[5], ss_why[6]);
         }
     }
@@ -3386,9 +3386,9 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
             c->structured = plan != NULL;
             if (plan) c->struct_vars = plan->nvars;
         }
-        static unsigned st_yes, st_no;
-        if (st) { if (c->structured) st_yes++; else st_no++;
-            if ((st_yes + st_no) % 500 == 0)
+        static unsigned st_yes, st_no, st_all;
+        if (st) { __atomic_fetch_add(c->structured ? &st_yes : &st_no, 1, __ATOMIC_RELAXED);
+            if (__atomic_add_fetch(&st_all, 1, __ATOMIC_RELAXED) % 500 == 0)
                 fprintf(stderr, "[shader] structured: %u shaders, %u kept the state machine\n", st_yes, st_no); }
     }
     // translate

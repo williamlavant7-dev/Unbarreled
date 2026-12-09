@@ -1654,6 +1654,12 @@ static void archive_tag(char *out, size_t n) {
     shader_cache_tag(out, n, gpu);
 }
 
+void renderer_status_frame(void) {}  // (shader_prep.h; the start screen shows the preparation on Metal)
+void renderer_cache_tag(char *out, size_t n) {  // (shader_prep.h)
+    if (dev) archive_tag(out, n);
+    else snprintf(out, n, "no device");
+}
+
 static void remove_old_text_cache(void) {  // (cache/shaders/*.metal: up to ~130 MB on players' machines)
     DIR *d = opendir("cache/shaders");
     if (!d) return;
