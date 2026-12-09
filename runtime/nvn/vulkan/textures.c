@@ -589,8 +589,10 @@ static TexBackend *tex_backend(NvnTexture *t) {
     return b;
 }
 
+static void ahead_forget(NvnTexture *t);
 void backend_texture_destroyed(NvnTexture *t) {
     TexBackend *b = t->backend;
+    ahead_forget(t);
     extern void interp_texture_destroyed(void);
     interp_texture_destroyed();  // (frame interpolation: a texture the frame may have drawn with went away)
     if (b) {
@@ -678,6 +680,234 @@ static void astc_decode_parallel(const uint8_t *blocks, uint32_t w, uint32_t h, 
     wp_parallel((int)((by + a.rows - 1) / a.rows), astc_band, &a);
 }
 
+static uint64_t contents_hash(const uint8_t *p, uint64_t n) { return tex_fast_hash() ? tex_hash_full(p, n) : hash_full(p, n); }
+
+// Textures prepared ahead of the first use. Their CPU work ran at a texture's first use, on the render thread: a
+// level's start used a dozen or more big ones in one frame - 1.1.0's ASTC, decoded here (2048x2048 with mips ~20 ms
+// each, a 4096x4096 8x8 ~40 ms), 1.0.0's 4096x4096 BC3, deswizzled (~7 ms each) - 150-380 ms about 2 s into every
+// level and on every return to the map. The game writes each one through the CPU and flushes its whole storage
+// (nvnMemoryPoolFlushMappedRange) 1-3 s before that, during the loading screen: from the flush, a few threads of our
+// own deswizzle (and decode) it, and the render thread uploads them a few a frame (vk_tex_ahead_pump), so the first
+// use finds it uploaded. The hash of the storage taken then must match the one the upload takes, else the contents
+// changed since and the upload does the work as before. 2D, one layer, block linear (all of DKCR's).
+// LARECOMP_VK_TEX_AHEAD=0: off.
+enum { AHEAD_WAITING, AHEAD_QUEUED, AHEAD_DECODING, AHEAD_READY };
+typedef struct Ahead {
+    NvnTexture *t;
+    TexLayout layout;  // (copies: the texture can go while its decode runs)
+    uint64_t addr, size;
+    uint32_t bw, bh, bpb;
+    bool astc, srgb;  // astc: decoded to RGBA8 (else the blocks as they are, deswizzled)
+    bool dead;        // the texture went, or its upload did the work, while decoding (the decoder frees it)
+    int state, idx;   // idx: its place in the waiting list (AHEAD_WAITING)
+    uint64_t hash;    // the storage's hash when decoded
+    uint8_t *data;    // the levels' texels (ASTC) or block rows, level 0 first
+    uint64_t bytes;
+    struct Ahead *next;
+} Ahead;
+static uint64_t ahead_level_bytes(const Ahead *a, const LevelLayout *l) {
+    return a->astc ? (uint64_t)l->w * l->h * 4 : (uint64_t)l->wb * a->bpb * l->hb;
+}
+static pthread_mutex_t ahead_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ahead_work = PTHREAD_COND_INITIALIZER;
+static Ahead **ahead_wait;  // created, storage not flushed yet
+static int ahead_nwait, ahead_cap;
+static Ahead *ahead_q, *ahead_q_tail, *ahead_ready, *ahead_ready_tail;
+static uint64_t ahead_ready_bytes;
+#define AHEAD_READY_MAX (512ull << 20)  // decoded and not uploaded yet: the decoders wait above this
+
+static bool ahead_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_VK_TEX_AHEAD"); on = !e || atoi(e) != 0; }
+    return on;
+}
+static void ahead_free(Ahead *a) { if (a) { free(a->data); free(a); } }
+static void list_push(Ahead **head, Ahead **tail, Ahead *a) {
+    a->next = NULL;
+    if (*tail) (*tail)->next = a; else *head = a;
+    *tail = a;
+}
+static void list_remove(Ahead **head, Ahead **tail, Ahead *a) {
+    Ahead *prev = NULL;
+    for (Ahead *p = *head; p; prev = p, p = p->next)
+        if (p == a) {
+            if (prev) prev->next = a->next; else *head = a->next;
+            if (*tail == a) *tail = prev;
+            return;
+        }
+}
+static void wait_remove(Ahead *a) {
+    Ahead *last = ahead_wait[--ahead_nwait];
+    ahead_wait[a->idx] = last;
+    last->idx = a->idx;
+}
+// (ahead_lock held) a out of whichever list holds it; false: a decoder has it (it frees it once marked dead)
+static bool ahead_unlink(Ahead *a) {
+    switch (a->state) {
+    case AHEAD_WAITING: wait_remove(a); return true;
+    case AHEAD_QUEUED: list_remove(&ahead_q, &ahead_q_tail, a); return true;
+    case AHEAD_READY: list_remove(&ahead_ready, &ahead_ready_tail, a); ahead_ready_bytes -= a->bytes; pthread_cond_broadcast(&ahead_work); return true;
+    default: a->dead = true; return false;
+    }
+}
+
+static void *ahead_decoder(void *unused) {
+    (void)unused;
+    // below the game's threads (idle cores only): the game's loading and the render thread's own decodes
+    // (wp_parallel helpers) run meanwhile
+    plat_thread_background();
+    uint8_t *blocks = NULL;
+    uint64_t blocks_cap = 0;
+    pthread_mutex_lock(&ahead_lock);
+    for (;;) {
+        while (!ahead_q || ahead_ready_bytes > AHEAD_READY_MAX) pthread_cond_wait(&ahead_work, &ahead_lock);
+        Ahead *a = ahead_q;
+        ahead_q = a->next;
+        if (!ahead_q) ahead_q_tail = NULL;
+        a->state = AHEAD_DECODING;
+        pthread_mutex_unlock(&ahead_lock);
+        const uint8_t *mem = (const uint8_t *)(uintptr_t)a->addr;
+        uint64_t h = contents_hash(mem, a->size);
+        uint32_t levels = a->layout.levels ? a->layout.levels : 1;
+        a->bytes = 0;
+        for (uint32_t lv = 0; lv < levels; lv++) { LevelLayout l = tegra_level(&a->layout, lv); a->bytes += ahead_level_bytes(a, &l); }
+        a->data = malloc(a->bytes);
+        uint64_t off = 0;
+        for (uint32_t lv = 0; lv < levels && a->data; lv++) {  // (as upload_texture: deswizzled blocks, ASTC's decoded)
+            LevelLayout l = tegra_level(&a->layout, lv);
+            const uint8_t *src = mem + l.offset;
+            if (!a->astc) {
+                tegra_deswizzle(src, a->data + off, l.wb, l.hb, 1, a->bpb, l.block_height_log2, l.block_depth_log2);
+            } else {
+                uint64_t n = (uint64_t)l.wb * a->bpb * l.hb;
+                if (n > blocks_cap) { free(blocks); blocks = malloc(n); blocks_cap = blocks ? n : 0; }
+                if (!blocks) { free(a->data); a->data = NULL; break; }
+                tegra_deswizzle(src, blocks, l.wb, l.hb, 1, a->bpb, l.block_height_log2, l.block_depth_log2);
+                astc_decode_ldr(blocks, l.w, l.h, a->bw, a->bh, a->srgb, a->data + off);
+            }
+            off += ahead_level_bytes(a, &l);
+        }
+        bool same = a->data && contents_hash(mem, a->size) == h;  // (not written while it decoded)
+        pthread_mutex_lock(&ahead_lock);
+        if (a->dead || !same) {
+            if (!a->dead) a->t->ahead = NULL;
+            pthread_mutex_unlock(&ahead_lock);
+            ahead_free(a);  // (frees outside the lock: the game's threads take it at each flush)
+            pthread_mutex_lock(&ahead_lock);
+            continue;
+        }
+        a->hash = h;
+        a->state = AHEAD_READY;
+        list_push(&ahead_ready, &ahead_ready_tail, a);
+        ahead_ready_bytes += a->bytes;
+    }
+    return NULL;
+}
+
+void backend_texture_created(NvnTexture *t) {
+    const FormatInfo *fi = t->layout.fmt;
+    VkFormat vf = fmt_of(t->format).vf;
+    if (!ahead_on() || !g_vk.phys || !t->addr || t->target != 1 || t->layout.layers > 1 || t->layout.depth > 1 ||
+        (t->flags & 0x10) || !fi || fi->bw < 2)
+        return;
+    // (block formats only: what the game fills from the CPU. ASTC where create_image decodes it, others where it
+    // copies the blocks: upload_texture drops it when the image turned out otherwise)
+    bool astc = vf >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && vf <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
+    bool sampled = format_supports(vf, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT);
+    if (astc ? fi->bpb != 16 || (sampled && !g_vk.cpu_astc) : !sampled) return;
+    Ahead *a = calloc(1, sizeof *a);
+    a->t = t;
+    a->layout = t->layout;
+    a->addr = t->addr;
+    a->size = tegra_total_size(&t->layout);
+    a->bw = fi->bw, a->bh = fi->bh, a->bpb = fi->bpb;
+    a->astc = astc;
+    a->srgb = t->format >= 0x87;  // (as create_image)
+    static bool started;
+    pthread_mutex_lock(&ahead_lock);
+    if (!started) {
+        started = true;
+        // a third of the cores at most, at low priority (ahead_decoder): the game's loading runs meanwhile
+        int c = plat_cpu_count(), n = (c > 0 ? c : 4) / 3;
+        if (n < 1) n = 1;
+        if (n > 4) n = 4;
+        for (int i = 0; i < n; i++) {
+            pthread_t th;
+            if (pthread_create(&th, NULL, ahead_decoder, NULL) == 0) pthread_detach(th);
+        }
+        LOG("[vk] textures prepared ahead of first use (%d threads)\n", n);
+    }
+    if (ahead_nwait == ahead_cap) { ahead_cap = ahead_cap ? ahead_cap * 2 : 256; ahead_wait = realloc(ahead_wait, ahead_cap * sizeof *ahead_wait); }
+    a->state = AHEAD_WAITING;
+    a->idx = ahead_nwait;
+    ahead_wait[ahead_nwait++] = a;
+    t->ahead = a;
+    pthread_mutex_unlock(&ahead_lock);
+}
+
+// The game flushed what it wrote (any of its threads): textures whose whole storage that covers go to the decoders.
+void backend_pool_written(uint64_t addr, uint64_t size) {
+    if (!__atomic_load_n(&ahead_nwait, __ATOMIC_RELAXED)) return;
+    bool any = false;
+    pthread_mutex_lock(&ahead_lock);
+    for (int i = 0; i < ahead_nwait;) {
+        Ahead *a = ahead_wait[i];
+        if (a->addr < addr || a->addr + a->size > addr + size) { i++; continue; }
+        wait_remove(a);  // (the last one takes slot i)
+        a->state = AHEAD_QUEUED;
+        list_push(&ahead_q, &ahead_q_tail, a);
+        any = true;
+    }
+    if (any) pthread_cond_broadcast(&ahead_work);
+    pthread_mutex_unlock(&ahead_lock);
+}
+
+static void ahead_forget(NvnTexture *t) {
+    pthread_mutex_lock(&ahead_lock);
+    Ahead *a = t->ahead;
+    t->ahead = NULL;
+    bool unlinked = a && ahead_unlink(a);
+    pthread_mutex_unlock(&ahead_lock);
+    if (unlinked) ahead_free(a);
+}
+
+// (render thread, upload_texture) what was prepared ahead for storage whose hash is h: the caller frees it. NULL:
+// none (still waiting for the flush: kept, for the next upload), or not of these contents (dropped).
+static Ahead *ahead_take(NvnTexture *t, uint64_t h) {
+    if (!__atomic_load_n(&t->ahead, __ATOMIC_RELAXED)) return NULL;
+    pthread_mutex_lock(&ahead_lock);
+    Ahead *a = t->ahead, *r = NULL, *drop = NULL;
+    if (a && a->state != AHEAD_WAITING) {
+        t->ahead = NULL;
+        if (ahead_unlink(a)) {
+            if (a->state == AHEAD_READY && a->hash == h) r = a;
+            else drop = a;
+        }
+    }
+    pthread_mutex_unlock(&ahead_lock);
+    ahead_free(drop);
+    return r;
+}
+
+// (render thread, after each present) textures prepared ahead are uploaded: for ~3 ms a frame, at least one.
+void vk_tex_ahead_pump(void) {
+    if (!__atomic_load_n(&ahead_ready, __ATOMIC_RELAXED)) return;
+    uint64_t t0 = SDL_GetTicksNS();
+    do {
+        pthread_mutex_lock(&ahead_lock);
+        Ahead *a = ahead_ready;
+        NvnTexture *t = a ? a->t : NULL;
+        pthread_mutex_unlock(&ahead_lock);
+        if (!t) break;
+        vk_tex(t, false);  // (its first upload takes a; an earlier one's change check may not have: dropped)
+        pthread_mutex_lock(&ahead_lock);
+        Ahead *drop = NULL;
+        if (t->ahead == a) { t->ahead = NULL; if (ahead_unlink(a)) drop = a; }
+        pthread_mutex_unlock(&ahead_lock);
+        ahead_free(drop);
+    } while (SDL_GetTicksNS() - t0 < 3000000);
+}
+
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
 static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (!t->addr || t->target == 10) return;
@@ -751,20 +981,30 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     uint64_t layer_size = tegra_layer_size(&t->layout);
     bool linear = (t->flags & 0x10) != 0;
     uint32_t levels = t->layout.levels < b->levels ? t->layout.levels : b->levels;
+    // (prepared ahead of this upload: not a known UI texture, patched before its decode, nor what the image doesn't
+    // take as prepared)
+    Ahead *ahead = layers == 1 ? ahead_take(t, h) : NULL;
+    if (ahead && (b->tp > 0 || b->cpu_bc || ahead->astc != (b->astc_bw != 0) || ahead->bpb != fi->bpb)) { ahead_free(ahead); ahead = NULL; }
+    uint64_t ahead_off = 0;
     for (uint32_t layer = 0; layer < layers; layer++) {
         for (uint32_t lv = 0; lv < levels; lv++) {
             LevelLayout l = tegra_level(&t->layout, lv);
             if (b->astc_bw || b->cpu_bc) {  // blocks -> linear block rows -> RGBA8 (BC6H: RGBA16F) texels
-                const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
-                uint32_t bpb = fi->bpb, brow = l.wb * bpb;
-                uint8_t *blocks = malloc((uint64_t)brow * l.hb);
-                if (linear) for (uint32_t y = 0; y < l.hb; y++) memcpy(blocks + (uint64_t)y * brow, src + (uint64_t)y * t->stride, brow);
-                else tegra_deswizzle(src, blocks, l.wb, l.hb, 1, bpb, l.block_height_log2, l.block_depth_log2);
-                if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, brow);
                 VkSpan s = vk_transient((uint64_t)l.w * l.h * (b->cpu_bc ? bc_texel_bytes(b->cpu_bc) : 4), 16);
-                if (b->cpu_bc) bc_decode(b->cpu_bc, blocks, l.w, l.h, s.ptr);
-                else astc_decode_parallel(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
-                free(blocks);
+                if (ahead) {
+                    memcpy(s.ptr, ahead->data + ahead_off, (uint64_t)l.w * l.h * 4);
+                    ahead_off += (uint64_t)l.w * l.h * 4;
+                } else {
+                    const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
+                    uint32_t bpb = fi->bpb, brow = l.wb * bpb;
+                    uint8_t *blocks = malloc((uint64_t)brow * l.hb);
+                    if (linear) for (uint32_t y = 0; y < l.hb; y++) memcpy(blocks + (uint64_t)y * brow, src + (uint64_t)y * t->stride, brow);
+                    else tegra_deswizzle(src, blocks, l.wb, l.hb, 1, bpb, l.block_height_log2, l.block_depth_log2);
+                    if (b->tp > 0 && layer == 0) texpatch_apply(b->tp - 1, lv, blocks, l.w, l.h, brow);
+                    if (b->cpu_bc) bc_decode(b->cpu_bc, blocks, l.w, l.h, s.ptr);
+                    else astc_decode_parallel(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
+                    free(blocks);
+                }
                 VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
                                         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
                                         .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv), l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
@@ -779,7 +1019,10 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
             VkSpan s = vk_transient((uint64_t)out_row * l.hb * l.d, 16);
             uint8_t *lin = expand ? malloc(sz) : s.ptr;
             const uint8_t *src = (const uint8_t *)(uintptr_t)t->addr + layer * layer_size + l.offset;
-            if (linear) {
+            if (ahead) {  // (block formats: no expand)
+                memcpy(lin, ahead->data + ahead_off, sz);
+                ahead_off += sz;
+            } else if (linear) {
                 for (uint32_t y = 0; y < l.hb; y++) memcpy(lin + (uint64_t)y * row, src + (uint64_t)y * t->stride, row);
             } else {
                 tegra_deswizzle(src, lin, l.wb, l.hb, l.d, fi->bpb, l.block_height_log2, l.block_depth_log2);
@@ -808,6 +1051,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
                 rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
         }
     }
+    ahead_free(ahead);
 }
 
 TexBackend *vk_tex(NvnTexture *t, bool for_render) {
@@ -830,7 +1074,6 @@ void renderer_mark_gpu_owned(NvnTexture *t) {
     if (b->scalable && !b->ao && !b->shadow) { b->sx = g_rs_x; b->sy = g_rs_y; }
 }
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
-void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
 
 // Host-produced texel data (decoded video, any thread): applied on the render thread at the texture's next use.
 static void upload_rgba_now(NvnTexture *t, const void *rgba, uint32_t w, uint32_t h, uint32_t stride) {

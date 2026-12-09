@@ -31,6 +31,7 @@ typedef struct NvnTexture {
     uint64_t pool_guest;  // the game's NVNmemoryPool (nvnTextureGetMemoryPool)
     uint64_t pool_offset;
     void *backend;  // renderer-side texture
+    void *ahead;    // (Vulkan) its contents prepared ahead of the first use (runtime/nvn/vulkan/textures.c)
     uint64_t debug_id;
     uint32_t pool_refs;  // texture pool entries that name it (cleared when it is finalized: runtime/nvn/objects.c)
     bool format_views;   // named through a view in a format the backend can only give with a flag (Metal: PixelFormatView)
@@ -154,5 +155,6 @@ enum {
 void backend_init(void);
 void backend_execute(uint64_t handle);            // run a recorded command list
 void backend_present(NvnTexture *tex);            // show a texture in the window
+void backend_texture_created(NvnTexture *tex);    // nvnTextureInitialize (the game's thread)
 void backend_texture_destroyed(NvnTexture *tex);
 void backend_pool_written(uint64_t addr, uint64_t size);
