@@ -236,6 +236,7 @@ The per-GPU default switches are explained, with the GPUs they were tested on, i
 | `LARECOMP_PCORE` | 0 | Linux / Windows: no pinning to performance cores. |
 | `LARECOMP_PCORE_GUEST` | 0 | Linux: let game threads run on all cores. |
 | `LARECOMP_THREAD_QOS` | 0 | macOS: don't raise game threads' QoS class. |
+| `LARECOMP_CODE_READ_AHEAD` | 0 | Windows: don't read the whole game code library into memory when it loads (its pages are then read from the disk as they first run). |
 
 ## Game-code build
 
