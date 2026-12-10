@@ -11,6 +11,7 @@
 #endif
 
 #include "paths.h"
+#include "platform.h"
 #include "rt.h"
 
 static const GameLibTables *g_tables;
@@ -121,6 +122,32 @@ bool gamelib_built_for(char *out, size_t size) {
 }
 #endif
 
+#ifdef _WIN32
+// The whole library is read into memory as soon as it loads. Windows otherwise reads each page of it from the disk
+// the first time it runs, on the thread that runs it (mostly the game's main thread), and drops pages again when memory
+// runs short. With the library on a hard drive that was busy (a save being synced, another program writing, the
+// drive's own housekeeping), one such read held the main thread for up to 0.6 s, and the game froze that long. The
+// read goes at background I/O priority, so the game's own reads come first. The pages are then touched at normal
+// memory priority: background mode also marks the pages it reads lowest, the first Windows drops, and with only that
+// the freezes stayed. LARECOMP_CODE_READ_AHEAD=0: off.
+typedef struct { void *va; SIZE_T size; } ReadRange;  // (WIN32_MEMORY_RANGE_ENTRY)
+typedef BOOL (WINAPI *PrefetchFn)(HANDLE, ULONG_PTR, ReadRange *, ULONG);
+static DWORD WINAPI read_ahead(void *base) {
+    uint64_t t0 = plat_now_ns();
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    ReadRange r = {base, nt->OptionalHeader.SizeOfImage};
+    PrefetchFn prefetch = (PrefetchFn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "PrefetchVirtualMemory");
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    if (prefetch) prefetch(GetCurrentProcess(), 1, &r, 0);  // (one large read: the pages wait in memory)
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    for (SIZE_T o = 0; o < r.size; o += 4096) (void)((volatile const char *)base)[o];
+    LOG("[gamelib] read into memory: %llu MB in %llu ms\n", (unsigned long long)(r.size >> 20),
+        (unsigned long long)((plat_now_ns() - t0) / 1000000));
+    return 0;
+}
+#endif
+
 static const GameLibTables *open_lib(const char *path, const char *want) {
 #ifdef __ANDROID__
     path = loadable_copy(path);
@@ -140,6 +167,13 @@ static const GameLibTables *open_lib(const char *path, const char *want) {
         snprintf(g_error, sizeof g_error, "%s was built for another version", path);
         return NULL;  // (left loaded: nothing of it runs)
     }
+#ifdef _WIN32
+    const char *ahead = getenv("LARECOMP_CODE_READ_AHEAD");
+    if (!ahead || atoi(ahead)) {
+        HANDLE t = CreateThread(NULL, 0, read_ahead, (void *)h, 0, NULL);
+        if (t) CloseHandle(t);
+    }
+#endif
 #if defined(LARECOMP_DYN_BASE) && !defined(_WIN32)
     // its addresses follow the guest window wherever it is (gen.py --dyn-base: lasgame_gb; rt.h)
     void (*set_base)(uint64_t) = (void (*)(uint64_t))dlsym(h, "lasgame_set_guest_base");
