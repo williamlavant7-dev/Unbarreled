@@ -952,21 +952,29 @@ static VkSpan replay_copy(const void *src, uint64_t size) {
 // one job (both stages translated, then compiled to SPIR-V modules): translate.c is re-entrant, so the workers and the
 // preparing thread (shader_prep_boot, while the game plays) translate at the same time instead of taking turns.
 // Two queues: the game's builds, and shader preparation's (prep_job), taken only when the game's queue is empty - the
-// preparation runs while the game plays (shader_prep_boot), and what the game needs now goes first.
+// preparation runs while the game plays (shader_prep_boot), and what the game needs now goes first. Once the game has
+// queued a build, preparation runs on all workers but two: a job is never taken back, so with every worker in a
+// preparation job (a pipeline can take 15 ms or more) a draw's build first waited for one to finish (see build_wait).
+// Before the game's first build (a first start prepares before the first frame) it takes all of them.
 // LARECOMP_SYNC_SHADERS=1 builds on first use, blocking (deterministic tests).
 typedef struct Job { void (*fn)(void *); void *arg; struct Job *next; } Job;
 static Job *jobs_head, *jobs_tail, *low_head, *low_tail;
 static pthread_mutex_t jobs_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t jobs_cond = PTHREAD_COND_INITIALIZER;
+static int n_workers, low_running;  // (jobs_lock) the workers; preparation jobs running now
+static bool game_built;             // (jobs_lock) the game has queued a build: preparation leaves two workers free
+
+static bool low_may_run(void) { return low_head && (!game_built || low_running < n_workers - 2); }
 
 static void *worker(void *a) {
     (void)a;
     plat_thread_default_core();  // (not the big cores of the thread that started it: platform.h)
     for (;;) {
         pthread_mutex_lock(&jobs_lock);
-        while (!jobs_head && !low_head) pthread_cond_wait(&jobs_cond, &jobs_lock);
+        while (!jobs_head && !low_may_run()) pthread_cond_wait(&jobs_cond, &jobs_lock);
         Job *j;
-        if (jobs_head) {
+        bool low = !jobs_head;
+        if (!low) {
             j = jobs_head;
             jobs_head = j->next;
             if (!jobs_head) jobs_tail = NULL;
@@ -974,10 +982,17 @@ static void *worker(void *a) {
             j = low_head;
             low_head = j->next;
             if (!low_head) low_tail = NULL;
+            low_running++;
         }
         pthread_mutex_unlock(&jobs_lock);
         j->fn(j->arg);
         free(j);
+        if (low) {
+            pthread_mutex_lock(&jobs_lock);
+            low_running--;
+            pthread_cond_signal(&jobs_cond);  // (a worker held back by the limit may take the next one)
+            pthread_mutex_unlock(&jobs_lock);
+        }
     }
     return NULL;
 }
@@ -990,6 +1005,11 @@ static void *worker(void *a) {
 // first-frame burst 637 -> 374 (4 ms) -> 219 (10 ms), with as many slow 2 s stretches; the burst itself (~450
 // programs and pipelines at once, one translator thread) is barely helped. LARECOMP_VK_BUILD_WAIT_MS=<ms> (default
 // 10; 0: never wait).
+// While shader preparation runs in the background (a later start: during the game's boot), the budget is 100 ms. The
+// boot's builds then are cache hits, slow only beside the preparation or as the driver's first pipelines of the
+// process, and the boot's frames take 50-350 ms anyway (loading). With 10 ms, starts with the game files out of
+// Windows' cache (after a reboot: indexing them took ~0.95 s, so preparation was still building when the boot drew)
+// skipped the loading icon for a frame or two (7 of 14 such starts on an RTX 3060), and 1.0.0's first draws once in 4.
 uint64_t renderer_present_count(void);
 static bool build_wait(_Atomic int *state) {
     static int64_t budget = -1;
@@ -1001,8 +1021,9 @@ static bool build_wait(_Atomic int *state) {
     static int64_t spent;
     uint64_t f = renderer_present_count();
     if (f != frame) frame = f, spent = 0;
+    int64_t limit = budget > 0 && budget < 100000000 && shader_prep_in_background() ? 100000000 : budget;
     uint64_t t0 = plat_now_ns();
-    while (atomic_load(state) == 0 && spent + (int64_t)(plat_now_ns() - t0) < budget)
+    while (atomic_load(state) == 0 && spent + (int64_t)(plat_now_ns() - t0) < limit)
         plat_sleep_until_ns(plat_now_ns() + 100000);  // (0.1 ms steps)
     spent += (int64_t)(plat_now_ns() - t0);
     return atomic_load(state) == 1;
@@ -1021,6 +1042,7 @@ static void workers_start(void) {
     n -= 4;
     if (n < 4) n = 4;
     if (n > 16) n = 16;
+    n_workers = n;  // (before any worker runs: read under jobs_lock after)
     for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, NULL); }
 }
 
@@ -1035,8 +1057,11 @@ static void run_job_q(void (*fn)(void *), void *arg, bool first, bool low) {
     j->fn = fn; j->arg = arg; j->next = NULL;
     pthread_mutex_lock(&jobs_lock);
     if (low) { if (low_tail) low_tail->next = j; else low_head = j; low_tail = j; }
-    else if (first) { j->next = jobs_head; jobs_head = j; if (!jobs_tail) jobs_tail = j; }
-    else { if (jobs_tail) jobs_tail->next = j; else jobs_head = j; jobs_tail = j; }
+    else {
+        game_built = true;
+        if (first) { j->next = jobs_head; jobs_head = j; if (!jobs_tail) jobs_tail = j; }
+        else { if (jobs_tail) jobs_tail->next = j; else jobs_head = j; jobs_tail = j; }
+    }
     pthread_cond_signal(&jobs_cond);
     pthread_mutex_unlock(&jobs_lock);
 }

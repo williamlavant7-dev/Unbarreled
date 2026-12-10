@@ -885,9 +885,13 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     return true;
 }
 
+static _Atomic bool prep_background;  // (shader_prep_in_background)
+bool shader_prep_in_background(void) { return prep_background; }
+
 static void *prep_boot_thread(void *arg) {
     shader_prep_run(arg, NULL, NULL);
     free(arg);
+    prep_background = false;
     return NULL;
 }
 
@@ -932,6 +936,7 @@ void shader_prep_boot(const char *romfs) {
     }
     pthread_t t;
     char *dir = strdup(romfs);
+    prep_background = true;
     if (pthread_create(&t, NULL, prep_boot_thread, dir) == 0) pthread_detach(t);
-    else free(dir);
+    else prep_background = false, free(dir);
 }
