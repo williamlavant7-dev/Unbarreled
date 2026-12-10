@@ -420,23 +420,22 @@ class Lifter:
         """LDXP / LDAXP / STXP / STLXP (DKCR 1.0.0's main uses them; they were traps before). The 32-bit pair is one
         64-bit exclusive (ldx64 / stx64: rt the low word). The 64-bit pair: the load reads both halves plainly - ARM
         only promises the pair was read whole if the matching store succeeds - and the store is a 16-byte
-        compare-and-swap against what was read (low half in excl_val, high half in the Cpu's spare bytes, so cpu.h and
-        every compiled game file stay as they are)."""
+        compare-and-swap against what was read (low half in excl_val, high half in excl_hi), under the stripe of its
+        first word as the single exclusives (runtime/cpu.h)."""
         if not x64:
             if L:
                 return Insn('op', f'{{ uint64_t p = ldx64(c, {addr}); {set_reg(0, rt, "p")} {set_reg(0, rt2, "p >> 32")} }}')
             return Insn('op', f'{{ uint32_t st = stx64(c, {addr}, (uint64_t){W(rt)} | (uint64_t){W(rt2)} << 32); '
                               f'{set_reg(0, rs, "st")} }}')
         if L:
-            return Insn('op', f'{{ uint64_t ea = {addr}; uint64_t a = LD64(ea), b = LD64(ea + 8); c->excl_addr = ea; '
-                              f'c->excl_val = a; __builtin_memcpy(c->_pad, &b, 8); '
+            return Insn('op', f'{{ uint64_t ea = {addr}; excl_load(c, ea); uint64_t a = LD64(ea), b = LD64(ea + 8); '
+                              f'c->excl_val = a; c->excl_hi = b; '
                               f'{set_reg(1, rt, "a")} {set_reg(1, rt2, "b")} }}')
-        return Insn('op', f'{{ uint64_t ea = {addr}; uint32_t st = 1; if (c->excl_addr == ea) {{ uint64_t hi; '
-                          f'__builtin_memcpy(&hi, c->_pad, 8); c->excl_addr = ~0ull; '
-                          f'__uint128_t exp = (__uint128_t)hi << 64 | c->excl_val, '
+        return Insn('op', f'{{ uint64_t ea = {addr}; uint32_t st = 1; if (c->excl_addr == ea && excl_claim(c, ea)) {{ '
+                          f'__uint128_t exp = (__uint128_t)c->excl_hi << 64 | c->excl_val, '
                           f'des = (__uint128_t){X(rt2)} << 64 | {X(rt)}; '
                           f'st = !__atomic_compare_exchange_n((__uint128_t *)(uintptr_t)ea, &exp, des, 0, '
-                          f'__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); }} {set_reg(0, rs, "st")} }}')
+                          f'__ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); excl_release(c, ea, !st); }} {set_reg(0, rs, "st")} }}')
 
     def ldst_pair(self, w):
         opc, mode, L = bits(w, 30, 2), bits(w, 23, 2), bits(w, 22, 1)

@@ -10,6 +10,8 @@
 
 #include "cpu.h"
 
+RtExclStripe rt_excl_stripes[EXCL_STRIPES];  // (cpu.h: lifted exclusives link against it)
+
 extern GuestFn tests[];
 extern int ntests;
 

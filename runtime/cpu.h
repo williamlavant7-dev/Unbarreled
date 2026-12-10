@@ -1,6 +1,7 @@
 // Guest CPU state and helpers used by recompiled code.
 #pragma once
 #include <setjmp.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -35,7 +36,9 @@ typedef struct __attribute__((aligned(16))) Cpu {
     uint64_t fpsr;           // 328
     RtEhFrame *eh_top;       // 336: the innermost function with landing pads now running (above)
     uint64_t eh_resume;      // 344: nonzero while a body is being entered at a landing pad (pc: which)
-    uint8_t _pad[512 - 352];
+    uint64_t excl_hi;        // 352: LDXP's high half (64-bit pair)
+    uint64_t excl_ver;       // 360: its stripe's version when the exclusive load read (below)
+    uint8_t _pad[512 - 368];
     __uint128_t v[32];       // 512
 } Cpu;
 
@@ -98,26 +101,57 @@ void fnprof_hit(uint64_t addr, uint64_t lr, uint64_t x0);
 #define ST32(a, v) (*(u32u *)(uintptr_t)(a) = (uint32_t)(v))
 #define ST64(a, v) (*(u64u *)(uintptr_t)(a) = (uint64_t)(v))
 
-// ---- exclusive monitor (emulated with compare-and-swap)
+// ---- exclusive monitor
+// A store-exclusive succeeds only if no other store-exclusive to the word (or another one in its stripe: a failure ARM
+// allows) succeeded since the load-exclusive. A compare-and-swap against the value read alone let it succeed after the
+// word went A -> B -> A in between. Unity's allocator pops its lock-free free lists with LDAXR head, LDR next, STLXR
+// next: a thread held between the load and the store (preempted, or waiting for a page from a busy drive) while other
+// threads popped that node and the next one and pushed the first back stored a next that was in use. The block was
+// handed out twice, and the game crashed later on whatever had been overwritten (a garbage free-list head in
+// f_70011b0a70, the garbage collector scanning past the end of memory, the loader reading a freed object).
+// Each word hashes to a stripe with a version: even, odd while a store is being made. A store claims the stripe by
+// moving the version the load saw to odd - which fails if another store came in between - then stores, then makes it
+// even again (past what it was if the word changed). Plain stores from other threads are still compared by value only.
+//
 // The ordered accesses (LDAR / LDAXR / STLR) are sequentially consistent, not C11 acquire / release: on ARMv8 a
 // store-release is never passed by a later load-acquire (RCsc), while C11's release store and acquire load allow it -
 // on x86 a release store is a plain mov, and a later load passes it. DKCR's Unity relies on the ARM order in its
 // sleep handshakes ("I'm waiting" stored, then the queue read again; the other side stores the queue, then reads the
 // flag): with release / acquire both sides read before the other's store was seen, neither woke the other, and the
 // game froze before its first frames (more often the faster it ran). A seq_cst store is xchg on x86; loads are movs.
+#define EXCL_STRIPES 2048
+typedef struct __attribute__((aligned(64))) { uint64_t ver; } RtExclStripe;  // (a cache line each)
+extern RtExclStripe rt_excl_stripes[EXCL_STRIPES];  // (one per program: tools/gamelib_entry.c, with the game code)
+static inline uint64_t *excl_ver(uint64_t a) {
+    return &rt_excl_stripes[((a >> 3) * 0x9E3779B97F4A7C15ull) >> (64 - 11)].ver;
+}
+static inline void excl_load(Cpu *c, uint64_t a) {  // (the version before the word: a store between them fails it)
+    c->excl_ver = __atomic_load_n(excl_ver(a), __ATOMIC_SEQ_CST);
+    c->excl_addr = a;
+}
+// Claim a's stripe for a store-exclusive: false if a store-exclusive came since the load (or one is being made).
+static inline bool excl_claim(Cpu *c, uint64_t a) {
+    uint64_t v = c->excl_ver;
+    c->excl_addr = ~0ull;
+    return !(v & 1) && __atomic_compare_exchange_n(excl_ver(a), &v, v + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+static inline void excl_release(Cpu *c, uint64_t a, bool stored) {
+    __atomic_store_n(excl_ver(a), c->excl_ver + (stored ? 2 : 0), __ATOMIC_SEQ_CST);
+}
 #define EXCL(N, T)                                                                         \
     static inline uint64_t ldx##N(Cpu *c, uint64_t a) {                                    \
+        excl_load(c, a);                                                                   \
         T v = __atomic_load_n((T *)(uintptr_t)a, __ATOMIC_SEQ_CST);                        \
-        c->excl_addr = a;                                                                  \
         c->excl_val = v;                                                                   \
         return v;                                                                          \
     }                                                                                      \
     static inline uint32_t stx##N(Cpu *c, uint64_t a, uint64_t v) {                        \
-        if (c->excl_addr != a) return 1;                                                   \
-        c->excl_addr = ~0ull;                                                              \
+        if (c->excl_addr != a || !excl_claim(c, a)) return 1;                              \
         T expected = (T)c->excl_val;                                                       \
-        return !__atomic_compare_exchange_n((T *)(uintptr_t)a, &expected, (T)v, 0,         \
-                                            __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);           \
+        bool ok = __atomic_compare_exchange_n((T *)(uintptr_t)a, &expected, (T)v, 0,       \
+                                              __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);         \
+        excl_release(c, a, ok);                                                            \
+        return !ok;                                                                        \
     }                                                                                      \
     /* (a full fence first: a plain store before it - Unity's graphics worker sets its "waiting" flag with STRB, then  \
        reads the queue's write position with LDAR - can't pass it either: stronger than ARM asks, never wrong) */      \
