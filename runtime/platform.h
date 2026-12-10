@@ -153,6 +153,7 @@ void plat_exec(char *const argv[]);  // replace the process (NULL = same command
 #if defined(_WIN32) || defined(__linux__)
 void plat_terminate(void);  // end the process now, skipping DLL teardown (exit status 0)
 #endif
+void plat_log_flush(void);  // everything logged so far is in the log (Windows: a thread writes it), before _exit / _Exit
 
 // Child processes (seed generator, game-file extraction). stdout + stderr go to log_path (NULL = /dev/null).
 typedef intptr_t PlatProc;  // 0 = failed to start

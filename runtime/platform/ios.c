@@ -212,6 +212,8 @@ bool plat_reset_guest(uint64_t lo, uint64_t hi) {
 
 void plat_exec(char *const argv[]) { (void)argv; }  // (no exec on iOS: the caller reports the failure)
 
+void plat_log_flush(void) { fflush(stdout), fflush(stderr); }
+
 // A fatal error: what happened in plain words (runtime/crash_explain.c), in SDL's box before the app goes. Only the
 // main thread can show it, and it may be waiting for the thread that failed: given 2 s to take the box up, else the
 // app ends without it.
