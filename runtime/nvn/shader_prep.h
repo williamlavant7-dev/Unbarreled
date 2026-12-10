@@ -123,6 +123,9 @@ bool renderer_prepare_begin(void);
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vs, const ShaderBlob *fs);
 int renderer_prepare_pending(void);
 void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cache)
+// A later start's preparation is running beside the game (shader_prep_boot), from indexing the game files to its last
+// build: the Vulkan backend's draws wait longer for their builds then (vulkan/exec.c build_wait)
+bool shader_prep_in_background(void);
 void renderer_cache_tag(char *out, size_t n);  // its shader caches' tag (shader_cache_tag), once the GPU device is made
 // A window frame of black and the overlay only (menu_status): the game's thread, before the game's first present
 void renderer_status_frame(void);
