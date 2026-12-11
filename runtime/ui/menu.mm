@@ -50,6 +50,9 @@ void input_apply_background(void);  // hle/input.c (the General tab's Allow back
 SDL_Window *ui_window(void);  // nvn/vulkan/device.c (the folder window's parent: Add game update)
 void controls_tab_draw(float scale);  // controls_ui.mm
 extern "C" void cheats_draw(float scale);  // cheats.mm
+#ifndef __APPLE__
+extern "C" int vk_hdr_status(void);  // nvn/vulkan/device.c (the Video tab's HDR rows)
+#endif
 void touch_tab_draw(float scale);     // controls_ui.mm (touch screens)
 bool controls_ui_took_back(void);
 #include "../input_bind.h"
@@ -732,6 +735,33 @@ static void tab_display(void) {
     opt_toggle("VSync", &g_settings.vsync, true,
                "Shows each image in step with your display, with no tearing. Off shows images as soon as they're "
                "ready: a little less delay, but lines can tear across the picture.");
+#ifndef __APPLE__
+    if (!PLAT_TOUCH) {  // HDR (runtime/nvn/vulkan/device.c): on or off when the game starts; its brightness live
+        int st = vk_hdr_status();
+        const char *now = st == 3   ? L("Your graphics driver has no HDR output.")
+                          : !g_settings.hdr ? ""
+                          : st == 0 ? L("Restart the game to turn it on.")
+                          : st == 1 ? L("Your display isn't in HDR mode, so the game shows in SDR. Turn on HDR in "
+                                        "Windows display settings.")
+                                    : "";
+        char d[768];  // (in the menus' language already: the row leaves it as it is)
+        snprintf(d, sizeof d, "%s%s%s",
+                 L("Brighter highlights on an HDR display: the sun, the sky and fire shine past white."),
+                 now[0] ? "\n\n" : "", now);
+        opt_toggle("HDR", &g_settings.hdr, false, d);
+        bool on = g_settings.hdr;
+        opt_child_begin(on);
+        if (!on) opt_disable_next(), opt_needs_next("HDR");
+        opt_int("Peak brightness", &g_settings.hdr_peak, 400, 4000, 50, 1000, "%d nits",
+                "The brightest your display can show. Windows' HDR Calibration app measures it. Highlights are "
+                "softened into it.");
+        if (!on) opt_disable_next(), opt_needs_next("HDR");
+        opt_int("Paper white", &g_settings.hdr_paper_white, 80, 500, 10, 200, "%d nits",
+                "How bright white is: the HUD, the menus and the game up to its usual white. Raise it in a bright "
+                "room.");
+        opt_child_end();
+    }
+#endif
     {   // on / off, and its corner under it (user 2026-11-12): show_fps is the corner shown (or off), fps_corner the one
         // it comes back to
         static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};

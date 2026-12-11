@@ -157,6 +157,8 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL debug_cb(VkDebugUtilsMessageSeverityFlagBi
 // LARECOMP_VK_VALIDATION=1: Khronos validation layer (MSYS2 package vulkan-validation-layers)
 // LARECOMP_VK_VALIDATION_STOP=1: require that layer and its callback, and exit nonzero on the first error.
 static bool validating;  // the validation layer is on (validation_exit)
+static bool hdr_no_driver;  // HDR was on, but the driver has no HDR output (vk_hdr_status)
+static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name);
 static void create_instance(void) {
 #ifdef __ANDROID__
     vk_android_load();  // (the player's driver package, or the system's: android_driver.c)
@@ -166,6 +168,27 @@ static void create_instance(void) {
     const char *ext[16];
     uint32_t n_ext = 0;
     for (Uint32 i = 0; i < n_sdl && n_ext < 14; i++) ext[n_ext++] = sdl_ext[i];
+    // HDR (Video tab): decided here for the whole run, since the game's window textures are made in float for it
+    // (textures.c) and the window's images are a float canvas (vk.h). The swapchain's HDR colour spaces need
+    // VK_EXT_swapchain_colorspace.
+    {
+        g_vk.hdr = g_settings.hdr;
+#if defined(__ANDROID__) || defined(__APPLE__)
+        g_vk.hdr = false;
+#endif
+        uint32_t n = 0;
+        if (g_vk.hdr) vkEnumerateInstanceExtensionProperties(NULL, &n, NULL);
+        VkExtensionProperties *p = n ? calloc(n, sizeof *p) : NULL;
+        if (p) vkEnumerateInstanceExtensionProperties(NULL, &n, p);
+        if (g_vk.hdr && p && has_ext(p, n, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
+            ext[n_ext++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
+        else if (g_vk.hdr) {
+            LOG("[vk] HDR: the driver has no VK_EXT_swapchain_colorspace (no HDR output): off\n");
+            g_vk.hdr = false;
+            hdr_no_driver = true;
+        }
+        free(p);
+    }
     bool strict = getenv("LARECOMP_VK_VALIDATION_STOP") != NULL;
     bool validate = strict || getenv("LARECOMP_VK_VALIDATION") != NULL;
     if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
@@ -1047,7 +1070,19 @@ static VkPresentModeKHR present_mode(void) {
 // Frame Generation's toggle needs a new swapchain only when the mode really changes. Where the driver offers no mailbox
 // (AMD on Windows) both settings are FIFO, and remaking the same swapchain left 60 fps stuttering on a 144 Hz display
 // until a restart (#602; 60 Hz was fine). present_mode updates sc_interp: asked once per toggle.
+// HDR (g_vk.hdr): what the swapchain was made with - the setting (turned off in the menu: SDR at once; on again:
+// scRGB) and whether the window's display was in HDR mode (Windows' HDR switch, or the window moved to another display)
+static bool sc_hdr, sc_hdr_display, sc_no_scrgb;
+// The window's display is in HDR mode (SDL reads it from DXGI's colour space on Windows). Not the surface's formats:
+// NVIDIA offers scRGB on a desktop in SDR too, where its 1.0 is the display's white and anything brighter clips.
+static bool window_hdr(void) {
+    return window && SDL_GetBooleanProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+}
+// The Video tab's HDR row: 0 off when the game started, 1 on with SDR output (the display isn't in HDR mode, or the
+// setting was turned off since), 2 scRGB output, 3 the driver has no HDR output
+int vk_hdr_status(void) { return hdr_no_driver || (g_vk.hdr && sc_no_scrgb) ? 3 : !g_vk.hdr ? 0 : g_vk.hdr_out ? 2 : 1; }
 static bool sc_mode_changed(void) {
+    if (g_vk.hdr && (sc_hdr != g_settings.hdr || sc_hdr_display != window_hdr())) return true;
     return (sc_interp != (interp_wanted() == INTERP_ON) || sc_vsync != g_settings.vsync) && present_mode() != sc_mode;
 }
 
@@ -1109,6 +1144,27 @@ static void create_swapchain(void) {
     VkSurfaceFormatKHR sf = fmts[0];
     for (uint32_t i = 0; i < nf; i++)
         if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; break; }
+    // HDR: scRGB (linear BT.709, 1.0 = 80 nits, brighter past 1) while the setting is on and the window's display is in
+    // HDR mode
+    bool scrgb = false, offered = false;
+    sc_hdr = g_settings.hdr;
+    sc_hdr_display = window_hdr();
+    for (uint32_t i = 0; g_vk.hdr && i < nf; i++)
+        if (fmts[i].format == VK_FORMAT_R16G16B16A16_SFLOAT && fmts[i].colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) {
+            offered = true;
+            if (sc_hdr && sc_hdr_display) sf = fmts[i], scrgb = true;
+            break;
+        }
+    sc_no_scrgb = g_vk.hdr && !offered;
+    if (g_vk.hdr) {
+        static int was = -1;
+        int now = scrgb ? 0 : !sc_hdr ? 1 : !sc_hdr_display ? 2 : 3;
+        static const char *what[4] = {"scRGB output", "turned off in the menu: SDR output",
+                                      "the window's display isn't in HDR mode: SDR output",
+                                      "the driver offers no scRGB swapchain: SDR output"};
+        if (now != was) LOG("[vk] HDR: %s\n", what[now]);
+        was = now;
+    }
     uint32_t count = caps.minImageCount + 1;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > VK_SC_MAX) count = VK_SC_MAX;
@@ -1147,6 +1203,10 @@ static void create_swapchain(void) {
     LOG("[vk] swapchain %ux%u, %u images, %s\n", phys.width, phys.height, count,
         ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode");
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
+    for (uint32_t i = 0; g_vk.hdr && i < g_vk.sc_count; i++) {  // (the canvas; the device is idle: recreate_swapchain)
+        vkDestroyImageView(g_vk.dev, g_vk.out_views[i], NULL);
+        vmaDestroyImage(g_vk.vma, g_vk.sc_images[i], g_vk.canvas_mem[i]);
+    }
     if (old) vkDestroySwapchainKHR(g_vk.dev, old, NULL);
     g_vk.sc_format = sf.format;
     g_vk.sc_extent = ext;
@@ -1163,6 +1223,27 @@ static void create_swapchain(void) {
     for (uint32_t i = 0; i < g_vk.sc_count; i++) {
         VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_vk.sc_images[i],
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = sf.format,
+                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        VK_CHECK(vkCreateImageView(g_vk.dev, &vi, NULL, &g_vk.sc_views[i]));
+    }
+    if (!g_vk.hdr) return;
+    // HDR: the swapchain's images become out_*, and a float canvas each takes their place (vk.h)
+    g_vk.hdr_out = scrgb;
+    g_vk.out_format = sf.format;
+    g_vk.sc_format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    for (uint32_t i = 0; i < g_vk.sc_count; i++) {
+        g_vk.out_images[i] = g_vk.sc_images[i];
+        g_vk.out_views[i] = g_vk.sc_views[i];
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = g_vk.sc_format, .extent = {phys.width, phys.height, 1}, .mipLevels = 1,
+                                .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &g_vk.sc_images[i], &g_vk.canvas_mem[i], NULL));
+        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_vk.sc_images[i],
+                                    .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = g_vk.sc_format,
                                     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         VK_CHECK(vkCreateImageView(g_vk.dev, &vi, NULL, &g_vk.sc_views[i]));
     }
@@ -1443,12 +1524,28 @@ void vk_overlay_end(void *window_cmd, void *cmd) {
 
 static void save_window_image(VkCommandBuffer cb, VkSpan *out) {
     uint32_t w = g_vk.sc_phys.width, h = g_vk.sc_phys.height;
-    *out = vk_readback((uint64_t)w * h * 4);
+    *out = vk_readback((uint64_t)w * h * (g_vk.hdr ? 8 : 4));  // (HDR: the canvas, RGBA16F)
     image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy rg = {.bufferOffset = out->off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                             .imageExtent = {w, h, 1}};
     rec_CmdCopyImageToBuffer(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out->buf, 1, &rg);
     image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+}
+
+// HDR (g_vk.hdr): the canvas into the swapchain's own image (exec.c vk_hdr_out_draw), which is then presented
+void vk_hdr_out_draw(VkCommandBuffer cb, VkImageView canvas, VkImageView out, VkFormat out_fmt, VkExtent2D size, bool scrgb);
+static void hdr_output(VkCommandBuffer cb, uint32_t img) {
+    image_barrier(cb, g_vk.sc_images[img], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    image_barrier(cb, g_vk.out_images[img], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    vk_hdr_out_draw(cb, g_vk.sc_views[img], g_vk.out_views[img], g_vk.out_format, g_vk.sc_phys, g_vk.hdr_out);
+    image_barrier(cb, g_vk.out_images[img], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+
+// a half float's value (HDR shots of the canvas)
+static float half_value(uint16_t h) {
+    uint32_t e = (h >> 10) & 31, m = h & 1023;
+    float v = e == 0 ? ldexpf((float)m, -24) : e == 31 ? 65504.0f : ldexpf((float)(m | 1024), (int)e - 25);
+    return h >> 15 ? -v : v;
 }
 
 // End rendering into the window image and present it. shot_path: also save the window image as PNG.
@@ -1458,7 +1555,8 @@ void vk_frame_end(const char *shot_path) {
     rec_CmdEndRendering(cb);
     VkSpan shot = {0};
     if (shot_path) save_window_image(cb, &shot);
-    image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    if (g_vk.hdr) hdr_output(cb, cur_frame.image);
+    else image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     uint32_t img = cur_frame.image;
     if (!done_sem[img]) done_sem[img] = binary_semaphore();
     uint64_t seq = vk_pending_seq();
@@ -1470,7 +1568,15 @@ void vk_frame_end(const char *shot_path) {
     if (shot_path) {
         vk_wait_seq(seq);
         uint32_t w = g_vk.sc_extent.width, h = g_vk.sc_extent.height;
-        uint8_t *px = shot.ptr, *turned = NULL;
+        uint8_t *px = shot.ptr, *turned = NULL, *bytes = NULL;
+        if (g_vk.hdr && (bytes = malloc((uint64_t)w * h * 4))) {  // (the canvas: its SDR part, highlights clipped)
+            const uint16_t *hp = shot.ptr;
+            for (uint64_t i = 0; i < (uint64_t)w * h * 4; i++) {
+                float v = half_value(hp[i]);
+                bytes[i] = (uint8_t)(v <= 0 ? 0 : v >= 1 ? 255 : v * 255.0f + 0.5f);
+            }
+            px = bytes;
+        }
         if (g_vk.sc_quarter) {  // (the pre-rotated image turned back into the window's shape: W x H from H x W)
             turned = malloc((uint64_t)w * h * 4);
             for (uint32_t y = 0; y < h && turned; y++)
@@ -1485,6 +1591,7 @@ void vk_frame_end(const char *shot_path) {
         for (uint64_t i = 0; i < (uint64_t)w * h; i++) px[i * 4 + 3] = 255;
         vk_save_png(shot_path, px, w, h);
         free(turned);
+        free(bytes);
     }
 }
 

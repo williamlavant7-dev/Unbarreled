@@ -55,6 +55,8 @@ Settings g_settings = {
     .dyn_min = 540,
     .fullscreen = false,
     .vsync = true,
+    .hdr_peak = 1000,
+    .hdr_paper_white = 200,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
@@ -311,6 +313,15 @@ void settings_load(void) {
         else if (!strcmp(key, "pause_unfocused")) g_settings.pause_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "remember_window")) g_settings.remember_window = atoi(val) != 0;
         else if (!strcmp(key, "vsync")) g_settings.vsync = atoi(val) != 0;
+        else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
+        else if (!strcmp(key, "hdr_peak")) {
+            int v = atoi(val);
+            if (v >= 100 && v <= 10000) g_settings.hdr_peak = v;
+        }
+        else if (!strcmp(key, "hdr_paper_white")) {
+            int v = atoi(val);
+            if (v >= 80 && v <= 1000) g_settings.hdr_paper_white = v;
+        }
         else if (!strcmp(key, "display")) g_settings.display = atoi(val) > 0 ? atoi(val) : 0;
         else if (!strcmp(key, "anisotropic")) g_settings.aniso = atoi(val) == 16 ? 4 : atoi(val) == 8 ? 3 : atoi(val) == 4 ? 2 :
                                                                  atoi(val) == 2 ? 1 : 0;
@@ -451,6 +462,7 @@ void settings_save(void) {
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
     fprintf(f, "screen_filter = %s\n", k_screen_filter_keys[g_settings.screen_filter]);
+    fprintf(f, "hdr = %d\nhdr_peak = %d\nhdr_paper_white = %d\n", g_settings.hdr, g_settings.hdr_peak, g_settings.hdr_paper_white);
     fprintf(f, "cheat_invincible = %d\ncheat_lives = %d\ncheat_coins = %d\n", g_settings.cheat_invincible,
             g_settings.cheat_lives, g_settings.cheat_coins);
     fprintf(f, "cheat_items = %d\ncheat_crash_guard = %d\ncheat_diddy = %d\ncheat_extras = %d\ncheat_levels = %d\n"

@@ -830,6 +830,11 @@ NVN(nvnWindowInitialize) {
     w->num = (int)G(uint32_t, A(1), 0x10);
     if (w->num > 8) w->num = 8;
     memcpy(w->textures, (void *)(uintptr_t)G(uint64_t, A(1), 0x18), w->num * 8);
+    for (int i = 0; i < w->num; i++) {  // (HDR, runtime/nvn/vulkan/textures.c: their images are made in float)
+        NvnTexture *t = HOST(NvnTexture, w->textures[i]);
+        if (t) t->window = true;
+        if (t && t->backend) LOG("[nvn] window texture %d already has an image (made as before)\n", i);
+    }
     w->interval = (int)G(uint32_t, A(1), 0x20);
     w->active = G(uint32_t, A(1), 0x24) ? (int)G(uint32_t, A(1), 0x24) : w->num;
     SET_HOST(A(0), w);

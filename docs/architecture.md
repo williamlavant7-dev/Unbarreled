@@ -60,6 +60,11 @@ The game draws through NVN, the Switch's GPU API, with shaders compiled for the 
 6. **Texture replacements** (`runtime/nvn/texpatch.c`): the game's button prompt sheets are recognised by size,
    format and hash and redrawn in the chosen style (Xbox, Xbox 360, PlayStation, PlayStation 4 and 3, Nintendo).
 7. **Output** (`output_scale.c`, `pace.c`): resolution, AMD FSR 1, SMAA, and frame pacing.
+8. **HDR** (Video tab, `runtime/nvn/vulkan/device.c`): the game lights its scene in float and clips it to white only
+   when it copies it into its 8-bit window texture. With HDR on, that texture is made in float (`textures.c`), the
+   window's images become float canvases, and the last step turns the canvas into scRGB (1.0 = 80 nits): white at
+   the chosen paper white, the highlights above it rolled off into the chosen peak. It falls back to SDR while the
+   window's display isn't in HDR mode.
 
 Per-GPU defaults in the Vulkan backend are listed in [vulkan-gpu-defaults.md](vulkan-gpu-defaults.md).
 
