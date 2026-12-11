@@ -8474,8 +8474,9 @@ static VkPipeline present_pipeline_ex(VkFormat fmt, bool rcas) { return present_
 static VkPipeline present_pipeline(VkFormat fmt) { return present_pipeline_ex(fmt, false); }
 
 // HDR (device.c hdr_output): the window's canvas into the swapchain's own image (out, in COLOR_ATTACHMENT_OPTIMAL),
-// hdr_out.frag: scRGB with the Video tab's paper white and peak, or SDR. Outside any rendering.
-void vk_hdr_out_draw(VkCommandBuffer cb, VkImageView canvas, VkImageView out, VkFormat out_fmt, VkExtent2D size, bool scrgb) {
+// hdr_out.frag: scRGB with white and the peak at paper / peak nits, or SDR. Outside any rendering.
+void vk_hdr_out_draw(VkCommandBuffer cb, VkImageView canvas, VkImageView out, VkFormat out_fmt, VkExtent2D size, bool scrgb,
+                     float paper, float peak) {
     VkPipeline p = present_pipeline_fs(out_fmt, "hdr_out.frag");  // (before the rendering begins, as post_pass_ex)
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = out,
                                     .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -8494,8 +8495,6 @@ void vk_hdr_out_draw(VkCommandBuffer cb, VkImageView canvas, VkImageView out, Vk
     VkRect2D sc = {{0, 0}, size};
     rec_CmdSetViewport(cb, 0, 1, &vp);
     rec_CmdSetScissor(cb, 0, 1, &sc);
-    float paper = (float)g_settings.hdr_paper_white, peak = (float)g_settings.hdr_peak;
-    if (peak < paper) peak = paper;
     float pc[12] = {0, 0, 0, 0, 0, 0, 1, 1, scrgb ? 1.0f : 0.0f, paper / 80.0f, peak / paper, 0};
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
     fullscreen_vertex_bind(cb);

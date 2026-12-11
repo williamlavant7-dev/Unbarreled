@@ -1078,6 +1078,16 @@ static bool sc_hdr, sc_hdr_display, sc_no_scrgb;
 static bool window_hdr(void) {
     return window && SDL_GetBooleanProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
 }
+// The window's display's HDR levels in nits, for Auto: white as the desktop shows in HDR (Windows' SDR content
+// brightness) and the display's peak (SDL reads both: DXGI and the display config on Windows). 0: not known - no HDR
+// output now, or the display reports no peak.
+void vk_hdr_display_levels(int *paper, int *peak) {
+    SDL_PropertiesID p = window && window_hdr() ? SDL_GetWindowProperties(window) : 0;
+    float white = p ? SDL_GetFloatProperty(p, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 0) : 0;  // (in scRGB: x 80 nits)
+    float head = p ? SDL_GetFloatProperty(p, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 0) : 0;      // (peak / white)
+    *paper = white > 0 ? (int)lroundf(white * 80) : 0;
+    *peak = white > 0 && head > 0 ? (int)lroundf(white * (head > 1 ? head : 1) * 80) : 0;
+}
 // The Video tab's HDR row: 0 off when the game started, 1 on with SDR output (the display isn't in HDR mode, or the
 // setting was turned off since), 2 scRGB output, 3 the driver has no HDR output
 int vk_hdr_status(void) { return hdr_no_driver || (g_vk.hdr && sc_no_scrgb) ? 3 : !g_vk.hdr ? 0 : g_vk.hdr_out ? 2 : 1; }
@@ -1532,12 +1542,25 @@ static void save_window_image(VkCommandBuffer cb, VkSpan *out) {
     image_barrier(cb, g_vk.sc_images[cur_frame.image], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 }
 
-// HDR (g_vk.hdr): the canvas into the swapchain's own image (exec.c vk_hdr_out_draw), which is then presented
-void vk_hdr_out_draw(VkCommandBuffer cb, VkImageView canvas, VkImageView out, VkFormat out_fmt, VkExtent2D size, bool scrgb);
+// HDR (g_vk.hdr): the canvas into the swapchain's own image (exec.c vk_hdr_out_draw), which is then presented. White
+// and peak: the Video tab's, or Auto's (the display's; 200 / 1000 nits where it reports none)
+void vk_hdr_out_draw(VkCommandBuffer cb, VkImageView canvas, VkImageView out, VkFormat out_fmt, VkExtent2D size, bool scrgb,
+                     float paper, float peak);
 static void hdr_output(VkCommandBuffer cb, uint32_t img) {
+    int paper = g_settings.hdr_paper_white, peak = g_settings.hdr_peak, dp = 0, dk = 0;
+    if (g_vk.hdr_out && (!paper || !peak)) vk_hdr_display_levels(&dp, &dk);
+    if (!paper) paper = dp ? dp : 200;
+    if (!peak) peak = dk ? dk : 1000;
+    if (peak < paper) peak = paper;
+    static int was_paper, was_peak;
+    if (g_vk.hdr_out && (paper != was_paper || peak != was_peak))
+        LOG("[vk] HDR: white %d nits%s, peak %d nits%s\n", paper, g_settings.hdr_paper_white ? "" : " (Auto)", peak,
+            g_settings.hdr_peak ? "" : " (Auto)");
+    if (g_vk.hdr_out) was_paper = paper, was_peak = peak;
     image_barrier(cb, g_vk.sc_images[img], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     image_barrier(cb, g_vk.out_images[img], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    vk_hdr_out_draw(cb, g_vk.sc_views[img], g_vk.out_views[img], g_vk.out_format, g_vk.sc_phys, g_vk.hdr_out);
+    vk_hdr_out_draw(cb, g_vk.sc_views[img], g_vk.out_views[img], g_vk.out_format, g_vk.sc_phys, g_vk.hdr_out, (float)paper,
+                    (float)peak);
     image_barrier(cb, g_vk.out_images[img], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 }
 

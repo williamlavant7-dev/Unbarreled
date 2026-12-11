@@ -43,8 +43,8 @@ typedef struct {
     // HDR output (Vulkan, not on touch screens: runtime/nvn/vulkan/device.c). On when the game starts: the game's own
     // highlights, which its 8-bit window images clip to white, shown brighter on an HDR display
     bool hdr;
-    int hdr_peak;         // HDR: the display's peak brightness in nits (highlights roll off into it)
-    int hdr_paper_white;  // HDR: white in nits (the HUD, the menus, and the game up to its own white)
+    int hdr_peak;         // HDR: the display's peak brightness in nits (highlights roll off into it); 0 Auto: the display's
+    int hdr_paper_white;  // HDR: white in nits (the HUD, the menus, the game up to its own white); 0 Auto: the desktop's
     int display;         // the screen the window opens on (and goes fullscreen on): 0 the main one, N the Nth (1-based)
     int aniso;           // texture filtering: 0 the game's own, 1..4 at least 2x / 4x / 8x / 16x anisotropic
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display), RES_P720/1080/1440

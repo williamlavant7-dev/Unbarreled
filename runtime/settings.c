@@ -55,8 +55,6 @@ Settings g_settings = {
     .dyn_min = 540,
     .fullscreen = false,
     .vsync = true,
-    .hdr_peak = 1000,
-    .hdr_paper_white = 200,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
@@ -316,11 +314,11 @@ void settings_load(void) {
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak")) {
             int v = atoi(val);
-            if (v >= 100 && v <= 10000) g_settings.hdr_peak = v;
+            if (v == 0 || (v >= 100 && v <= 10000)) g_settings.hdr_peak = v;
         }
         else if (!strcmp(key, "hdr_paper_white")) {
             int v = atoi(val);
-            if (v >= 80 && v <= 1000) g_settings.hdr_paper_white = v;
+            if (v == 0 || (v >= 80 && v <= 1000)) g_settings.hdr_paper_white = v;
         }
         else if (!strcmp(key, "display")) g_settings.display = atoi(val) > 0 ? atoi(val) : 0;
         else if (!strcmp(key, "anisotropic")) g_settings.aniso = atoi(val) == 16 ? 4 : atoi(val) == 8 ? 3 : atoi(val) == 4 ? 2 :

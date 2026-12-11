@@ -52,6 +52,7 @@ void controls_tab_draw(float scale);  // controls_ui.mm
 extern "C" void cheats_draw(float scale);  // cheats.mm
 #ifndef __APPLE__
 extern "C" int vk_hdr_status(void);  // nvn/vulkan/device.c (the Video tab's HDR rows)
+extern "C" void vk_hdr_display_levels(int *paper, int *peak);
 #endif
 void touch_tab_draw(float scale);     // controls_ui.mm (touch screens)
 bool controls_ui_took_back(void);
@@ -750,15 +751,28 @@ static void tab_display(void) {
                  now[0] ? "\n\n" : "", now);
         opt_toggle("HDR", &g_settings.hdr, false, d);
         bool on = g_settings.hdr;
+        // Auto (0, the default): what the display reports, shown beside it while the game is in HDR; one step below
+        // each row's lowest number
+        int dpaper = 0, dpeak = 0;
+        vk_hdr_display_levels(&dpaper, &dpeak);
+        char auto_peak[64], auto_paper[64], n[32];
+        snprintf(n, sizeof n, L("%d nits"), dpeak);
+        snprintf(auto_peak, sizeof auto_peak, dpeak ? "%s (%s)" : "%s", L("Auto"), n);
+        snprintf(n, sizeof n, L("%d nits"), dpaper);
+        snprintf(auto_paper, sizeof auto_paper, dpaper ? "%s (%s)" : "%s", L("Auto"), n);
         opt_child_begin(on);
+        int v = g_settings.hdr_peak ? g_settings.hdr_peak : 350;
         if (!on) opt_disable_next(), opt_needs_next("HDR");
-        opt_int("Peak brightness", &g_settings.hdr_peak, 400, 4000, 50, 1000, "%d nits",
-                "The brightest your display can show. Windows' HDR Calibration app measures it. Highlights are "
-                "softened into it.");
+        if (opt_int("Peak brightness", &v, 350, 4000, 50, 350, "%d nits",
+                    "The brightest your display can show. Auto uses what your display reports. Highlights are softened "
+                    "into it.", auto_peak))
+            g_settings.hdr_peak = v == 350 ? 0 : v;
+        v = g_settings.hdr_paper_white ? g_settings.hdr_paper_white : 70;
         if (!on) opt_disable_next(), opt_needs_next("HDR");
-        opt_int("Paper white", &g_settings.hdr_paper_white, 80, 500, 10, 200, "%d nits",
-                "How bright white is: the HUD, the menus and the game up to its usual white. Raise it in a bright "
-                "room.");
+        if (opt_int("Paper white", &v, 70, 500, 10, 70, "%d nits",
+                    "How bright white is: the HUD, the menus and the game up to its usual white. Auto matches your "
+                    "desktop's white.", auto_paper))
+            g_settings.hdr_paper_white = v == 70 ? 0 : v;
         opt_child_end();
     }
 #endif
