@@ -78,6 +78,7 @@ typedef struct {
     bool controller_light; // the controller's light bar (runtime/led.h, hle/input.c)
     bool bg_input;       // controllers keep working while the window isn't in front (SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS)
     bool pause_unfocused; // the game stops while its window isn't in front (runtime/hle/vi.c)
+    bool mute_unfocused;  // the game's sound is muted while its window isn't in front (runtime/services/audio.c apply_gain)
     bool remember_window; // the window opens at the size it was closed at (runtime/paths.c rt_window_remember)
     int window_w, window_h; // that size, in points (0: none saved yet)
     int language;        // LANG_AUTO or an index into g_language_codes: the game's text language

@@ -619,11 +619,16 @@ static void render_frame(Renderer *r, float *out, int out_ch) {
     }
 }
 
-// Output gain: menu volume times LARECOMP_AUDIO_GAIN (applied live).
+// Output gain: menu volume times LARECOMP_AUDIO_GAIN (applied live); 0 while the window isn't in front with Mute on
+// focus lost (General tab). Both the game's mix and audout (the movies) come through here with each block they queue.
 static void apply_gain(SDL_AudioStream *st) {
     static double env = -1;
     if (env < 0) env = getenv("LARECOMP_AUDIO_GAIN") ? atof(getenv("LARECOMP_AUDIO_GAIN")) : 1.0;
-    float g = (float)(env * g_settings.volume);
+    extern bool ui_window_focused(void);  // (any thread)
+    bool mute = g_settings.mute_unfocused && !ui_window_focused();
+    static atomic_int was_muted;  // (two threads: the game's mix and audout's)
+    if (atomic_exchange(&was_muted, mute) != mute) LOG("[audio] %s\n", mute ? "muted: the window isn't in front" : "sound on again");
+    float g = mute ? 0.0f : (float)(env * g_settings.volume);
     if (st && SDL_GetAudioStreamGain(st) != g) SDL_SetAudioStreamGain(st, g);
 }
 

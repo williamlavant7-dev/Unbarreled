@@ -1546,6 +1546,9 @@ static void general_draw(float scale) {
     if (!PLAT_TOUCH && opt_toggle("Pause on focus lost", &g_settings.pause_unfocused, false,
                                   "The game pauses while its window isn't in front."))
         settings_save();
+    if (!PLAT_TOUCH && opt_toggle("Mute on focus lost", &g_settings.mute_unfocused, false,
+                                  "The game's sound is muted while its window isn't in front."))
+        settings_save();
     if (!PLAT_TOUCH && opt_toggle("Allow background inputs", &g_settings.bg_input, false,
                                   "Controllers keep working while another window is in front. macOS may ask for Input "
                                   "Monitoring permission."))
