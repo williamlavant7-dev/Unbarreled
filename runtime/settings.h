@@ -90,6 +90,8 @@ typedef struct {
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     int screen_filter;        // 0 Off, 1 Game Boy, 2 Game Boy Color, 3 Grayscale (runtime/nvn/screen_filter.h)
+    int brightness;           // the game picture's brightness, percent (50..150, 100: as the game draws it): a gamma
+                              // curve in the present (runtime/nvn/screen_filter.h)
     // cheats (the Cheats tab, runtime/ui/cheats.mm), applied every frame in play (runtime/hle/cheats.c)
     bool cheat_invincible;  // the game's own invincibility switch: hits don't take hearts (pits still do)
     bool cheat_lives;       // red balloons (lives) kept at the most the game allows

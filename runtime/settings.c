@@ -71,6 +71,7 @@ Settings g_settings = {
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
     .upscaler_auto = true,
     .cheat_speed = 100,
+    .brightness = 100,
     .shadow_quality = SHADOW_DEFAULT,
     .res_auto = true,
 #ifndef __APPLE__
@@ -364,6 +365,10 @@ void settings_load(void) {
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
+        else if (!strcmp(key, "brightness")) {
+            int b = atoi(val);
+            g_settings.brightness = b < 50 ? 50 : b > 150 ? 150 : b;
+        }
         else if (!strcmp(key, "screen_filter")) {
             for (int i = 0; i < N_SCREEN_FILTERS; i++) if (!strcmp(val, k_screen_filter_keys[i])) g_settings.screen_filter = i;
         }
@@ -491,6 +496,7 @@ void settings_save(void) {
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
     fprintf(f, "screen_filter = %s\n", k_screen_filter_keys[g_settings.screen_filter]);
+    fprintf(f, "brightness = %d\n", g_settings.brightness);
     fprintf(f, "hdr = %d\nhdr_peak = %d\nhdr_paper_white = %d\n", g_settings.hdr, g_settings.hdr_peak, g_settings.hdr_paper_white);
     fprintf(f, "cheat_invincible = %d\ncheat_lives = %d\ncheat_coins = %d\n", g_settings.cheat_invincible,
             g_settings.cheat_lives, g_settings.cheat_coins);
