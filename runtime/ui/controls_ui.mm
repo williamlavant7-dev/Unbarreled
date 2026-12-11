@@ -356,8 +356,9 @@ extern "C" void controls_tab_draw(float scale) {
         static const char *const fam[] = {LN("Nintendo"), LN("Xbox"), LN("PlayStation")};
         char autol[64];  // (in the menus' language already: the row leaves it as it is)
         snprintf(autol, sizeof autol, L("Auto (%s)"), L(fam[input_pad_family() % 3]));
-        const char *names[] = {autol, LN("Nintendo"), LN("Xbox"), LN("PlayStation")};
-        opt_choice("Button icons", &g_settings.prompts, names, 4, PROMPTS_AUTO,
+        const char *names[N_PROMPTS] = {autol, LN("Nintendo"), LN("Xbox"), LN("Xbox 360"), LN("PlayStation"),
+                                        LN("PlayStation 4"), LN("PlayStation 3")};
+        opt_choice("Button icons", &g_settings.prompts, names, N_PROMPTS, PROMPTS_AUTO,
                    "Which button icons the game shows. Auto matches the controller you have plugged in.");
     }
     {

@@ -42,6 +42,7 @@ const char *const g_screen_filters[N_SCREEN_FILTERS] = {LN("Off"), LN("Game Boy"
 static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameboy", "gameboy_color", "grayscale"};  // (else: off)
 const char *const g_audio_outs[N_AUDIO_OUTS] = {LN("Stereo"), LN("5.1")};
 static const char *const k_audio_out_keys[N_AUDIO_OUTS] = {"stereo", "5.1"};  // (else: stereo)
+static const char *const k_prompt_names[N_PROMPTS] = {"auto", "nintendo", "xbox", "xbox360", "playstation", "ps4", "ps3"};
 
 // the on-screen controls' ini names (touch_ctl_<name>; runtime/ui/mobile/touch_controls.mm's order)
 const char *touch_control_name(int i) {
@@ -301,8 +302,10 @@ void settings_load(void) {
         else if (!strcmp(key, "anisotropic")) g_settings.aniso = atoi(val) == 16 ? 4 : atoi(val) == 8 ? 3 : atoi(val) == 4 ? 2 :
                                                                  atoi(val) == 2 ? 1 : 0;
         else if (!strcmp(key, "window_size")) sscanf(val, "%dx%d", &g_settings.window_w, &g_settings.window_h);
-        else if (!strcmp(key, "prompts")) g_settings.prompts = !strcmp(val, "nintendo") ? PROMPTS_NINTENDO : !strcmp(val, "xbox") ?
-                                                              PROMPTS_XBOX : !strcmp(val, "playstation") ? PROMPTS_PLAYSTATION : PROMPTS_AUTO;
+        else if (!strcmp(key, "prompts")) {
+            g_settings.prompts = PROMPTS_AUTO;
+            for (int i = 0; i < N_PROMPTS; i++) if (!strcmp(val, k_prompt_names[i])) g_settings.prompts = i;
+        }
         else if (!strcmp(key, "face_buttons_by_label")) g_settings.face_by_label = atoi(val) != 0;
         else if (!strcmp(key, "language")) {  // ("auto" or one of the game's codes; anything else: auto)
             // (zh-CN / zh-TW: what a settings file from before this wrote; the game reads zh-Hans / zh-Hant)
@@ -427,8 +430,7 @@ void settings_save(void) {
             g_settings.aniso > 0 ? 1 << g_settings.aniso : 0);
     if (g_settings.window_w > 0 && g_settings.window_h > 0)
         fprintf(f, "window_size = %dx%d\n", g_settings.window_w, g_settings.window_h);
-    static const char *const prompts[] = {"auto", "nintendo", "xbox", "playstation"};
-    fprintf(f, "prompts = %s\n", prompts[g_settings.prompts & 3]);
+    fprintf(f, "prompts = %s\n", k_prompt_names[g_settings.prompts > 0 && g_settings.prompts < N_PROMPTS ? g_settings.prompts : 0]);
     fprintf(f, "face_buttons_by_label = %d\n", g_settings.face_by_label);
     fprintf(f, "language = %s\n", g_language_codes[g_settings.language > LANG_AUTO && g_settings.language < N_LANGUAGES
                                                      ? g_settings.language : LANG_AUTO]);

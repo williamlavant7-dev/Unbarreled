@@ -92,7 +92,7 @@ Comma-separated entries, each starting with a frame:
 
 | Variable | Values | What it does |
 |---|---|---|
-| `LARECOMP_PROMPTS` | `xbox`, `playstation`, `nintendo`, other = auto | Force the button icon style. |
+| `LARECOMP_PROMPTS` | `xbox`, `xbox360`, `playstation`, `ps4`, `ps3`, `nintendo`, other = auto | Force the button icon style. |
 | `LARECOMP_MENU_ROW` | row | Draw the menu page's nth row (from 0) as selected (screenshots of the selection's look). |
 | `LARECOMP_PROMPTS_UNTIL` | frame | `LARECOMP_PROMPTS` only until that frame, then the setting (tests a live change). |
 | `LARECOMP_TEXPATCH_ANY` | 1 | Redraw the game's button sheets even when their data hash isn't one we know (a new game release: the log prints each candidate's hash for `runtime/nvn/texpatch.c`). |
