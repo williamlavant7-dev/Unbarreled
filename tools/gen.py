@@ -457,9 +457,9 @@ class Module:
                 w = struct.unpack_from('<I', self.nso.image, a - self.base)[0]
                 if w != word:
                     raise ValueError(f'hook {a:#x}: instruction {w:#010x}, expected {word:#010x}')
-                body = ' '.join(self.render_single(ins, a, jump, refs))
+                own = ' '.join(self.render_single(ins, a, jump, refs))
                 jumps = ' '.join(f'else if (h_ == {k + 2}) goto L_{t:x};' for k, t in enumerate(targets))
-                out.append(f'    {{ int h_ = rt_hook(c, {gaddr(a)}); if (h_ == 0) {{ {body} }} {jumps} }}'
+                out.append(f'    {{ int h_ = rt_hook(c, {gaddr(a)}); if (h_ == 0) {{ {own} }} {jumps} }}'
                            f'  /* {a:#x}: hook (runtime/hle/hooks.c) */')
                 last = 'op'
                 continue

@@ -49,6 +49,7 @@ extern "C" int game_in_play(void);  // hle/game_state.c
 void input_apply_background(void);  // hle/input.c (the General tab's Allow background inputs)
 SDL_Window *ui_window(void);  // nvn/vulkan/device.c (the folder window's parent: Add game update)
 void controls_tab_draw(float scale);  // controls_ui.mm
+extern "C" void cheats_draw(float scale);  // cheats.mm
 void touch_tab_draw(float scale);     // controls_ui.mm (touch screens)
 bool controls_ui_took_back(void);
 #include "../input_bind.h"
@@ -1526,13 +1527,14 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     static const char *names[] = {LN("Video"), LN("Audio"), LN("Save Editor"), LN("Randomizer"), LN("Warp"),
                                   LN("Cheats"), LN("Gameplay"), LN("Cosmetics"), PLAT_TOUCH ? LN("Controller") : LN("Controls"), LN("Quit"),
                                   LN("Touch"), LN("General"), "", LN("Mods")};
-    // General, Controls, Video, Audio (ids stay: test hooks; General leads, after the start screen's System). Quit is
-    // the in-game menu bar's own entry. LAS's Save Editor, Randomizer, Warp, Cheats, Gameplay and Cosmetics went with
-    // its features (their ids stay unused), and 12 was Recording. Touch screens: Touch after General. Mods last
+    // General, Controls, Video, Audio, Cheats (ids stay: test hooks; General leads, after the start screen's System).
+    // Quit is the in-game menu bar's own entry. LAS's Save Editor, Randomizer, Warp, Gameplay and Cosmetics went with
+    // its features (their ids stay unused), and 12 was Recording. Touch screens: Touch after General. Mods last.
+    // Cheats only in game (greyed out on the start screen)
 #if PLAT_TOUCH
-    static const int order[] = {11, 10, 8, 0, 1, 13};
+    static const int order[] = {11, 10, 8, 0, 1, 5, 13};
 #else
-    static const int order[] = {11, 8, 0, 1, 13};
+    static const int order[] = {11, 8, 0, 1, 5, 13};
 #endif
     int keep_tab = g_tab;  // (one page alone: the Settings window's tab stays as it was)
     if (only != -1000) tabs[ntabs++] = {names[only], only, true}, g_tab = only;
@@ -1709,6 +1711,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         case 13: tab_mods(in_game); break;
         case 11: general_draw(scale); break;
         case 8: controls_tab_draw(scale); break;
+        case 5: cheats_draw(scale); break;
 #if PLAT_TOUCH
         case 10: touch_tab_draw(scale); break;
 #endif

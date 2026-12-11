@@ -69,6 +69,7 @@ Settings g_settings = {
     .touch_size = 1.0f,
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
     .upscaler_auto = true,
+    .cheat_speed = 100,
     .shadow_quality = SHADOW_DEFAULT,
     .res_auto = true,
 #ifndef __APPLE__
@@ -294,6 +295,18 @@ void settings_load(void) {
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
         else if (!strcmp(key, "rumble_strength")) g_settings.rumble_strength = atoi(val);
         else if (!strcmp(key, "controller_light")) g_settings.controller_light = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_invincible")) g_settings.cheat_invincible = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_lives")) g_settings.cheat_lives = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_coins")) g_settings.cheat_coins = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_items")) g_settings.cheat_items = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_crash_guard")) g_settings.cheat_crash_guard = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_diddy")) g_settings.cheat_diddy = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_extras")) g_settings.cheat_extras = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_levels")) g_settings.cheat_levels = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_speed")) {
+            int v = atoi(val);
+            if (v >= 25 && v <= 400) g_settings.cheat_speed = v;
+        }
         else if (!strcmp(key, "background_input")) g_settings.bg_input = atoi(val) != 0;
         else if (!strcmp(key, "pause_unfocused")) g_settings.pause_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "remember_window")) g_settings.remember_window = atoi(val) != 0;
@@ -438,6 +451,12 @@ void settings_save(void) {
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
     fprintf(f, "screen_filter = %s\n", k_screen_filter_keys[g_settings.screen_filter]);
+    fprintf(f, "cheat_invincible = %d\ncheat_lives = %d\ncheat_coins = %d\n", g_settings.cheat_invincible,
+            g_settings.cheat_lives, g_settings.cheat_coins);
+    fprintf(f, "cheat_items = %d\ncheat_crash_guard = %d\ncheat_diddy = %d\ncheat_extras = %d\ncheat_levels = %d\n"
+               "cheat_speed = %d\n",
+            g_settings.cheat_items, g_settings.cheat_crash_guard, g_settings.cheat_diddy, g_settings.cheat_extras,
+            g_settings.cheat_levels, g_settings.cheat_speed);
     bind_settings_save(f);
 #if PLAT_TOUCH
     if (fclose(f) != 0 || rename(tmp, SETTINGS_FILE) != 0) LOG("[settings] cannot write %s\n", SETTINGS_FILE);

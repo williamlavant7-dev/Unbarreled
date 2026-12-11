@@ -7,6 +7,9 @@ updates that take it from the target, and set_aspect. Each write goes through rt
 (runtime/nvn/output_scale.c), which widens a 16:9 aspect by the picture's shape when it fills a wider window (Aspect
 ratio: Unlocked; the 16:9 render targets are allocated that much wider). Any other aspect (a camera drawing into a
 texture of its own shape) stays as it is. The game's HUD is drawn in its own 16:9 box, so it stays in the middle.
+
+Cheats: dk3ds.Main.Update (the game's own once-a-frame MonoBehaviour, on its main thread) starts with a hook, where the
+runtime applies the Cheats tab's switches to the game's state (runtime/hle/cheats.c) between two of its frames.
 """
 import struct
 from game_addresses import ADDRESS as A
@@ -28,4 +31,6 @@ def _camera_aspect(gen, a):
 
 
 PATCHES = {a: _camera_aspect for a in CAMERA_ASPECT_SITES}
-HOOKS = {}
+HOOKS = {
+    A.MAIN_UPDATE_SITE: (0xfc1a0fe8, (), 'str d8, [sp, #-0x60]!: dk3ds.Main.Update, the cheats once a frame'),
+}

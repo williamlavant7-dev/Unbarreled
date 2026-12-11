@@ -1,0 +1,238 @@
+// Cheats (the Cheats tab, runtime/ui/cheats.mm). dk3ds.Main.Update, the game's own once-a-frame MonoBehaviour, starts
+// with a hook (tools/patches_dkcr.py HOOKS, hooks.c), so they write the game's state on its main thread between two
+// of its frames, never while its code is in the middle of using it.
+//
+// The game's logic is its dk3ds code. dk3ds.Globals' static fields hold three of the developers' own switches:
+// - g_invincibility_hack: KONGPlayer.ApplySoloDKOrSecondPlayerDamage (ApplySoloDKOrDiddyDamage in 1.0.0) lets a hit
+//   through without taking hearts. An instant kill (a pit) still kills, so nothing gets stuck.
+// - g_infinite_crash_guard: BaseCrashGuard.TryActivate saves a mine cart or rocket from a crash without using a
+//   crash guard charge, or having one.
+// - sUnlockAllForCheater: CExtrasGalleryUnlocks' Get*UnlockState find every concept art, music track, diorama and
+//   movie unlocked. (The developers' CExtrasGalleryUnlocks.UnlockAllForCheater also marks them all new in the save;
+//   only the switch is set here, so nothing is saved and switching it off locks them again.)
+// Globals.gpGameState's CPlayerState keeps the player's items as counts, by NPlayerState.EItemType, each with the
+// most the game allows. Counts set here are saved with the rest, as the game's own are:
+// - lives, banana coins and Cranky's items are kept at that most: one used now is back next frame, long before the
+//   count could reach 0 (game over, an empty slot);
+// - the DK Barrel's charge (PortableDiddyBarrel_Charges, what the item gives in a level) is kept, so its button
+//   calls Diddy any time;
+// - Mirror Mode: the level menu (IslandHUDLoadConfirmScreenUnityAdapter.IIHS_Activate) offers it to a player who
+//   holds the award (Award_MirrorMode), which the game gives for beating it. "Unlock Mirror Mode" gives it now.
+// Game speed is Unity's time scale, which the game's code goes by (Time.deltaTime) and sets itself: 0 while paused,
+// 1 after, and in some fades. What the game last set is multiplied by the speed. The two Time functions are called
+// from here, with the hooked function's registers kept.
+// All levels opens the world map's worlds, levels and paths with the map's own functions (open_map).
+#include "../game_addresses.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../cpu.h"
+#include "../hle.h"
+#include "../rt.h"
+#include "../settings.h"
+
+enum {  // NPlayerState.EItemType (the same in both versions)
+    ITEM_BANANA_COIN = 1,
+    ITEM_DK_BARREL_CHARGE = 6,  // PortableDiddyBarrel_Charges
+    ITEM_LIFE = 11,
+    ITEM_MIRROR_AWARD = 54,     // Award_MirrorMode
+    ITEM_COUNT = 57,
+};
+// Cranky's items: Banana Juice (Shield), Squawks, Heart Boost, DK Barrel, Green Balloon, Crash Guard (and each one's
+// second-player / Diddy slot)
+static const int k_cranky_items[] = {18, 19, 20, 21, 22, 24, 25, 26, 27, 28};
+
+bool g_cheat_unlock_mirror;  // (cheats.mm's button) give the Mirror Mode award once the player's state is there
+
+static uint64_t rd64(uint64_t a) { return *(volatile uint64_t *)(uintptr_t)a; }
+
+// An IL2CPP int[] with at least n elements (its length at +0x18, the elements from +0x20), or NULL
+static volatile int32_t *int_array(uint64_t arr, uint64_t n) {
+    if (!arr || rd64(arr + 0x18) < n) return NULL;
+    return (volatile int32_t *)(uintptr_t)(arr + 0x20);
+}
+
+static void top_up(volatile int32_t *count, volatile int32_t *cap, int item) {
+    int32_t most = cap[item];
+    if (most > 0 && count[item] < most) count[item] = most;
+}
+
+// A game function called from the hook: x0.. and v0.. are dk3ds.Main.Update's arguments and the caller's, so every
+// register comes back as it was. x0..x2 and s0 in, s0 out.
+static float call_game(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, float arg) {
+    uint64_t x[32], sp = c->sp, nzcv = c->nzcv;
+    __uint128_t v[32];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    c->x[0] = x0;
+    c->x[1] = x1;
+    c->x[2] = x2;
+    c->v[0] = 0;
+    memcpy(&c->v[0], &arg, sizeof arg);
+    guest_call(c, fn);
+    float r;
+    memcpy(&r, &c->v[0], sizeof r);
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+    c->sp = sp;
+    c->nzcv = nzcv;
+    return r;
+}
+
+static void game_speed(Cpu *c) {
+    static bool touched;
+    static float game = 1, ours = -1;  // what the game last set; what this last set
+    float speed = g_settings.cheat_speed / 100.0f;
+    if (speed <= 0 || (speed == 1 && !touched)) return;
+    float now = call_game(c, GA(TIME_GET_SCALE), 0, 0, 0, 0);
+    if (now != ours) game = now;  // (the game set it since)
+    float want = game * speed;
+    if (now != want) {
+        call_game(c, GA(TIME_SET_SCALE), 0, 0, 0, want);
+        if (!touched || speed == 1) LOG("[cheats] game speed %d%%\n", g_settings.cheat_speed);
+    }
+    ours = want;
+    touched = speed != 1;
+}
+
+// An IL2CPP class's static fields once its static constructor has run (the slot holds an odd tag until the game
+// first uses the class), or 0
+static uint64_t class_statics(uint64_t slot) {
+    uint64_t klass = rd64(slot);
+    if (!klass || (klass & 1) || !*(volatile uint32_t *)(uintptr_t)(klass + GA(CLASS_CCTOR_DONE))) return 0;
+    return rd64(klass + GA(CLASS_STATICS));
+}
+
+static bool is_class(uint64_t obj, const char *name) {  // (Il2CppClass.name at +0x10)
+    uint64_t klass = obj ? rd64(obj) : 0, n = klass ? rd64(klass + 0x10) : 0;
+    return n && !strcmp((const char *)(uintptr_t)n, name);
+}
+
+static uint8_t rd8(uint64_t a) { return *(volatile uint8_t *)(uintptr_t)a; }
+
+// The scripts (m_handler) of class cls among one of dk3ds.CMapManager's lists of IScriptObject: at most max, or -1
+static int map_scripts(uint64_t mgr, uint64_t field, const char *cls, uint64_t *out, int max) {
+    uint64_t list = rd64(mgr + field), items = list ? rd64(list + 0x10) : 0;
+    int32_t n = items ? *(volatile int32_t *)(uintptr_t)(list + 0x18) : 0;
+    if (n <= 0 || (uint64_t)n > rd64(items + 0x18)) return -1;
+    int k = 0;
+    for (int32_t i = 0; i < n && k < max; i++) {
+        uint64_t obj = rd64(items + 0x20 + 8 * (uint64_t)i), s = obj ? rd64(obj + GA(SCRIPT_OBJECT_HANDLER)) : 0;
+        if (is_class(s, cls)) out[k++] = s;
+    }
+    return k;
+}
+
+// All levels: on the world map, every world (CScriptIslandArea) and level (CScriptAreaNode, a secret one too) made
+// available and every path (CScriptAreaPath) to them opened, as the map does without its animations. The levels' save
+// records say so from then on, but the map works out its paths and worlds from the levels beaten each time it loads,
+// so they're opened again each time.
+static void open_map(Cpu *c) {
+    uint64_t statics = class_statics(GA(MAP_MANAGER_CLASS_SLOT));
+    uint64_t mgr = statics ? rd64(statics + GA(MAP_MANAGER_INSTANCE)) : 0;
+    if (!mgr) return;
+    static uint64_t worlds[64], nodes[256], paths[512];
+    int nw = map_scripts(mgr, GA(MAP_ISLAND_AREAS), "CScriptIslandArea", worlds, 64);
+    int nn = map_scripts(mgr, GA(MAP_AREA_NODES), "CScriptAreaNode", nodes, 256);
+    int np = map_scripts(mgr, GA(MAP_AREA_PATHS), "CScriptAreaPath", paths, 512);
+    if (nw <= 0 || nn <= 0 || np < 0) return;
+    for (int i = 0; i < nw; i++)  // (once each world and level has taken its state from the save)
+        if (!rd8(worlds[i] + GA(ISLAND_AREA_INITIALIZED))) return;
+    for (int i = 0; i < nn; i++)
+        if (!rd8(nodes[i] + GA(AREA_NODE_INITIALIZED))) return;
+    int opened_worlds = 0, levels = 0, opened = 0;
+    for (int i = 0; i < nw; i++) {
+        if (rd8(worlds[i] + GA(ISLAND_AREA_AVAILABLE))) continue;
+        call_game(c, GA(ISLAND_AREA_SET_AVAILABLE), worlds[i], 0, 0, 0);
+        opened_worlds++;
+    }
+    for (int i = 0; i < nn; i++) {
+        bool hidden = rd8(nodes[i] + GA(AREA_NODE_HIDDEN)), available = rd8(nodes[i] + GA(AREA_NODE_AVAILABLE));
+        if (hidden)  // (a secret level, which the game reveals later)
+            call_game(c, GA(AREA_NODE_SET_HIDDEN), nodes[i], 0, 0, 0);  // (hidden false, stateAction 0)
+        if (!available) call_game(c, GA(AREA_NODE_SET_AVAILABLE_SILENTLY), nodes[i], 0, 0, 0);
+        levels += hidden || !available;
+    }
+    for (int i = 0; i < np; i++) {  // (a padlocked one waits for a key from Cranky)
+        if (!rd8(paths[i] + GA(AREA_PATH_LOCKED)) || rd8(paths[i] + GA(AREA_PATH_PADLOCKED))) continue;
+        call_game(c, GA(AREA_PATH_UNLOCK), paths[i], 0, 0, 0);  // (stateAction 0: no effect or sound)
+        opened++;
+    }
+    if (opened_worlds || levels || opened)
+        LOG("[cheats] map opened: %d of %d worlds, %d of %d levels, %d of %d paths\n", opened_worlds, nw, levels, nn, opened,
+            np);
+}
+
+void cheats_frame(Cpu *c) {
+    static bool env_read;  // (test) LARECOMP_CHEATS: those on (not saved; docs/debug-hooks.md)
+    if (!env_read) {
+        const char *e = getenv("LARECOMP_CHEATS");
+        env_read = true;
+        if (e) {
+            g_settings.cheat_invincible |= strstr(e, "invincible") != NULL;
+            g_settings.cheat_lives |= strstr(e, "lives") != NULL;
+            g_settings.cheat_coins |= strstr(e, "coins") != NULL;
+            g_settings.cheat_items |= strstr(e, "items") != NULL;
+            g_settings.cheat_crash_guard |= strstr(e, "crashguard") != NULL;
+            g_settings.cheat_diddy |= strstr(e, "diddy") != NULL;
+            g_settings.cheat_extras |= strstr(e, "extras") != NULL;
+            g_cheat_unlock_mirror |= strstr(e, "mirror") != NULL;
+            g_settings.cheat_levels |= strstr(e, "levels") != NULL;
+            const char *s = strstr(e, "speed");  // speed<percent>
+            if (s) g_settings.cheat_speed = atoi(s + 5);
+        }
+    }
+    uint64_t statics = class_statics(GA(GLOBALS_CLASS_SLOT));  // dk3ds.Globals
+    if (!statics) return;
+    const struct { uint64_t field; bool on; const char *name; } switches[] = {
+        {GA(GLOBALS_INVINCIBLE), g_settings.cheat_invincible, "invincible"},
+        {GA(GLOBALS_CRASH_GUARD), g_settings.cheat_crash_guard, "infinite crash guard"},
+        {GA(GLOBALS_UNLOCK_EXTRAS), g_settings.cheat_extras, "all extras"},
+    };
+    for (size_t i = 0; i < sizeof switches / sizeof *switches; i++) {
+        volatile uint8_t *b = (volatile uint8_t *)(uintptr_t)(statics + switches[i].field);
+        if (*b != switches[i].on) {
+            *b = switches[i].on;
+            LOG("[cheats] %s %s\n", switches[i].name, switches[i].on ? "on" : "off");
+        }
+    }
+    game_speed(c);
+    if (g_settings.cheat_levels) open_map(c);
+    static int log_items = -1;  // (debug) LARECOMP_CHEATS_LOG=1: log the item counts when they change
+    if (log_items < 0) log_items = ENV("LARECOMP_CHEATS_LOG") != NULL;
+    if (!g_settings.cheat_lives && !g_settings.cheat_coins && !g_settings.cheat_items && !g_settings.cheat_diddy &&
+        !g_cheat_unlock_mirror && !log_items)
+        return;
+    uint64_t profile = rd64(statics + GA(GLOBALS_PROFILE));
+    uint64_t player = profile ? rd64(profile + GA(PROFILE_PLAYER_STATE)) : 0;
+    if (!player) return;
+    volatile int32_t *count = int_array(rd64(player + GA(PLAYER_INV_COUNT)), ITEM_COUNT);
+    volatile int32_t *cap = int_array(rd64(player + GA(PLAYER_INV_CAPACITY)), ITEM_COUNT);
+    if (!count || !cap) return;
+    if (log_items) {
+        static int32_t seen[ITEM_COUNT];
+        static bool any;
+        if (!any || memcmp(seen, (const int32_t *)count, sizeof seen)) {
+            any = true;
+            memcpy(seen, (const int32_t *)count, sizeof seen);
+            char line[1024];
+            int n = 0;
+            for (int i = 0; i < ITEM_COUNT; i++)
+                if (seen[i] || cap[i]) n += snprintf(line + n, sizeof line - (size_t)n, " %d:%d/%d", i, (int)seen[i], (int)cap[i]);
+            LOG("[cheats] items (item:count/most):%s\n", line);
+        }
+    }
+    if (g_settings.cheat_lives) top_up(count, cap, ITEM_LIFE);
+    if (g_settings.cheat_coins) top_up(count, cap, ITEM_BANANA_COIN);
+    if (g_settings.cheat_items)
+        for (size_t i = 0; i < sizeof k_cranky_items / sizeof *k_cranky_items; i++) top_up(count, cap, k_cranky_items[i]);
+    if (g_settings.cheat_diddy) top_up(count, cap, ITEM_DK_BARREL_CHARGE);
+    if (g_cheat_unlock_mirror) {
+        g_cheat_unlock_mirror = false;
+        if (count[ITEM_MIRROR_AWARD] < 1) count[ITEM_MIRROR_AWARD] = 1;
+        LOG("[cheats] Mirror Mode unlocked\n");
+    }
+}

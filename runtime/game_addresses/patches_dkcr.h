@@ -158,3 +158,6 @@ GA_ADDR(CAMERA_ASPECT_SITES_1,            0x7000b9dca4)
 GA_ADDR(CAMERA_ASPECT_SITES_2,            0x7000ba91b0)
 GA_ADDR(CAMERA_ASPECT_SITES_3,            0x7000ba98bc)
 GA_ADDR(CAMERA_ASPECT_SITES_4,            0x7001a609f4)
+// DKCR: dk3ds.Main.Update's first instruction, once a frame on the game's main thread: the cheats (tools/patches_dkcr.py
+// HOOKS, runtime/hle/cheats.c)
+GA_ADDR(MAIN_UPDATE_SITE,                 0x7002965c00)

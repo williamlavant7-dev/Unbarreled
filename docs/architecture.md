@@ -14,7 +14,8 @@ fit together. Unbarreled is built on LAS Recomp, so some code and comments still
    (`runtime/simd.h`, `simd_fp.h`) that match the Switch CPU's results, fused multiply-add included.
 3. **Code patches.** While generating, `tools/patches_dkcr.py` changes specific instructions. Every patch checks the
    original instruction word first, so a wrong address or version fails the build instead of patching the wrong
-   thing.
+   thing. Its hooks call into the runtime (`runtime/hle/hooks.c`): the one at the start of the game's `dk3ds.Main.Update`
+   applies the Cheats tab once a frame (`runtime/hle/cheats.c`).
 4. **Building on the player's machine.** In a release, the start screen runs the frozen generator and a bundled
    compiler (zig) to build the game code library from the player's files (`runtime/gamebuild.c`). The pieces are
    cached, so an update only rebuilds what changed. The C is split into files at fixed game addresses

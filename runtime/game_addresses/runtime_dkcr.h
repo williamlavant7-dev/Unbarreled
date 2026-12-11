@@ -83,3 +83,44 @@ GA_ADDR(ENEMY_LIFE_VTABLE,               0x0)
 GA_ADDR(MAIN_CODE_SIZE,                  0x0)
 GA_ADDR(DELEGATE_JOB_VTABLE_LIVE,         0x0)
 GA_ADDR(DELEGATE_JOB_VTABLE_BASE,         0x0)
+// DKCR: the cheats (runtime/hle/cheats.c). The game's dk3ds.Globals class: the slot its code loads the class from
+// (an odd tag until the game first uses it), and in the class, whether its static constructor has run and its
+// static fields. In those: g_invincibility_hack, g_infinite_crash_guard and sUnlockAllForCheater (the developers'
+// switches: a hit takes no hearts, a crash guard is always there, every extra is unlocked) and
+// gpGameState (a GameStateProfileData). That one's mPlayerState (a CPlayerState), and in it the int arrays
+// mInventoryCount and mInventoryCapacity (by NPlayerState.EItemType).
+GA_ADDR(GLOBALS_CLASS_SLOT,               0x700695b2c0)
+GA_ADDR(CLASS_CCTOR_DONE,                 0xe4)
+GA_ADDR(CLASS_STATICS,                    0xb8)
+GA_ADDR(GLOBALS_INVINCIBLE,               0x825)
+GA_ADDR(GLOBALS_CRASH_GUARD,              0x824)
+GA_ADDR(GLOBALS_UNLOCK_EXTRAS,            0x5c0)
+GA_ADDR(GLOBALS_PROFILE,                  0xa68)
+GA_ADDR(PROFILE_PLAYER_STATE,             0x80)
+GA_ADDR(PLAYER_INV_COUNT,                 0x10)
+GA_ADDR(PLAYER_INV_CAPACITY,              0x20)
+// UnityEngine.Time get_timeScale / set_timeScale (the game speed cheat)
+GA_ADDR(TIME_GET_SCALE,                   0x700504e320)
+GA_ADDR(TIME_SET_SCALE,                   0x700504e380)
+// dk3ds.CMapManager (the world map; the All levels cheat): the class slot, Instance in its static fields, and its Lists
+// of IScriptObject mAreaNodeIds, mAreaPathIds and mIslandAreaIds, each with its script in m_handler: a CScriptAreaNode
+// (a level), CScriptAreaPath or CScriptIslandArea (a world). Their state, and the functions that open them as the map
+// does without its animations: CScriptIslandArea.SetAvailable, CScriptAreaNode.ISAN_SetAvailableSilently and
+// SetHidden, CScriptAreaPath.Unlock
+GA_ADDR(MAP_MANAGER_CLASS_SLOT,           0x70069599a8)
+GA_ADDR(MAP_MANAGER_INSTANCE,             0x10)
+GA_ADDR(MAP_AREA_NODES,                   0x80)
+GA_ADDR(MAP_AREA_PATHS,                   0x88)
+GA_ADDR(MAP_ISLAND_AREAS,                 0x90)
+GA_ADDR(SCRIPT_OBJECT_HANDLER,            0xd0)
+GA_ADDR(ISLAND_AREA_INITIALIZED,          0x18)
+GA_ADDR(ISLAND_AREA_AVAILABLE,            0x19)
+GA_ADDR(ISLAND_AREA_SET_AVAILABLE,        0x7002bad8f0)
+GA_ADDR(AREA_NODE_INITIALIZED,            0x1c)
+GA_ADDR(AREA_NODE_AVAILABLE,              0x1d)
+GA_ADDR(AREA_NODE_SET_AVAILABLE_SILENTLY, 0x7002ba6d50)
+GA_ADDR(AREA_NODE_HIDDEN,                 0x22)
+GA_ADDR(AREA_NODE_SET_HIDDEN,             0x7002ba62c0)
+GA_ADDR(AREA_PATH_LOCKED,                 0x30)
+GA_ADDR(AREA_PATH_PADLOCKED,              0x31)
+GA_ADDR(AREA_PATH_UNLOCK,                 0x7002ba84d0)
