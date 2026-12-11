@@ -265,7 +265,7 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // present.frag with FSR 1's RCAS sharpen folded in: when the present draws EASU's output 1:1 (the whole image, its
     // size in the window), the sharpen reads EASU's image here instead of a pass of its own - one full-window image less
-    // written and read back. Same math as rcas.frag (sharpness 0.2 stops).
+    // written and read back. Same math as rcas.frag (pf.z: the sharpness, fsr_rcas_con).
     if (!strcmp(name, "present_rcas.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
@@ -288,7 +288,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "  vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(1.0 / 65536.0));\n"
                "  vec3 hitMax = (1.0 - max(mx4, e)) / min(4.0 * mn4 - 4.0, vec3(-1.0 / 65536.0));\n"
                "  vec3 lobeRGB = max(-hitMin, hitMax);\n"
-               "  float lobe = max(-(0.25 - 1.0 / 16.0), min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * exp2(-0.2) * nz;\n"
+               "  float lobe = max(-(0.25 - 1.0 / 16.0), min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * pf.z * nz;\n"
                "  vec3 c = (lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0);\n"
                SCREEN_FILTER_SRC("vec3")
                "  o = vec4(c, 1.0);\n"

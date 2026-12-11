@@ -13,6 +13,9 @@ enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /
 #define UPSCALE_SHARP UPSCALE_FSR1
 #endif
 enum { AA_OFF = 0, AA_SMAA = 1 };
+// AMD FSR 1's quality modes (Windows / Linux): the game renders at a share of the window (fsr_mode_share) and FSR 1
+// scales it up, Resolution and Dynamic resolution set aside (output_scale.c)
+enum { FSR_OFF = 0, FSR_ULTRA_QUALITY, FSR_QUALITY, FSR_BALANCED, FSR_PERFORMANCE, N_FSR_MODES };
 // the game's shadow map: none, half the Switch's size, or 1 to 4 times it (output_scale_shadow). In menu order.
 enum { SHADOW_OFF = 0, SHADOW_HALF, SHADOW_DEFAULT, SHADOW_2X, SHADOW_3X, SHADOW_4X };
 enum { FPS_TARGET_60 = 0, FPS_TARGET_30 = 1 };  // Dynamic resolution's FPS target (output_scale.c)
@@ -54,6 +57,8 @@ typedef struct {
     int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (MetalFX: macOS, FSR 1: Windows)
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
+    int fsr_mode;        // FSR_*: AMD FSR 1's quality mode (FSR_OFF: Resolution / Dynamic and the Upscaler decide)
+    int fsr_sharpness;   // FSR 1's sharpen (RCAS), percent: 0 none, 100 the most (fsr_rcas_con)
     int ao_quality;      // AO_*: the resolution of the game's ambient occlusion
     int shadow_quality;  // SHADOW_*: the resolution of the game's shadow map
     int fps_target;      // FPS_TARGET_*: the frame rate Dynamic resolution holds
@@ -142,6 +147,11 @@ typedef struct { char name[256]; bool romfs; int files; } FsMod;
 int fs_mods_list(FsMod *out, int max);
 // the mods the running game uses ("|" between them; "" before the game opened its files or with none)
 const char *fs_mods_used(void);
+// FSR 1's quality mode's render size, as a share of the window's on each side (AMD's 1.3x / 1.5x / 1.7x / 2x); 0: off
+double fsr_mode_share(int mode);
+// RCAS's sharpness constant for fsr_sharpness: exp2(-stops), from 0 stops (the strongest) at 100% to 2 stops at 1%
+// (AMD's default, 0.2 stops, is 90%); 0% gives 0: no sharpening
+float fsr_rcas_con(void);
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame
 // there (UHD 770: FSR 1 + SMAA 8 ms of GPU per frame at 1080p, 20 ms at 4K), and Dynamic resolution instead of Match

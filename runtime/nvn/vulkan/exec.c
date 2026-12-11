@@ -8837,11 +8837,13 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     if (ow > 16384) ow = 16384;
     if (oh > 16384) oh = 16384;
     uint32_t cw = (uint32_t)lroundf(b->width * fx), ch = (uint32_t)lroundf(b->height * fy);  // (the contents' size)
-    bool fsr = g_settings.upscaler == UPSCALE_FSR1 && (ow > cw + 1 || oh > ch + 1);  // (an upscale only)
+    // (an upscale only; an FSR 1 quality mode upscales with it whatever the Upscaler row says)
+    bool fsr = (g_settings.upscaler == UPSCALE_FSR1 || g_settings.fsr_mode != FSR_OFF) && (ow > cw + 1 || oh > ch + 1);
     *upscaled = fsr;
     static int rcas_pass = -1;
     if (rcas_pass < 0) rcas_pass = getenv("LARECOMP_VK_RCAS_PASS") && atoi(getenv("LARECOMP_VK_RCAS_PASS"));
-    *rcas_done = !(fsr && rcas_present && !rcas_pass);
+    bool sharpen = fsr_rcas_con() > 0;  // (Sharpness 0%: no sharpen at all)
+    *rcas_done = !(fsr && sharpen && rcas_present && !rcas_pass);
     if (!smaa && !fsr && !b->hdr_window) return v;
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
@@ -8883,9 +8885,9 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
         post_pass(cb, "easu.frag", ei, 1, e, pe, false);
         v = post_view(e);
     }
-    if (fsr && *rcas_done) {
+    if (fsr && sharpen && *rcas_done) {
         TexBackend *r = post_image(4, ow, oh);
-        float pr[8] = {exp2f(-0.2f), 0, 0, 0, (float)ow, (float)oh};  // (sharpness 0.2 stops: AMD's default)
+        float pr[8] = {fsr_rcas_con(), 0, 0, 0, (float)ow, (float)oh};  // (the Sharpness row; 90%: AMD's default)
         VkImageView ri_[3] = {v};
         post_pass(cb, "rcas.frag", ri_, 1, r, pr, false);
         v = post_view(r);
@@ -8937,6 +8939,7 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
     memcpy(pc, pv, 32);
     pc[1] = (float)g_vk.sc_quarter;
     screen_filter_params(pc + 8);
+    pc[10] = fsr_rcas_con();  // (present_rcas.frag's sharpness: pf.z)
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
     fullscreen_vertex_bind(cb);
     rec_CmdDraw(cb, 3, 1, 0, 0);
