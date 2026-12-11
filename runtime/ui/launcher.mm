@@ -970,14 +970,16 @@ static void load_background(GpuDevice dev, const char *movie = "region_common/mo
 
 // ------------------------------------------------------------------ screen
 static ImFont *g_font_title, *g_font_menu, *g_font_small;
+static ImFont *g_font_settings, *g_font_settings_big;  // the Settings window's: as the in-game menu's (menu.mm)
+const char *menu_font_file(void);  // menu.mm
 // SETTINGS: the in-game menu's tabs (runtime/ui/menu.mm); IOS: the export page (from Settings > Prelaunch)
 enum Page { MAIN, SETTINGS, SETUP, IOS };
 static int g_refocus = MAIN;  // back on the main page: select the item of the page we came from (controllers)
 
 // A big menu line: gold + a marker when focused / hovered (keyboard, gamepad or mouse), grey when disabled
 static bool g_menu_small;  // sub pages: buttons in the small font
-void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
-                    int only = -1000);  // menu.mm
+bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float),
+                    int only = -1000);  // menu.mm: true when Back was pressed
 bool menu_reset_corner(float bx, float scale, ImFont *font, ImFont *font_big, bool seed);  // menu.mm
 void menu_bar_picture(float width, float scale);  // menu.mm
 void menu_style_begin(float scale);  // (menu.mm: the menu's look, until menu_style_end)
@@ -1571,7 +1573,8 @@ static void page_content_inset(void) {
 // larger (as the in-game menu there: runtime/ui/menu.mm kUi) and the whole safe area (the notch, the home indicator).
 // Once a frame: it scales FontGlobalScale, which the frame's start sets afresh.
 static void panel_layout(ImVec2 ds, float *sc, float *w, float *h, ImVec2 *centre) {
-    *sc = ds.y / 1080.0f, *w = fminf(ds.x * 0.9f, 1500 * *sc), *h = ds.y - 2 * 18 * *sc;  // (all the height: a slim margin)
+    // (as the in-game menu's window, runtime/ui/menu.mm)
+    *sc = ds.y / 1080.0f, *w = fminf(ds.x * 0.88f, 1400 * *sc), *h = fminf(ds.y * 0.86f, 820 * *sc);
     *centre = ImVec2(ds.x * 0.5f, ds.y * 0.5f);
 #if PLAT_TOUCH
     // (the start screen's DisplaySize is in points, as SDL's safe area)
@@ -2106,7 +2109,7 @@ static void load_fonts(void) {
     ImGuiIO &io = ImGui::GetIO();
     // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
     // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
-    g_font_small = g_font_menu = g_font_title = NULL;
+    g_font_small = g_font_menu = g_font_title = g_font_settings = g_font_settings_big = NULL;
     io.Fonts->Clear();
     i18n_fonts_stale(io.Fonts);
     // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
@@ -2128,6 +2131,15 @@ static void load_fonts(void) {
         g_font_title = io.Fonts->AddFontFromFileTTF(p, 92 * (b2 ? 2.3f : 1), NULL, title_ranges);
     }
     if (!g_font_menu) g_font_small = g_font_menu = g_font_title = io.Fonts->AddFontDefault();
+    // the Settings window: the in-game menu's font at its size (26 px for 1080 lines; the start screen's fonts are
+    // built for 1440)
+    g_font_settings = g_font_small, g_font_settings_big = g_font_menu;
+    if (const char *p = menu_font_file()) {
+        g_font_settings = io.Fonts->AddFontFromFileTTF(p, 26 * 1440 / 1080.0f, NULL, i18n_glyph_ranges());
+        i18n_merge_fonts(io.Fonts, 26 * 1440 / 1080.0f);
+        g_font_settings_big = io.Fonts->AddFontFromFileTTF(p, 44 * 1440 / 1080.0f, NULL, i18n_glyph_ranges());
+        i18n_merge_fonts(io.Fonts, 44 * 1440 / 1080.0f);
+    }
 }
 
 extern "C" void launcher_run(const char *root) {
@@ -2618,26 +2630,24 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::SetCursorScreenPos(pa);
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
                 ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 14 * sc);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 24 * sc));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 22 * sc));
                 ImGui::BeginChild("##settings", ImVec2(w, h), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
                 page_content_inset();
                 ImGui::PopStyleVar(2);
                 ImGui::PopStyleColor();
-                plastic_widgets(true);  // (popups, buttons and fields inside as pieces too)
-                ImGui::PushFont(g_font_small);
-                ImGui::PushFont(g_font_menu);
+                plastic_widgets(true);  // (popups' backgrounds as the panel too)
+                ImGui::PushFont(g_font_settings);
                 if (!PLAT_TOUCH)  // (touch: an icon for the title - Settings' gear in tabs_body)
                     ImGui::TextColored(plastic_col(plastic_theme().title), "%s", L("Settings"));
-                ImGui::PopFont();
                 bool back = false;
-                {  // close: the round X in the corner (B / Esc too)
-                    float bx = 44 * sc;
-                    back = plastic_close_corner(bx, sc);
-                    // (Reset to vanilla beside it, as in game)
-                    if (menu_reset_corner(bx, sc, g_font_small, g_font_menu, false)) settings_save();
+                {  // the corner: Reset to vanilla, as in game; phones and tablets the X beside it (desktop: Back at the
+                   // foot; B / Esc too)
+                    float bx = (PLAT_TOUCH ? 44 : 34) * sc;
+                    if (PLAT_TOUCH) back = plastic_close_corner(bx, sc);
+                    if (menu_reset_corner(bx, sc, g_font_settings, g_font_settings_big, false)) settings_save();
                 }
                 bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);  // (before the pages run, like the menu)
-                menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
+                if (menu_tabs_draw(sc, g_font_settings, g_font_settings_big, false, prelaunch_tab)) back = true;
                 int cap_dev;
                 bind_capture_active(&cap_dev, NULL, NULL);
                 if (!popup && !typing && cap_dev < 0 && !controls_ui_took_back() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
@@ -2687,13 +2697,11 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::PopStyleColor();
                 menu_style_begin(sc);  // (the menu's colours: the rows' descriptions, the text under them)
                 plastic_widgets(true);
-                ImGui::PushFont(g_font_small);
-                ImGui::PushFont(g_font_menu);
+                ImGui::PushFont(g_font_settings);  // (as Settings')
                 ImGui::TextColored(plastic_col(plastic_theme().title), "%s", ios_page ? L("Recomp for iOS") : L("System"));
-                ImGui::PopFont();
                 bool back = false;
-                if (!busy) {  // close: the round X in the corner, as Settings (B / Esc too)
-                    float bx = 44 * sc;
+                if (!busy) {  // close: the X in the corner (B / Esc too)
+                    float bx = (PLAT_TOUCH ? 44 : 34) * sc;
                     back = plastic_close_corner(bx, sc);
                 }
                 ImGui::Spacing();

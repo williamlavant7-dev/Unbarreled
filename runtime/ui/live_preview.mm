@@ -204,20 +204,19 @@ bool preview_draw(float scale, ImFont *font, ImFont *font_big, void (*page)(void
         float d = edge - top;
         top += d, y_line += d, y_desc += d, y_rule += d, y_btn += d, bottom += d;
     }
-    {   // (the paper at the menu's colours, lighter so the game shows through; its frame solid)
-        ImVec4 p1 = pt.panel, p2 = pt.panel2;
-        p1.w = p2.w = 0.62f;
-        float r = 20 * scale, in = 6 * scale;
+    {   // (the menu's panel, lighter so the game shows through, in a thin line)
+        ImVec4 p1 = pt.panel;
+        p1.w = 0.80f;
+        float r = 14 * scale;
         dl->PushClipRectFullScreen();
-        plastic_add(dl, ImVec2(px0, top), ImVec2(px1, bottom), r + in, p1, PK_SLAB, 10 * scale, 0.3f, p2, 0, pt.mottle * scale);
-        plastic_add(dl, ImVec2(px0 + in, top + in), ImVec2(px1 - in, bottom - in), r, pt.frame, PK_RING, 6 * scale, 1.0f,
-                    pt.frame_inner, 10 * scale);
+        dl->AddRectFilled(ImVec2(px0, top), ImVec2(px1, bottom), ImGui::ColorConvertFloat4ToU32(p1), r);
+        dl->AddRect(ImVec2(px0, top), ImVec2(px1, bottom), ImGui::ColorConvertFloat4ToU32(pt.frame), r, 0, fmaxf(scale, 1.0f));
         dl->PopClipRect();
     }
     ImU32 dim = pt.text_dim, off = IM_COL32(150, 138, 116, 200);
     float th = fmaxf(2.6f * scale, 1.5f);
     // the name, the value between ‹ ›
-    text(dl, bf, big, ImVec2(mx, y_line), pt.title, i18n_upper(L(P.label.c_str())).c_str());
+    text(dl, bf, big, ImVec2(mx, y_line), pt.title, L(P.label.c_str()));
     {
         float vw = bf->CalcTextSizeA(big, FLT_MAX, 0, P.value.c_str()).x;
         float ah = big * 0.22f, aw = ah * 0.5f, gap = big * 0.55f, cy = y_line + big * 0.55f;
@@ -233,21 +232,18 @@ bool preview_draw(float scale, ImFont *font, ImFont *font_big, void (*page)(void
         text(dl, bf, big, ImVec2(vx, y_line), P.off ? off : P.cur != P.def ? pt.value_changed : pt.value, P.value.c_str(), true);
     }
     if (!P.desc.empty()) text(dl, font, small, ImVec2(mx, y_desc), dim, P.desc.c_str(), false, w);
-    {   // a groove, as under the menus' lists
-        dl->AddLine(ImVec2(mx, y_rule), ImVec2(mx + w, y_rule), IM_COL32(0, 0, 0, 110), 1.5f * scale);
-        dl->AddLine(ImVec2(mx, y_rule + 1.5f * scale), ImVec2(mx + w, y_rule + 1.5f * scale),
-                    ImGui::ColorConvertFloat4ToU32(ImVec4(pt.ring.x, pt.ring.y, pt.ring.z, 0.45f)), 1.2f * scale);
-    }
-    // a button: a plastic pill (lit: chosen with the controller; the mouse over it lights it too)
+    // a line, as under the menus' lists
+    dl->AddLine(ImVec2(mx, y_rule), ImVec2(mx + w, y_rule), IM_COL32(236, 194, 84, 110), fmaxf(scale, 1.0f));
+    // a button, as the menus' (lit: chosen with the controller; the mouse over it lights it too)
     auto button = [&](int i, const char *label, float x, bool right_aligned, bool lit, bool enabled, bool arrow) {
-        std::string t = i18n_upper(L(label));
+        std::string t = L(label);
         float tw = font->CalcTextSizeA(btn, FLT_MAX, 0, t.c_str()).x, ax = arrow ? btn * 0.85f : 0;
         float bw = tw + ax + btn * 1.6f, x0 = right_aligned ? x - bw : x;
         hit[i][0] = ImVec2(x0, y_btn), hit[i][1] = ImVec2(x0 + bw, y_btn + bh);
         bool sel = enabled && (lit || in_rect(m, hit[i][0], hit[i][1]));
-        ImVec4 col = sel ? pt.row_sel : pt.button;
+        ImVec4 col = sel ? pt.row_hot : pt.button;
         if (!enabled) col.w *= 0.5f;
-        plastic_pill(dl, hit[i][0], hit[i][1], bh * 0.5f, col, (sel ? 7 : 5) * scale, 1.0f, scale, sel);
+        plastic_pill(dl, hit[i][0], hit[i][1], 8 * scale, col, 0, 0, scale, sel);
         ImU32 c = !enabled ? off : sel ? pt.text_sel : pt.text_button;
         float tx = x0 + btn * 0.8f, ty = y_btn + (bh - btn) * 0.5f - 1 * scale;
         if (arrow) {  // ← before Return
