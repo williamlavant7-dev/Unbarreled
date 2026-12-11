@@ -100,7 +100,7 @@ untranslated text shows in English.
 pop and push a lock-free free list the way Unity's allocator does, and no node may be popped twice.
 
 `python tools/test_shader_index.py` checks the shader preparation's index of the game files' shaders (Unity's Shader
-and ComputeShader objects) on synthetic files, without game data.
+and ComputeShader objects) on synthetic files, without game data, and the index kept between starts.
 
 Build-cache regression tests use synthetic inputs and the production scheduler:
 `python tools/test_build_cache.py` and `python tools/test_gamebuild_resume.py`. Also run

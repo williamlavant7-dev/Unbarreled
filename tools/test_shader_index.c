@@ -4,6 +4,8 @@
 // stage a control section and code as the game's are laid out; a MonoBehaviour type (whose type entry is longer) comes
 // first. Every stage must be found by its hash and read back byte for byte; a damaged copy of the file and a file that
 // isn't a serialized file must add nothing.
+#include <unistd.h>  // (chdir)
+
 #include "../runtime/nvn/shader_prep.c"
 
 // (shader_prep.c's other ends: the backend, the player's own list, the overlay)
@@ -174,6 +176,38 @@ int main(int argc, char **argv) {
         free(d);
     }
     zc_clear();
+
+    // The index kept between starts (cache/shader_index.bin, in the scratch folder): read back the same, and not
+    // used once a game file changes or the cache file is damaged
+    CHECK(chdir(argv[1]) == 0, "chdir %s", argv[1]);
+    uint64_t key = idx_key(romfs);
+    idx_cache_save(romfs, key);
+    size_t had = idx_n;
+    free(idx_tab), idx_tab = NULL, idx_cap = idx_n = 0;
+    for (int i = 0; i < idx_nfiles; i++) free(idx_files[i].path);
+    idx_nfiles = 0;
+    CHECK(idx_cache_load(romfs, key), "the kept index wasn't read back");
+    CHECK(idx_n == had && idx_nfiles == 1, "kept index: %zu stages in %d files", idx_n, idx_nfiles);
+    for (int i = 0; i < 3; i++) {
+        const IdxEnt *e = idx_find(all[i]->hash);
+        CHECK(e, "kept index: stage %d not found", i);
+        if (!e) continue;
+        ShaderBlob b;
+        uint8_t *d = blob_read(e, &b, files);
+        CHECK(d && b.size == all[i]->coff + all[i]->cs && !memcmp(d, all[i]->code, b.size), "kept index: stage %d read back wrong", i);
+        free(d);
+    }
+    zc_clear();
+    for (int i = 0; i < 4; i++) if (files[i]) fclose(files[i]);
+    snprintf(path, sizeof path, "%s/sharedassets0.resS", data);  // (a file without shaders grows: another key)
+    o = fopen(path, "ab");
+    fputc(0, o), fclose(o);
+    CHECK(idx_key(romfs) != key, "a changed game file left the key as it was");
+    FILE *c = fopen(IDX_CACHE_FILE, "r+b");  // (one byte of an entry changed: the hash at the end doesn't match)
+    CHECK(c, "no %s", IDX_CACHE_FILE);
+    if (c) { fseek(c, -20, SEEK_END), fputc(0x5A, c), fclose(c); }
+    CHECK(!idx_cache_load(romfs, key), "a damaged kept index was used");
+
     printf("%s: %zu stages indexed from synthetic Unity files\n", failed ? "FAILED" : "ok", idx_n);
     return failed ? 1 : 0;
 }

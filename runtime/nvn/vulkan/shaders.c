@@ -4,55 +4,182 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "shaders.h"
 #include "../screen_filter.h"
 
+static void pack_start(void);
 void vk_shaders_init(void) {  // (compilers are per thread: check shaderc works at all)
     shaderc_compiler_t c = shaderc_compiler_initialize();
     if (!c) FATAL("shaderc_compiler_initialize failed\n");
     shaderc_compiler_release(c);
+    pack_start();  // (the SPIR-V cache read through while the game boots)
 }
 
 static shaderc_shader_kind kind_of(int stage) {
     return stage == STAGE_VERTEX ? shaderc_vertex_shader : stage == STAGE_FRAGMENT ? shaderc_fragment_shader : shaderc_compute_shader;
 }
 
-// SPIR-V disk cache: cache/spirv/<hash of stage + source>.spv, so a known shader costs a file read instead of a
-// GLSL compile (the driver's pipeline cache only covers the step after this one).
+// SPIR-V disk cache, so a known shader costs a read instead of a GLSL compile (the driver's pipeline cache only covers
+// the step after this one): one file, cache/spirv.pack - per shader {tag, byte count, hash of stage + source} and the
+// words, appended as shaders are compiled. It was a file per shader (cache/spirv/<hash>.spv), a seek each on a hard
+// drive: a later start of 1.0.0 read 338 of them at ~47 ms each beside the game's boot, so the shaders prepared in the
+// background were still building when the title screen drew (skipped draws, frames held by build_wait). The pack is
+// read through once as the device is set up (pack_scan, its own thread): the shaders' places, and their bytes into the
+// system's file cache. Shaders found only in the old folder are moved into the pack when they're next used.
 static uint64_t src_hash(const char *src, int stage) {
     uint64_t h = (0xcbf29ce484222325ull ^ (uint64_t)stage) + 3;  // + version of the post-processing (no_contraction)
     for (const char *p = src; *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001B3ull; }
     return h;
 }
 
+#define PACK_FILE "cache/spirv.pack"
+#define PACK_TAG 0x31565053u  // "SPV1"
+typedef struct { uint64_t hash; int64_t off; uint32_t bytes; } PackEnt;
+static PackEnt *pack_tab;
+static size_t pack_cap, pack_n;
+static FILE *pack_f;
+static bool pack_ready, pack_full;  // (pack_full: a write failed - nothing more is added this run)
+static pthread_mutex_t pack_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pack_cond = PTHREAD_COND_INITIALIZER;
+
+static const PackEnt *pack_get(uint64_t h) {  // (pack_lock)
+    if (!pack_cap) return NULL;
+    for (size_t j = h & (pack_cap - 1); pack_tab[j].hash; j = (j + 1) & (pack_cap - 1))
+        if (pack_tab[j].hash == h) return &pack_tab[j];
+    return NULL;
+}
+static void pack_put(uint64_t h, int64_t off, uint32_t bytes) {  // (pack_lock)
+    if (pack_n * 2 >= pack_cap) {
+        size_t cap = pack_cap ? pack_cap * 2 : 1024;
+        PackEnt *t = calloc(cap, sizeof *t);
+        if (!t) return;
+        for (size_t i = 0; i < pack_cap; i++)
+            if (pack_tab[i].hash) {
+                size_t j = pack_tab[i].hash & (cap - 1);
+                while (t[j].hash) j = (j + 1) & (cap - 1);
+                t[j] = pack_tab[i];
+            }
+        free(pack_tab);
+        pack_tab = t, pack_cap = cap;
+    }
+    size_t j = h & (pack_cap - 1);
+    while (pack_tab[j].hash && pack_tab[j].hash != h) j = (j + 1) & (pack_cap - 1);
+    if (!pack_tab[j].hash) pack_n++;
+    pack_tab[j] = (PackEnt){h, off, bytes};
+}
+
+static void *pack_scan(void *arg) {
+    (void)arg;
+    mkdir("cache", 0755);
+    FILE *f = fopen(PACK_FILE, "a+b");  // (writes go to the end; reads anywhere)
+    int64_t good = 0, size = 0;
+    size_t cap = 0;
+    uint32_t *buf = NULL;
+    if (f) {
+        setvbuf(f, NULL, _IOFBF, 1 << 20);
+        fseeko(f, 0, SEEK_END);
+        size = ftello(f);
+        fseeko(f, 0, SEEK_SET);
+        uint32_t hd[4];
+        while (good + 16 <= size && fread(hd, 4, 4, f) == 4) {
+            uint32_t bytes = hd[1];
+            uint64_t h = hd[2] | (uint64_t)hd[3] << 32;
+            if (hd[0] != PACK_TAG || !h || bytes < 20 || bytes % 4 || bytes > size - good - 16) break;
+            if (bytes > cap) free(buf), buf = malloc(cap = bytes);
+            if (!buf || fread(buf, 1, bytes, f) != bytes || buf[0] != 0x07230203) break;  // (read through, in order)
+            pthread_mutex_lock(&pack_lock);
+            pack_put(h, good + 16, bytes);
+            pthread_mutex_unlock(&pack_lock);
+            good += 16 + bytes;
+        }
+        free(buf);
+        if (good < size) {  // a record cut short (the game closed while writing it): cut it off, or appends follow it
+            fflush(f);
+#ifdef _WIN32
+            if (_chsize_s(_fileno(f), good) != 0) pack_full = true;
+#else
+            if (ftruncate(fileno(f), (off_t)good) != 0) pack_full = true;
+#endif
+        }
+    }
+    pthread_mutex_lock(&pack_lock);
+    pack_f = f, pack_ready = true;
+    pthread_cond_broadcast(&pack_cond);
+    pthread_mutex_unlock(&pack_lock);
+    LOG("[vk] SPIR-V cache: %zu shaders, %.1f MB%s\n", pack_n, good / 1048576.0,
+        good < size ? " (a damaged end cut off)" : "");
+    return NULL;
+}
+static void pack_start_once(void) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, pack_scan, NULL) == 0) pthread_detach(t);
+    else pack_scan(NULL);
+}
+static void pack_start(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, pack_start_once);
+}
+static void pack_wait(void) {  // (pack_lock)
+    while (!pack_ready) pthread_cond_wait(&pack_cond, &pack_lock);
+}
+
+static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
+    size_t bytes = nwords * 4;
+    uint8_t *rec = bytes < (64u << 20) ? malloc(16 + bytes) : NULL;  // (one write: a record is never interleaved)
+    if (!rec) return;
+    uint32_t hd[4] = {PACK_TAG, (uint32_t)bytes, (uint32_t)h, (uint32_t)(h >> 32)};
+    memcpy(rec, hd, 16), memcpy(rec + 16, spv, bytes);
+    pack_start();
+    pthread_mutex_lock(&pack_lock);
+    pack_wait();
+    if (pack_f && !pack_full && !pack_get(h)) {
+        bool ok = !fseeko(pack_f, 0, SEEK_END) && fwrite(rec, 1, 16 + bytes, pack_f) == 16 + bytes && fflush(pack_f) == 0;
+        int64_t end = ok ? ftello(pack_f) : -1;  // (after the write: right even if another copy of the game appended)
+        if (end >= (int64_t)(16 + bytes)) pack_put(h, end - (int64_t)bytes, (uint32_t)bytes);
+        else pack_full = true;  // (a torn record is cut off at the next start)
+    }
+    pthread_mutex_unlock(&pack_lock);
+    free(rec);
+}
+
 static uint32_t *cache_load(uint64_t h, size_t *nwords) {
-    char path[64];
+    pack_start();
+    pthread_mutex_lock(&pack_lock);
+    pack_wait();
+    const PackEnt *e = pack_get(h);
+    uint32_t *d = e && pack_f ? malloc(e->bytes) : NULL;
+    if (d && (fseeko(pack_f, e->off, SEEK_SET) || fread(d, 1, e->bytes, pack_f) != e->bytes || d[0] != 0x07230203)) {
+        free(d);
+        d = NULL;
+    }
+    if (d) *nwords = e->bytes / 4;
+    pthread_mutex_unlock(&pack_lock);
+    if (d) return d;
+    char path[64];  // (the old cache: a file per shader)
     snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
-    uint32_t *d = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
+    d = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
     if (d && fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); d = NULL; }
     fclose(f);
     if (d && d[0] != 0x07230203) { free(d); d = NULL; }
-    if (d) *nwords = (size_t)n / 4;
+    if (!d) return NULL;
+    *nwords = (size_t)n / 4;
+    cache_store(h, d, *nwords);
+    pthread_mutex_lock(&pack_lock);
+    bool moved = pack_get(h) != NULL;
+    pthread_mutex_unlock(&pack_lock);
+    if (moved) remove(path);
     return d;
-}
-
-static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
-    static int made;
-    if (!made) { made = 1; mkdir("cache", 0755); mkdir("cache/spirv", 0755); }
-    char path[64], tmp[80];
-    snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);
-    snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)&made ^ (unsigned long long)(uintptr_t)spv);
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return;
-    bool ok = fwrite(spv, 4, nwords, f) == nwords;
-    fclose(f);
-    if (!ok || rename(tmp, path) != 0) remove(tmp);  // (another thread may have stored it first)
 }
 
 // Vertex shaders: every float add/sub/mul/div/fma gets NoContraction, so no compiler fuses or splits them. Depth
