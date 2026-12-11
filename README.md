@@ -65,9 +65,10 @@ Known issues:
 
 Both releases of the game work: the original (1.0.0) and the update (1.1.0). If your game files are the original,
 the first start asks whether you have the update's game files too, and Settings > General > Add game update adds them
-later. Then pick one in Settings > General > Game version; the change applies the next time you start the game. (By
-hand: put the other release's `exefs` and `romfs` in a folder inside `versions` in the **Unbarreled** folder, for
-example `versions\1.0.0`.) Each release builds its own game code the first time.
+later. Then pick one in Settings > General > Game version; the change applies the next time you start the game, or
+at once with Restart game to apply under it. (By hand: put the other release's `exefs` and `romfs` in a folder inside
+`versions` in the **Unbarreled** folder, for example `versions\1.0.0`.) Each release builds its own game code the
+first time.
 
 More detail: [docs/BUILD-windows.md](docs/BUILD-windows.md).
 
