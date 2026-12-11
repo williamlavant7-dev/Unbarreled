@@ -75,8 +75,9 @@ driver entries under HKCU. Lavapipe is slow, so keep the window minimized while 
 - AArch64 FP/SIMD instructions are lowered to C (`gen.py --simd=c`, the default on non-arm64 hosts) instead of
   inline-asm passthrough (Windows on ARM keeps the inline asm).
 - Renderer: Vulkan (runtime/nvn/vulkan); shaders are translated to GLSL and compiled with shaderc.
-- "Title screen" reboots the game in place (runtime/main.c); the only re-exec left is the startup retry when the
-  guest window is taken, which starts a new process and exits.
+- "Title screen" reboots the game in place (runtime/main.c). A new process is started only by the startup retry when
+  the guest window is taken, and by General > Game version's Restart game to apply (each release's game code is its
+  own library): the old process hides its window, waits for the new one and exits with it.
 
 ## Tests
 - `tools/test_translate.sh`: shader translator fuzz (GLSL compiles and validates).

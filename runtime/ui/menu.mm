@@ -392,6 +392,20 @@ extern "C" void rt_window_remember(void *w) {
     if (!g_remember_win) atexit(remember_at_exit);
     g_remember_win = (SDL_Window *)w;
 }
+// The game starting again as a new process (main.c relaunch). leaving: the size is taken now and the window hidden,
+// and this process's exit (after the new one's) leaves the settings file alone - the new process has written its own.
+// Back (the new process didn't start): the window shows again.
+extern "C" void menu_relaunch_window(bool leaving) {
+    static SDL_Window *kept;
+    if (leaving) {
+        remember_at_exit();
+        kept = g_remember_win, g_remember_win = NULL;
+        if (SDL_Window *w = ui_window()) SDL_HideWindow(w);
+    } else {
+        g_remember_win = kept;
+        if (SDL_Window *w = ui_window()) SDL_ShowWindow(w);
+    }
+}
 
 extern "C" uint32_t g_window_resize_request;  // (test scripts: runtime/hle/input.c "resize")
 extern "C" uint64_t g_window_move_request;    // ("move")
@@ -980,6 +994,8 @@ static void tab_audio(void) {
 
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (rt.h's RT_REBOOT_GAME / RT_REBOOT_TITLE)
 extern "C" int rt_game_versions(const char *keys[], const char *labels[], int max);  // runtime/main.c
+extern "C" const char *rt_game_version_playing(void);
+static bool g_tabs_in_game;  // (tabs_body's in_game: the pages drawn are the in-game menu's)
 
 // Mods (services/fs.c mods_find): each folder in mods/ with its on / off (settings_mod_off). The game lays mods over its
 // files when it starts, so in game a change needs a restart (the same as the bar's Reset); on the start screen it
@@ -1434,6 +1450,20 @@ static void general_draw(float scale) {
             snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", cur ? keys[cur] : "");
             settings_save();
         }
+        // in game, another version than the one playing chosen: a button to start the game again with it now (user
+        // 2026-12-11), as the Mods page's. Its game code loads in a new process (main.c relaunch). (Not on phones and
+        // tablets: iOS can't start a process.)
+        const char *playing = rt_game_version_playing();
+        if (!PLAT_TOUCH && g_tabs_in_game && n > 1 && playing && strcmp(keys[cur], playing)) {
+            opt_button_next();
+            if (opt_action("Restart game to apply", "",
+                           "The game starts again with this version. Progress since your last save is lost.")) {
+                LOG("[menu] game version %s chosen: the game starts again\n", labels[cur]);
+                settings_save();
+                rt_request_reboot(RT_REBOOT_RELAUNCH);
+                set_open(false);
+            }
+        }
         // the original release only: its update's game files added from here (add_update.h). Added, the update is
         // the version to play from the next start, which builds its game code first.
         int st = add_update_state();
@@ -1563,6 +1593,7 @@ extern "C" float menu_page_corner(int tab, float scale) {
 // first tab, game files and fonts, drawn by launcher.mm). only: one page alone, without the tab bar (the in-game menu
 // bar's pages but Settings).
 static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int only = -1000) {
+    g_tabs_in_game = in_game;
     // (id: the page; -1 = Prelaunch)
     struct Tab { const char *name; int id; bool on; };
     Tab tabs[14];
