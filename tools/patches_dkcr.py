@@ -34,3 +34,48 @@ PATCHES = {a: _camera_aspect for a in CAMERA_ASPECT_SITES}
 HOOKS = {
     A.MAIN_UPDATE_SITE: (0xfc1a0fe8, (), 'str d8, [sp, #-0x60]!: dk3ds.Main.Update, the cheats once a frame'),
 }
+
+
+# Frame rate (Video tab, runtime/hle/vi.c rt_frame_hz): the game draws a frame per vsync. In menus and levels
+# (dk3ds.Main.sVariableFPS off) it moves its world a fixed step a frame; on the world map it takes Unity's
+# Time.deltaTime (real time) instead. The fixed step is a constant, loaded with mov wN, #lo; movk wN, #hi, lsl #16:
+# 1/60 s (the places a 1.0.0 community 120 fps patch changes), 1/30 s in the game's 30 Hz mode, 1.7/60 s in 1.1.0's
+# Turbo mode, and a cable's default impulse time of one frame (0.0167 s). Each is loaded scaled to the rate, so the
+# world keeps its speed at 120 (1.1.0 divides by 60.0 in one place instead: FRAME_HZ_SITE). Engine code loads the same
+# 1/60 for other things (Unity's VFX fixed step, mesh volume integrals): those stay. The game keeps what it loaded
+# (Globals.DELTA_T, objects' Init), so the rate stays the one the game booted with.
+FRAME_STEP_SITES = [s for s in (getattr(A, f'FRAME_STEP_SITES_{i}') for i in range(27)) if s]
+FRAME_HZ_SITE = A.FRAME_HZ_SITE
+FRAME_STEPS = {0x3c888889: '1/60', 0x3d088889: '1/30', 0x3ce81b50: '1.7/60', 0x3c88ce70: '0.0167'}
+
+
+def _frame_step(gen, a):
+    lo, hi = struct.unpack_from('<2I', gen.nso.image, a - gen.base)
+    r = lo & 31
+    v = (((hi >> 5) & 0xffff) << 16) | ((lo >> 5) & 0xffff)
+    assert (lo & 0xffe00000) == 0x52800000 and (hi & 0xffe00000) == 0x72a00000 and (hi & 31) == r and v in FRAME_STEPS, \
+        (hex(lo), hex(hi))  # mov wR, #lo; movk wR, #hi, lsl #16: a frame step
+    step = struct.unpack('<f', struct.pack('<I', v))[0]
+    return (f'{{ extern int rt_frame_hz(void); float f = {step!r}f * 60.0f / (float)rt_frame_hz(); uint32_t u; '
+            f'memcpy(&u, &f, 4); c->x[{r}] = u; }}  /* {a:#x}: mov w{r}, #{v:#x} (a frame step, {FRAME_STEPS[v]} s) */')
+
+
+def _frame_step_hi(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert (w & 0xffe00000) == 0x72a00000 and any((w >> 5) & 0xffff == v >> 16 for v in FRAME_STEPS), hex(w)
+    return f'/* {a:#x}: movk w{w & 31}, #{(w >> 5) & 0xffff:#x}, lsl #16 (the frame step: loaded whole by the mov before) */'
+
+
+def _frame_hz(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert (w & 0xffffffe0) == 0x52a84e00, hex(w)  # mov wR, #0x42700000 (60.0)
+    r = w & 31
+    return (f'{{ extern int rt_frame_hz(void); float f = (float)rt_frame_hz(); uint32_t u; memcpy(&u, &f, 4); '
+            f'c->x[{r}] = u; }}  /* {a:#x}: mov w{r}, #0x42700000 (60.0: frames a second) */')
+
+
+for _a in FRAME_STEP_SITES:
+    PATCHES[_a] = _frame_step
+    PATCHES[_a + 4] = _frame_step_hi
+if FRAME_HZ_SITE:
+    PATCHES[FRAME_HZ_SITE] = _frame_hz

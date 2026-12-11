@@ -55,6 +55,7 @@ Settings g_settings = {
     .dyn_min = 540,
     .fullscreen = false,
     .vsync = true,
+    .frame_rate = 60,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
@@ -347,6 +348,7 @@ void settings_load(void) {
             int v = atoi(val);
             if (v == 0 || (v >= 80 && v <= 1000)) g_settings.hdr_paper_white = v;
         }
+        else if (!strcmp(key, "frame_rate")) g_settings.frame_rate = atoi(val) == 120 ? 120 : 60;
         else if (!strcmp(key, "display")) g_settings.display = atoi(val) > 0 ? atoi(val) : 0;
         else if (!strcmp(key, "anisotropic")) g_settings.aniso = atoi(val) == 16 ? 4 : atoi(val) == 8 ? 3 : atoi(val) == 4 ? 2 :
                                                                  atoi(val) == 2 ? 1 : 0;
@@ -486,6 +488,7 @@ void settings_save(void) {
     fprintf(f, "background_input = %d\n", g_settings.bg_input);
     fprintf(f, "pause_unfocused = %d\nremember_window = %d\n", g_settings.pause_unfocused, g_settings.remember_window);
     fprintf(f, "mute_unfocused = %d\n", g_settings.mute_unfocused);
+    fprintf(f, "frame_rate = %d\n", g_settings.frame_rate);
     fprintf(f, "vsync = %d\ndisplay = %d\nanisotropic = %d\n", g_settings.vsync, g_settings.display,
             g_settings.aniso > 0 ? 1 << g_settings.aniso : 0);
     if (g_settings.window_w > 0 && g_settings.window_h > 0)
