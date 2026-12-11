@@ -1,0 +1,39 @@
+// The in-game menu's Cheats tab (menu.mm). The switches are settings (g_settings.cheat_*, kept in unbarreled.ini);
+// runtime/hle/cheats.c applies them to the game once a frame.
+#include "imgui.h"
+#include "i18n.h"
+#include "option_rows.h"
+
+extern "C" {
+#include "../settings.h"
+extern bool g_cheat_unlock_mirror;  // runtime/hle/cheats.c
+}
+
+extern "C" void cheats_draw(float scale) {
+    opt_begin("##cheats", scale);
+    opt_section("Player");
+    opt_toggle("Invincible", &g_settings.cheat_invincible, false,
+               "Enemies and hazards don't take your hearts. Falling off the level still costs a balloon.");
+    opt_toggle("Infinite lives", &g_settings.cheat_lives, false, "Red balloons stay at 99.");
+    opt_toggle("Infinite banana coins", &g_settings.cheat_coins, false, "Banana coins stay at the most you can carry.");
+    opt_toggle("Infinite Cranky items", &g_settings.cheat_items, false,
+               "Items from Cranky's shop stay at the most you can carry.");
+    opt_toggle("Infinite crash guard", &g_settings.cheat_crash_guard, false,
+               "Mine carts and rockets survive crashes, without buying a crash guard.");
+    opt_toggle("Diddy any time", &g_settings.cheat_diddy, false, "The DK Barrel button calls Diddy whenever he's gone.");
+    static const int speeds[] = {50, 75, 100, 150, 200};
+    static const char *const speed_names[] = {"50%", "75%", "100%", "150%", "200%"};
+    int speed = 2;
+    for (int i = 0; i < 5; i++)
+        if (g_settings.cheat_speed == speeds[i]) speed = i;
+    if (opt_choice("Game speed", &speed, speed_names, 5, 2, "Slow motion or fast forward.", false))
+        g_settings.cheat_speed = speeds[speed];
+    opt_section("Unlocks");
+    opt_toggle("All extras", &g_settings.cheat_extras, false,
+               "Every concept art, music track, diorama and movie. Off locks them again.");
+    opt_toggle("All levels", &g_settings.cheat_levels, false,
+               "Every world and level on the map is open, secret ones too, with the paths to them.");
+    if (opt_button("Unlock Mirror Mode", "Levels you've beaten offer Mirror Mode. This is saved."))
+        g_cheat_unlock_mirror = true;
+    opt_end();
+}

@@ -80,6 +80,16 @@ typedef struct {
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     int screen_filter;        // 0 Off, 1 Game Boy, 2 Game Boy Color, 3 Grayscale (runtime/nvn/screen_filter.h)
+    // cheats (the Cheats tab, runtime/ui/cheats.mm), applied every frame in play (runtime/hle/cheats.c)
+    bool cheat_invincible;  // the game's own invincibility switch: hits don't take hearts (pits still do)
+    bool cheat_lives;       // red balloons (lives) kept at the most the game allows
+    bool cheat_coins;       // banana coins kept at the most the game allows
+    bool cheat_items;       // Cranky's items kept at the most the game allows
+    bool cheat_crash_guard; // the game's own infinite crash guard switch: a crash guard without buying one
+    bool cheat_diddy;       // the DK Barrel's charge kept in levels: its button calls Diddy any time
+    bool cheat_extras;      // the game's own unlock-all-extras switch (not saved: off locks them again)
+    bool cheat_levels;      // every world and level on the world map, and the paths to them, open whenever it's there
+    int cheat_speed;        // game speed, percent of normal (Unity's time scale)
     // touch screens (runtime/ui/mobile/touch_controls.mm)
     int touch_mode;      // 0 Auto (while no controller is connected), 1 Always, 2 Off
     bool touch_stick_fixed;  // the touch stick stays in its place (else its base comes to the thumb)

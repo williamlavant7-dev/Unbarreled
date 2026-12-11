@@ -35,6 +35,8 @@ up and builds everything for you.
 - Two players: a second controller is player 2.
 - Wide and ultrawide screens (21:9, 32:9): the view widens, the HUD stays in the middle.
 - Mods: put game data mods in the `mods` folder and turn them on and off in Settings > Mods.
+- Cheats in the in-game menu: invincibility, infinite lives, banana coins, Cranky items and crash guard, Diddy any
+  time, game speed, all extras, all levels and Mirror Mode.
 - Graphics options: resolution, texture filtering (up to 16x), VSync, the screen to play on, and more.
 
 Known issues:
