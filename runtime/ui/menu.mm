@@ -110,6 +110,9 @@ static void push(const QEvent &e) {
 
 bool menu_is_open(void) { return g_open.load(); }
 static void set_open(bool open);
+extern "C" void rt_request_reboot(int kind);  // runtime/main.c (rt.h's RT_REBOOT_GAME / RT_REBOOT_TITLE)
+extern "C" int rt_frame_hz(void);             // runtime/hle/vi.c (the rate the game booted with)
+static bool g_tabs_in_game;  // (tabs_body's in_game: the pages drawn are the in-game menu's)
 // The menu in game: a bar drops down from the top over the game, its entries in a row (the one the cursor is on lit),
 // a close X at its right end; each entry opens its page in a window under it. The start screen's Settings is
 // launcher.mm's.
@@ -759,6 +762,25 @@ static void tab_display(void) {
     opt_toggle("VSync", &g_settings.vsync, true,
                "Shows each image in step with your display, with no tearing. Off shows images as soon as they're "
                "ready: a little less delay, but lines can tear across the picture.");
+    {   // (runtime/hle/vi.c rt_frame_hz: the game's vsync and frame step, the rate it booted with)
+        static const char *rates[] = {LN("60 fps"), LN("120 fps")};
+        int ri = g_settings.frame_rate == 120 ? 1 : 0;
+        if (opt_choice("Frame rate", &ri, rates, 2, 0,
+                       "How many frames a second the game runs. 120 is smoother but needs a faster PC. Changes after a "
+                       "restart."))
+            g_settings.frame_rate = ri ? 120 : 60;
+        // in game, another rate than the one running: a button to boot the game again with it, as the Mods page's
+        if (g_tabs_in_game && (g_settings.frame_rate == 120 ? 120 : 60) != rt_frame_hz()) {
+            opt_button_next();
+            if (opt_action("Restart game to apply", "",
+                           "The game starts again at this frame rate. Progress since your last save is lost.")) {
+                LOG("[menu] frame rate %d chosen: the game boots again\n", g_settings.frame_rate);
+                settings_save();
+                rt_request_reboot(RT_REBOOT_GAME);
+                set_open(false);
+            }
+        }
+    }
 #ifndef __APPLE__
     if (!PLAT_TOUCH) {  // HDR (runtime/nvn/vulkan/device.c): on or off when the game starts; its brightness live
         int st = vk_hdr_status();
@@ -1062,10 +1084,8 @@ static void tab_audio(void) {
     opt_end();
 }
 
-extern "C" void rt_request_reboot(int kind);  // runtime/main.c (rt.h's RT_REBOOT_GAME / RT_REBOOT_TITLE)
 extern "C" int rt_game_versions(const char *keys[], const char *labels[], int max);  // runtime/main.c
 extern "C" const char *rt_game_version_playing(void);
-static bool g_tabs_in_game;  // (tabs_body's in_game: the pages drawn are the in-game menu's)
 
 // Mods (services/fs.c mods_find): each folder in mods/ with its on / off (settings_mod_off). The game lays mods over its
 // files when it starts, so in game a change needs a restart (the same as the bar's Reset); on the start screen it

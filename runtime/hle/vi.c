@@ -14,13 +14,26 @@ volatile uint64_t g_vsync_ns;     // plat_now_ns() of the latest (stored after t
                                   // also frame interpolation's game timeline)
 uint64_t g_native_window;
 
+// Frame rate (Video tab): DKCR draws one frame per vsync and, in menus and levels, moves its world a fixed 1/60 s a
+// frame, so at 120 Hz it ran twice as fast. At 120 the vsync below ticks at 120 Hz and the game's frame step is 1/120 s
+// (tools/patches_dkcr.py FRAME_STEP_SITES: every place it loads that step asks rt_frame_hz). The game keeps the steps
+// it loaded (Globals.DELTA_T from its start or its last mode change, objects' own from their Init), so a rate chosen
+// in game waits for the next boot (the menu's Restart game to apply): switched under it, the world kept the old step
+// at the new rate (twice as fast).
+static _Atomic int boot_hz;
+int rt_frame_hz(void) {
+    int hz = boot_hz;
+    if (!hz) boot_hz = hz = g_settings.frame_rate == 120 ? 120 : 60;  // (the first ask of a boot)
+    return hz;
+}
+
 static void *vsync_thread(void *arg) {
     (void)arg;
-    const uint64_t period = 16666667;
-    plat_thread_realtime(period);
+    plat_thread_realtime(16666667);
     plat_thread_perf_core(PLAT_PERF_VSYNC);
     uint64_t next = plat_now_ns();
     for (;;) {
+        const uint64_t period = 1000000000ull / (uint64_t)rt_frame_hz();  // (after a reboot: the new boot's rate)
         next += period;
         plat_sleep_until_ns(next);
         uint64_t now = plat_now_ns();
@@ -77,6 +90,7 @@ HLE_FUNC("_ZN2nn2vi15GetNativeWindowEPPvPNS0_5LayerE", vi_get_native_window) {
 RT_ON_RESET(vi_reset) {
     vsync_r = vsync_w = 0;
     g_native_window = 0;  // (HLE heap)
+    boot_hz = 0;          // (the next boot takes the setting's rate)
 }
 
 HLE_FUNC("_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_get_vsync_event) {

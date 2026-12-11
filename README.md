@@ -29,7 +29,7 @@ up and builds everything for you.
 
 ## What works
 
-- Boots to the title screen, the world map and the levels; plays at 60 fps on a modern PC.
+- Boots to the title screen, the world map and the levels; plays at 60 fps on a modern PC, or 120 fps (Settings > Video > Frame rate).
 - Controllers through SDL 3, including DualSense and Xbox controllers.
 - Saves, the HUD and the menus.
 - Two players: a second controller is player 2.
