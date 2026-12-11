@@ -834,7 +834,9 @@ static void tab_display(void) {
     opt_section("Rendering");
     // (user 2026-11-12) Resolution first, then Dynamic resolution - its own toggle, Resolution set aside while it's
     // on - with the FPS target it holds and its floor; the Upscaler further down, above Anti-aliasing
-    bool dyn = g_settings.dyn_res;
+    // (an AMD FSR 1 quality mode sets Resolution and Dynamic resolution aside: output_scale.c)
+    bool fsr_on = fsr_mode_share(g_settings.fsr_mode) > 0;
+    bool dyn = g_settings.dyn_res && !fsr_on;
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
     // (Match display in the middle: left from it 75% / 50% / 25%, right 1x-4x; user 2026-10-11)
@@ -863,7 +865,8 @@ static void tab_display(void) {
         snprintf(note, sizeof note, "%.0f×%.0f", 1920.0 * sx, 1080.0 * sy);
         preview_text(LN("Configure the resolution used for rendering the game. Higher values are more demanding on "
                         "your graphics hardware."), note);
-        if (dyn) opt_disable_next(), opt_needs_next("Dynamic resolution", "Off");
+        if (fsr_on) opt_disable_next(), opt_needs_next("AMD FSR 1", "Off");
+        else if (dyn) opt_disable_next(), opt_needs_next("Dynamic resolution", "Off");
         if (opt_preview("Resolution", &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
@@ -875,6 +878,7 @@ static void tab_display(void) {
                  L("Raises and lowers the resolution as needed to hold your FPS target, up to your screen's resolution. "
                    "The Resolution setting is set aside while it's on."),
                  now[0] ? "\n\n" : "", now);
+        if (fsr_on) opt_disable_next(), opt_needs_next("AMD FSR 1", "Off");
         if (opt_toggle("Dynamic resolution", &g_settings.dyn_res, false, d)) dyn = g_settings.dyn_res;
     }
     // FPS target and Minimum resolution on Dynamic's line (user 2026-11-12): what it holds and how low it goes, both
@@ -909,6 +913,49 @@ static void tab_display(void) {
     int win_h = g_win_px_h > 1 ? g_win_px_h : (int)ImGui::GetIO().DisplaySize.y;
     bool below = rm == RES_Q25 || rm == RES_Q50 || rm == RES_Q75 || (lines > 0 && lines < win_h);
     bool scaled = dyn || below;  // (no line to Resolution: Dynamic turns it on too - user 2026-11-12)
+#ifndef __APPLE__
+    {   // AMD FSR 1's quality modes, as games list them (user 2026-12-11): the game at a share of the window
+        // (fsr_mode_share), FSR 1 scaling it up, Resolution and Dynamic resolution set aside
+        static const char *fsr[] = {LN("Off"), LN("Ultra Quality"), LN("Quality"), LN("Balanced"), LN("Performance")};
+        char d[1024], note[32] = "";  // (in the menus' language already: the row leaves it as it is)
+        snprintf(d, sizeof d, "%s",
+                 L("Renders the game below your screen's resolution and scales it up with AMD FSR 1, for a higher "
+                   "frame rate. Ultra Quality looks best, Performance runs fastest. Resolution and Dynamic resolution "
+                   "are set aside while it's on."));
+        if (fsr_on) {
+            float sx, sy;
+            renderer_get_scale(&sx, &sy);
+            char at[160];
+            snprintf(at, sizeof at, L("Rendering at %.0f x %.0f."), 1920.0 * sx, 1080.0 * sy);
+            size_t n = strlen(d);
+            snprintf(d + n, sizeof d - n, "\n\n%s", at);
+            snprintf(note, sizeof note, "%.0f×%.0f", 1920.0 * sx, 1080.0 * sy);
+        }
+        preview_text(LN("Configure AMD FSR 1. Lower quality modes run faster."), note[0] ? note : NULL);
+        if (opt_preview("AMD FSR 1", &g_settings.fsr_mode, fsr, N_FSR_MODES, FSR_OFF, d))
+            fsr_on = fsr_mode_share(g_settings.fsr_mode) > 0;
+    }
+    {   // RCAS, the sharpen after FSR's upscale (fsr_rcas_con): FSR on, or the Upscaler's AMD FSR 1 while the game
+        // renders below the window
+        bool sharp_on = fsr_on || (g_settings.upscaler == UPSCALE_FSR1 && scaled);
+        static char pct[11][8];
+        static const char *sharp[11];
+        if (!sharp[0]) {
+            sharp[0] = LN("Off");
+            for (int i = 1; i <= 10; i++) snprintf(pct[i], sizeof pct[i], "%d%%", i * 10), sharp[i] = pct[i];
+        }
+        int si = (g_settings.fsr_sharpness + 5) / 10;
+        si = si < 0 ? 0 : si > 10 ? 10 : si;
+        opt_child_begin(sharp_on);
+        if (!sharp_on) opt_disable_next(), opt_needs_next("AMD FSR 1");
+        preview_text(LN("Configure how much AMD FSR 1 sharpens the picture."), NULL);
+        if (opt_preview("Sharpness", &si, sharp, 11, 9,
+                        "How much AMD FSR 1 sharpens the picture after scaling it up. Higher is crisper, lower is "
+                        "softer.", false))
+            g_settings.fsr_sharpness = si * 10;
+        opt_child_end();
+    }
+#endif
     {   // each OS's own upscaler next to bilinear (UPSCALE_SHARP: MetalFX on macOS, AMD FSR 1 on Windows)
 #ifdef __APPLE__
         static const char *ups[] = {LN("Bilinear"), LN("MetalFX")};
@@ -921,7 +968,8 @@ static void tab_display(void) {
 #endif
         int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
         char udm[1024];
-        if (!scaled) {  // (renders at the window's size or above: nothing to scale up)
+        if (fsr_on) opt_disable_next(), opt_needs_next("AMD FSR 1", "Off");
+        else if (!scaled) {  // (renders at the window's size or above: nothing to scale up)
             snprintf(udm, sizeof udm, "%s\n\n%s", L(ud),
                      L("Does nothing unless the game renders below your screen's resolution: a lower Resolution, or "
                        "Dynamic resolution."));
@@ -2090,7 +2138,7 @@ static void perf_overlay(float scale) {
     int rw = 0, rh2 = 0;  // (the size the game draws at, whatever Internal resolution is; Dynamic's share of it too)
     output_scale_render_size(&rw, &rh2);
     if (rw > 0) {
-        if (g_settings.dyn_res)
+        if (g_settings.dyn_res && fsr_mode_share(g_settings.fsr_mode) <= 0)
             snprintf(add(L("Resolution"), c_text), 80, "%dx%d  %.0f%%", rw, rh2, output_scale_dynamic_factor() * 100);
         else snprintf(add(L("Resolution"), c_text), 80, "%dx%d", rw, rh2);
     }
@@ -2272,7 +2320,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
             int rw = 0, rh = 0;  // (Dynamic: the render size shown with the frame rate)
-            if (g_settings.show_fps && g_settings.dyn_res) output_scale_render_size(&rw, &rh);
+            if (g_settings.show_fps && g_settings.dyn_res && fsr_mode_share(g_settings.fsr_mode) <= 0) output_scale_render_size(&rw, &rh);
             if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d", tw, th, (int)g_settings.show_fps,
                                   g_settings.show_fps ? g_fps_shown : 0.0, rw, rh);
         }

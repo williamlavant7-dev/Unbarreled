@@ -37,7 +37,8 @@ up and builds everything for you.
 - Mods: put game data mods in the `mods` folder and turn them on and off in Settings > Mods.
 - Cheats in the in-game menu: invincibility, infinite lives, banana coins, Cranky items and crash guard, Diddy any
   time, game speed, all extras, all levels and Mirror Mode.
-- Graphics options: resolution, texture filtering (up to 16x), VSync, HDR, the screen to play on, and more.
+- Graphics options: resolution, AMD FSR 1 (Ultra Quality to Performance, with a sharpness setting), texture filtering
+  (up to 16x), VSync, HDR, the screen to play on, and more.
 
 Known issues:
 - Some objects can pop in for a moment the first time a level starts, while its shaders are prepared. It gets better

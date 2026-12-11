@@ -67,6 +67,7 @@ Settings g_settings = {
     .touch_edit_button = true,
     .touch_hide_xy_hud = true,  // (the on-screen X / Y show the items)
     .touch_size = 1.0f,
+    .fsr_sharpness = 90,  // (AMD's default sharpness: fsr_rcas_con)
     .upscaler = UPSCALE_SHARP,  // (MetalFX on macOS, AMD FSR 1 on Windows)
     .upscaler_auto = true,
     .cheat_speed = 100,
@@ -179,6 +180,20 @@ const char *settings_language_name(void) {
 }
 
 int g_default_upscaler = UPSCALE_SHARP;
+
+double fsr_mode_share(int mode) {
+#ifdef __APPLE__
+    (void)mode;
+    return 0;  // (macOS upscales with MetalFX: the Upscaler row)
+#endif
+    static const double share[N_FSR_MODES] = {0, 1 / 1.3, 1 / 1.5, 1 / 1.7, 1 / 2.0};
+    return mode > FSR_OFF && mode < N_FSR_MODES ? share[mode] : 0;
+}
+
+float fsr_rcas_con(void) {
+    int p = g_settings.fsr_sharpness;
+    return p <= 0 ? 0.0f : exp2f(-(100 - (p > 100 ? 100 : p)) / 50.0f);
+}
 int g_default_res_mode = RES_MATCH;
 bool g_gpu_integrated;
 
@@ -261,6 +276,16 @@ void settings_load(void) {
             else g_settings.upscaler = g_default_upscaler;
         }
         else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
+        else if (!strcmp(key, "fsr")) {
+            static const char *const m[] = {"off", "ultra_quality", "quality", "balanced", "performance"};
+            g_settings.fsr_mode = FSR_OFF;
+            for (int i = 0; i < N_FSR_MODES; i++)
+                if (!strcmp(val, m[i])) g_settings.fsr_mode = i;
+        }
+        else if (!strcmp(key, "fsr_sharpness")) {
+            int v = atoi(val);
+            g_settings.fsr_sharpness = v < 0 ? 0 : v > 100 ? 100 : v;
+        }
         else if (!strcmp(key, "shadows"))  // ("high": test builds of #602 before 3x and 4x, the same as 2x)
             g_settings.shadow_quality = !strcmp(val, "2x") || !strcmp(val, "high") ? SHADOW_2X
                                       : !strcmp(val, "3x") ? SHADOW_3X : !strcmp(val, "4x") ? SHADOW_4X : !strcmp(val, "off") ? SHADOW_OFF
@@ -420,6 +445,12 @@ void settings_save(void) {
     fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :
                                    g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "bilinear");
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
+    {
+        static const char *const m[] = {"off", "ultra_quality", "quality", "balanced", "performance"};
+        int q = g_settings.fsr_mode;
+        fprintf(f, "fsr = %s\n", m[q >= 0 && q < N_FSR_MODES ? q : FSR_OFF]);
+        fprintf(f, "fsr_sharpness = %d\n", g_settings.fsr_sharpness);
+    }
     {
         static const char *sh[] = {"off", "0.5x", "default", "2x", "3x", "4x"};
         int q = g_settings.shadow_quality;

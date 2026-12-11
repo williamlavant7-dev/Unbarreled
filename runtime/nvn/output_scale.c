@@ -1080,7 +1080,11 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines
     double h, dyn = 1.0;
-    int mode = g_settings.dyn_res ? RES_DYNAMIC : g_settings.res_mode;  // (Dynamic: up to the display, the setting aside)
+    // (Dynamic: up to the display, the setting aside. An AMD FSR 1 quality mode: its share of the display, both set
+    // aside - RES_FSR + the mode, so another mode is another resolution to frame pacing)
+    enum { RES_FSR = 100 };
+    double fsr_share = fsr_mode_share(g_settings.fsr_mode);
+    int mode = fsr_share > 0 ? RES_FSR + g_settings.fsr_mode : g_settings.dyn_res ? RES_DYNAMIC : g_settings.res_mode;
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
     // not a setting): what frame pacing counted was under the old load (pace.c).
     static int p_mode = -1, p_ups, p_aa, p_fps;
@@ -1107,6 +1111,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
         else if (mode == RES_Q75) h *= 0.75;
         else if (mode == RES_Q25) h *= 0.25;
         else if (mode == RES_Q50) h *= 0.5;
+        else if (fsr_share > 0) h *= fsr_share;
     }
     h = fmax(h, 0.1);  // (.25x of a small window)
     double ax = h * shape, ay = h;
