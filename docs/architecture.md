@@ -57,6 +57,8 @@ The game draws through NVN, the Switch's GPU API, with shaders compiled for the 
    (`cache/shader_seen.txt`, their code kept in `cache/shader_code.bin`). A first start (or a new build, GPU or
    driver) prepares before the game's first frame, with "Preparing shaders" and a bar on the black window; later
    starts load from the caches in the background while the game boots, on the build workers' low-priority queue.
+   Those caches are a few files read front to back, for hard drives: the index of the game files' shaders
+   (`cache/shader_index.bin`, used while the game files are unchanged) and the SPIR-V (`cache/spirv.pack`).
 6. **Texture replacements** (`runtime/nvn/texpatch.c`): the game's button prompt sheets are recognised by size,
    format and hash and redrawn in the chosen style (Xbox, Xbox 360, PlayStation, PlayStation 4 and 3, Nintendo).
 7. **Output** (`output_scale.c`, `pace.c`): resolution, AMD FSR 1, SMAA, and frame pacing.

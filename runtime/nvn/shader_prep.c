@@ -612,6 +612,111 @@ static void idx_unity(const char *romfs) {
     }
 }
 
+// ---- The index kept between starts (cache/shader_index.bin). Building it reads every serialized file's metadata and
+// every shader object: on a hard drive with the game files out of Windows' cache that took 16-34 s (1.0.0, 4330
+// shaders), and a later start's preparation runs beside the game's boot, so the title screen drew while its shaders
+// were still building (skipped draws, frames held by build_wait). It is used while every file under romfs/ and
+// exefs/main has the name, size and time it had when the index was built (idx_key). Paths are kept relative to romfs/.
+// Not kept when the main module held shaders (LAS: idx_nso keeps those in memory, not in a file).
+#define IDX_CACHE_FILE "cache/shader_index.bin"
+#define IDX_CACHE_MAGIC 0x31584449u  // "IDX1"
+
+static void idx_key_add(uint64_t *k, const char *name, const struct stat *sb) {
+    char line[1400];
+    int l = snprintf(line, sizeof line, "%s|%lld|%lld", name, (long long)sb->st_size, (long long)sb->st_mtime);
+    uint64_t h = shader_code_hash((const uint8_t *)line, l > 0 ? (size_t)l : 0);
+    *k += (h ^ (h >> 31)) * 0x9E3779B97F4A7C15ull;  // (order-independent: the folders' listing order doesn't matter)
+}
+static void idx_key_walk(const char *dir, size_t root, int depth, uint64_t *k) {  // (the folders idx_dir walks)
+    DIR *dd = depth < 8 ? opendir(dir) : NULL;
+    if (!dd) return;
+    for (struct dirent *e; (e = readdir(dd));) {
+        if (e->d_name[0] == '.') continue;
+        char p[1300];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        struct stat sb;
+        if (stat(p, &sb) != 0) continue;
+        if (S_ISDIR(sb.st_mode)) idx_key_walk(p, root, depth + 1, k);
+        else idx_key_add(k, p + root, &sb);
+    }
+    closedir(dd);
+}
+static uint64_t idx_key(const char *romfs) {
+    uint64_t k = IDX_CACHE_MAGIC + sizeof(IdxEnt);
+    idx_key_walk(romfs, strlen(romfs), 0, &k);
+    char main_nso[1100];
+    snprintf(main_nso, sizeof main_nso, "%s/../exefs/main", romfs);
+    struct stat sb;
+    if (stat(main_nso, &sb) == 0) idx_key_add(&k, "../exefs/main", &sb);
+    return k;
+}
+
+// magic, entry size, key, file count, entry count; the files' paths below romfs/ (u16 length, bytes); the entries;
+// a hash of all of it
+static void idx_cache_save(const char *romfs, uint64_t key) {
+    size_t rl = strlen(romfs), n = 24 + idx_n * sizeof(IdxEnt) + 8;
+    for (int i = 0; i < idx_nfiles; i++) {
+        const char *p = idx_files[i].path;
+        if (!p || strncmp(p, romfs, rl) || strlen(p + rl) > 0xFFFF) return;
+        n += 2 + strlen(p + rl);
+    }
+    uint8_t *b = malloc(n), *w = b;
+    if (!b) return;
+    uint32_t hd[6] = {IDX_CACHE_MAGIC, sizeof(IdxEnt), (uint32_t)key, (uint32_t)(key >> 32), (uint32_t)idx_nfiles,
+                      (uint32_t)idx_n};
+    memcpy(w, hd, 24), w += 24;
+    for (int i = 0; i < idx_nfiles; i++) {
+        uint16_t l = (uint16_t)strlen(idx_files[i].path + rl);
+        memcpy(w, &l, 2), memcpy(w + 2, idx_files[i].path + rl, l), w += 2 + l;
+    }
+    for (size_t i = 0; i < idx_cap; i++)
+        if (idx_tab[i].hash) memcpy(w, &idx_tab[i], sizeof(IdxEnt)), w += sizeof(IdxEnt);
+    uint64_t sum = shader_code_hash(b, (size_t)(w - b));
+    memcpy(w, &sum, 8), w += 8;
+    shader_cache_write(IDX_CACHE_FILE, b, (size_t)(w - b));
+    free(b);
+}
+
+static bool idx_cache_load(const char *romfs, uint64_t key) {
+    FILE *f = fopen(IDX_CACHE_FILE, "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = n >= 32 && n < (64l << 20) ? malloc((size_t)n) : NULL;
+    bool ok = b && fread(b, 1, (size_t)n, f) == (size_t)n;
+    fclose(f);
+    uint32_t hd[6] = {0};
+    if (ok) memcpy(hd, b, 24);
+    ok = ok && hd[0] == IDX_CACHE_MAGIC && hd[1] == sizeof(IdxEnt) && (hd[2] | (uint64_t)hd[3] << 32) == key &&
+         shader_code_hash(b, (size_t)n - 8) == rd64(b, (size_t)n - 8);
+    size_t o = 24, end = ok ? (size_t)n - 8 : 0, nfiles = hd[4], nent = hd[5];
+    for (size_t i = 0; ok && i < nfiles; i++) {  // (all checked before anything is added)
+        ok = o + 2 <= end && o + 2 + (b[o] | b[o + 1] << 8) <= end;
+        if (ok) o += 2 + (b[o] | b[o + 1] << 8);
+    }
+    ok = ok && end - o == nent * sizeof(IdxEnt);
+    for (size_t i = 0; ok && i < nent; i++) ok = rd32(b, o + i * sizeof(IdxEnt) + 8) < nfiles;  // (IdxEnt.file)
+    if (ok) {
+        idx_files = realloc(idx_files, sizeof *idx_files * (nfiles + 1));
+        o = 24;
+        for (size_t i = 0; i < nfiles; i++) {
+            size_t l = b[o] | b[o + 1] << 8;
+            char *p = malloc(strlen(romfs) + l + 1);
+            sprintf(p, "%s%.*s", romfs, (int)l, (const char *)b + o + 2);
+            idx_files[idx_nfiles++] = (IdxSrc){p, NULL};
+            o += 2 + l;
+        }
+        for (size_t i = 0; i < nent; i++) {
+            IdxEnt e;
+            memcpy(&e, b + o + i * sizeof e, sizeof e);
+            idx_add(e);
+        }
+    }
+    free(b);
+    return ok;
+}
+
 // The player's code cache (shader_seen.c): each whole entry whose bytes still give its hash
 static void idx_code(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -779,14 +884,19 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     uint64_t seen_game;
     char *seen = shader_seen_read(&seen_game);  // (the player's own list: after the shipped one)
     if (progress) progress(0, 0);  // (the total once the game files are indexed)
-    static bool indexed;
+    static bool indexed, kept;
     if (!indexed) {
         indexed = true;
-        idx_unity(romfs);
-        idx_dir(romfs, 0);
-        char main_nso[1100];  // (<game files>/exefs/main, next to romfs/)
-        snprintf(main_nso, sizeof main_nso, "%s/../exefs/main", romfs);
-        idx_nso(main_nso);
+        uint64_t key = idx_key(romfs);
+        kept = idx_cache_load(romfs, key);
+        if (!kept) {
+            idx_unity(romfs);
+            idx_dir(romfs, 0);
+            char main_nso[1100];  // (<game files>/exefs/main, next to romfs/)
+            snprintf(main_nso, sizeof main_nso, "%s/../exefs/main", romfs);
+            idx_nso(main_nso);
+            if (idx_n) idx_cache_save(romfs, key);
+        }
         idx_n_game = idx_n;
         if (shader_seen_on()) idx_code(SHADER_CODE_FILE);
     }
@@ -879,9 +989,9 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     // (not found: the shipped list's records of the other release; seen ones without their code: met before the code
     // cache kept it, or past its size limit)
     LOG("[shader] prepared %d + %d seen before, not found %d%s%s (%d failed, %d seen without their code; index %zu "
-        "shaders, %zu from the code cache, in %.0f ms; total %.0f ms)\n", prepared, prepared_seen, missing,
-        cancel && *cancel ? ", " : "", cancel && *cancel ? "skipped" : "", failed, nocode, idx_n, idx_n - idx_n_game, t_idx,
-        ms_now() - t0);
+        "shaders, %zu from the code cache, %s in %.0f ms; total %.0f ms)\n", prepared, prepared_seen, missing,
+        cancel && *cancel ? ", " : "", cancel && *cancel ? "skipped" : "", failed, nocode, idx_n, idx_n - idx_n_game,
+        kept ? "kept" : "built", t_idx, ms_now() - t0);
     return true;
 }
 
