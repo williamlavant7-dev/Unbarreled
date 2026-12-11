@@ -140,7 +140,7 @@ __attribute__((constructor(101))) static void reserve_guest_space(void) {
 // services, HLE features, seed data, audio), empties the kernel, wipes guest memory, and boots again.
 static _Atomic int g_reboot;
 void rt_request_reboot(int kind) {
-    LOG("[reboot] requested (%s)\n", kind == RT_REBOOT_TITLE ? "start screen" : "boot");
+    LOG("[reboot] requested (%s)\n", kind == RT_REBOOT_TITLE ? "start screen" : kind == RT_REBOOT_RELAUNCH ? "new process" : "boot");
     g_reboot = kind;
 }
 int rt_reboot_requested(void) { return g_reboot; }
@@ -406,6 +406,21 @@ int rt_game_versions(const char *keys[], const char *labels[], int max) {
 }
 // After game files of another release were added (runtime/ui/add_update.mm): look again
 void rt_game_versions_refresh(void) { find_game_versions(g_main_game_dir); }
+// The release being played (its key); NULL before the game has booted
+const char *rt_game_version_playing(void) { return game_version() ? game_version()->key : NULL; }
+
+// Another game version chosen in game (General > Game version): each release's game code is a library of its own,
+// loaded once per process (gamelib_load), so the game starts again as a new process, which plays the version chosen
+// (game_dir_for_version). This one hides its window, waits for the new one and ends with it (plat_exec: a launcher
+// that started us keeps waiting on the same process). If the new one can't start, the game boots again here as it was.
+extern void menu_relaunch_window(bool leaving);  // runtime/ui/menu.mm
+static void relaunch(void) {
+    LOG("[reboot] starting again as a new process\n");
+    menu_relaunch_window(true);
+    rt_paths_restart();
+    LOG("[reboot] couldn't start a new process: the game boots again as it was\n");
+    menu_relaunch_window(false);
+}
 
 // ---- RecompLauncher's setup step (recomplauncher.json "prepare"): --prepare [--game=<folder>] [--update=<folder>].
 // No window, nothing asked: the player's game files (exefs, romfs) are copied into the data folder (RECOMPLAUNCHER_DATA:
@@ -626,6 +641,7 @@ int main(int argc, char **argv) {
         boot(root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
         teardown();
+        if (kind == RT_REBOOT_RELAUNCH) relaunch();
         title = kind == RT_REBOOT_TITLE;
     }
 }

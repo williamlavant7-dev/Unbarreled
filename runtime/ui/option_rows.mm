@@ -210,6 +210,22 @@ static int row(const char *label, const std::string &value_en, bool changed, con
     ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));  // (the row's own border shows the selection)
     bool clicked = ImGui::InvisibleButton("##row", ImVec2(w, h), ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
+    {   // LARECOMP_MENU_PRESS=<label>[,<label>...] (test): those rows pressed in turn, each once it's drawn, a second
+        // apart. Read once and cleared, so a new process the game starts (main.c relaunch) doesn't press them again.
+        static std::string press = [] {
+            const char *e = getenv("LARECOMP_MENU_PRESS");
+            std::string s = e ? e : "";
+            if (e) unsetenv("LARECOMP_MENU_PRESS");
+            return s;
+        }();
+        static double last;
+        size_t c = press.find(',');
+        if (!press.empty() && ImGui::GetTime() - last > 1.0 && press.substr(0, c) == label) {
+            clicked = true, last = ImGui::GetTime();
+            press = c == std::string::npos ? "" : press.substr(c + 1);
+            fprintf(stderr, "[menu] test: pressed \"%s\"\n", label);
+        }
+    }
     bool off = g_next_disabled;  // (greyed out: still selectable, so its description shows, but it can't change)
     if (g_take_first && !off) {  // (opt_focus_first: the first row that isn't greyed out)
         g_take_first = false;
