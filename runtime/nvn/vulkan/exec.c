@@ -8424,10 +8424,10 @@ void vk_convert_nv12(TexBackend *b, const void *nv12, uint32_t w, uint32_t h, ui
     vk_full_barrier(cb);
 }
 
-// rcas: present_rcas.frag (FSR 1's sharpen folded into the present: post_process)
-static VkPipeline present_pipeline_ex(VkFormat fmt, bool rcas) {
-    static struct { VkFormat f; bool r; VkPipeline p; } cache[8];
-    for (int i = 0; i < 8; i++) if (cache[i].p && cache[i].f == fmt && cache[i].r == rcas) return cache[i].p;
+// fs: present.frag, present_rcas.frag (FSR 1's sharpen folded into the present: post_process) or hdr_out.frag
+static VkPipeline present_pipeline_fs(VkFormat fmt, const char *fs) {
+    static struct { VkFormat f; const char *fs; VkPipeline p; } cache[8];
+    for (int i = 0; i < 8; i++) if (cache[i].p && cache[i].f == fmt && !strcmp(cache[i].fs, fs)) return cache[i].p;
     if (!present_layout) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
@@ -8442,7 +8442,7 @@ static VkPipeline present_pipeline_ex(VkFormat fmt, bool rcas) {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
          .module = vk_builtin_shader("present.vert"), .pName = "main"},
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-         .module = vk_builtin_shader(rcas ? "present_rcas.frag" : "present.frag"), .pName = "main"}};
+         .module = vk_builtin_shader(fs), .pName = "main"}};
     VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
                                                  .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
@@ -8467,10 +8467,40 @@ static VkPipeline present_pipeline_ex(VkFormat fmt, bool rcas) {
                                        .pColorBlendState = &cb, .pDynamicState = &dy, .layout = present_layout};
     VkPipeline p;
     VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &p));
-    for (int i = 0; i < 8; i++) if (!cache[i].p) { cache[i].f = fmt; cache[i].r = rcas; cache[i].p = p; break; }
+    for (int i = 0; i < 8; i++) if (!cache[i].p) { cache[i].f = fmt; cache[i].fs = fs; cache[i].p = p; break; }
     return p;
 }
+static VkPipeline present_pipeline_ex(VkFormat fmt, bool rcas) { return present_pipeline_fs(fmt, rcas ? "present_rcas.frag" : "present.frag"); }
 static VkPipeline present_pipeline(VkFormat fmt) { return present_pipeline_ex(fmt, false); }
+
+// HDR (device.c hdr_output): the window's canvas into the swapchain's own image (out, in COLOR_ATTACHMENT_OPTIMAL),
+// hdr_out.frag: scRGB with white and the peak at paper / peak nits, or SDR. Outside any rendering.
+void vk_hdr_out_draw(VkCommandBuffer cb, VkImageView canvas, VkImageView out, VkFormat out_fmt, VkExtent2D size, bool scrgb,
+                     float paper, float peak) {
+    VkPipeline p = present_pipeline_fs(out_fmt, "hdr_out.frag");  // (before the rendering begins, as post_pass_ex)
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = out,
+                                    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, size}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    rec_CmdBeginRendering(cb, &ri);
+    VkDescriptorSet ds = vk_alloc_set(present_set_layout);
+    VkDescriptorImageInfo ii = {vk_default_sampler(false), canvas, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    rec_UpdateDescriptorSets(1, &w);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, present_layout, 0, 1, &ds, 0, NULL);
+    VkViewport vp = {0, 0, (float)size.width, (float)size.height, 0, 1};
+    VkRect2D sc = {{0, 0}, size};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    rec_CmdSetScissor(cb, 0, 1, &sc);
+    float pc[12] = {0, 0, 0, 0, 0, 0, 1, 1, scrgb ? 1.0f : 0.0f, paper / 80.0f, peak / paper, 0};
+    rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pc);
+    fullscreen_vertex_bind(cb);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+    rec_CmdEndRendering(cb);
+}
 
 // Scanout shows the bytes the game wrote: sRGB images are read through a UNORM view (no decode), like metal.m.
 static VkImageView raw_view(TexBackend *b) {
@@ -8483,7 +8513,9 @@ static VkImageView raw_view(TexBackend *b) {
 // ---- post passes (Video tab "Anti-aliasing" / "Upscaler"): SMAA 1x at the game image's size, then AMD FSR 1 (EASU
 // upscale to the image's size in the window, RCAS sharpen) when it is smaller than its place in the window, as
 // metal.m does with MetalFX. Each pass: a fullscreen triangle into an RGBA8 image (gamma-encoded, like the input);
-// up to three inputs (bindings 0-2), sampled linear / clamp.
+// up to three inputs (bindings 0-2), sampled linear / clamp. HDR (g_vk.hdr): RGBA16F images, the game image encoded
+// into one first (hdr_encode.frag: its highlights above 1 kept), so the passes see what they always did.
+static VkFormat post_format(void) { return g_vk.hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM; }
 static VkPipelineLayout post_layout;
 static VkDescriptorSetLayout post_set_layout;
 
@@ -8526,7 +8558,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt) {
     uint32_t ndyn = 2;
     fullscreen_vertex_dyn(dyn, &ndyn, 3);
     VkPipelineDynamicStateCreateInfo dy = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = ndyn, .pDynamicStates = dyn};
-    VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    VkFormat fmt = post_format();
     VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1,
                                         .pColorAttachmentFormats = &fmt};
     VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -8548,10 +8580,10 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt) {
     return p;
 }
 
-// Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
-// 3, 4: FSR EASU / RCAS.
+// Post image `i` at w x h (post_format, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
+// 3, 4: FSR EASU / RCAS, 5: the HDR game image encoded.
 static TexBackend *post_image(int i, uint32_t w, uint32_t h) {
-    static TexBackend img[5];
+    static TexBackend img[6];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h)) {
         vk_views_forget(d);
@@ -8561,12 +8593,12 @@ static TexBackend *post_image(int i, uint32_t w, uint32_t h) {
     }
     if (!d->image) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-                                .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .format = post_format(), .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL));
-        d->format = VK_FORMAT_R8G8B8A8_UNORM; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
+        d->format = post_format(); d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
         d->samples = 1; d->aspect = VK_IMAGE_ASPECT_COLOR_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
         vk_image_init_layout(vk_cmd(), d->image, d->aspect);
     }
@@ -8810,10 +8842,19 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, flo
     static int rcas_pass = -1;
     if (rcas_pass < 0) rcas_pass = getenv("LARECOMP_VK_RCAS_PASS") && atoi(getenv("LARECOMP_VK_RCAS_PASS"));
     *rcas_done = !(fsr && rcas_present && !rcas_pass);
-    if (!smaa && !fsr) return v;
+    if (!smaa && !fsr && !b->hdr_window) return v;
     extern void vk_frame_suspend(void);
     extern void vk_frame_resume(void);
     vk_frame_suspend();
+    if (b->hdr_window) {  // (HDR) the game image's linear light, gamma-encoded as the window's values are
+        TexBackend *e = post_image(5, b->width, b->height);
+        post_area_w = cw + 64, post_area_h = ch + 64;  // (Dynamic resolution: the contents and what SMAA reads past them)
+        float m[8] = {0};
+        VkImageView in[3] = {v};
+        post_pass(cb, "hdr_encode.frag", in, 1, e, m, false);
+        post_area_w = post_area_h = 0;
+        v = post_view(e);
+    }
     if (smaa) {  // SMAA 1x: luma edges -> blending weights -> neighbourhood blending
         float w = (float)b->width, h = (float)b->height;
         float m[8] = {1.0f / w, 1.0f / h, w, h};
@@ -8949,6 +8990,7 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     rec_CmdSetScissor(cb, 0, 1, &sc);
     float pv[12] = {renderer_origin_lower_left() && !strstr(path, "window") ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
     if (strstr(path, "frame_")) screen_filter_params(pv + 8);  // (shots of the game image: as shown)
+    if (b->hdr_window) pv[9] = 1;  // (HDR: its linear light gamma-encoded, highlights clipped)
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pv);
     fullscreen_vertex_bind(cb);
     rec_CmdDraw(cb, 3, 1, 0, 0);

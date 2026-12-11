@@ -80,6 +80,16 @@ typedef struct {
     uint32_t sc_count;
     VkImage sc_images[VK_SC_MAX];
     VkImageView sc_views[VK_SC_MAX];
+    // HDR (Video tab "HDR"; device.c): on for the whole run when the game starts with it. The window images above are
+    // then a float canvas each, holding the window's usual gamma-encoded values with the game's highlights above 1, so
+    // everything draws into them as before; vk_frame_end turns the canvas into the swapchain's own image: scRGB, or SDR
+    // while the window's display isn't in HDR mode or the setting was turned off.
+    bool hdr;
+    bool hdr_out;          // the swapchain is scRGB now
+    VkFormat out_format;   // the swapchain's own format
+    VkImage out_images[VK_SC_MAX];
+    VkImageView out_views[VK_SC_MAX];
+    VmaAllocation canvas_mem[VK_SC_MAX];
 } VkG;
 // (device.c) a rect / viewport of the window (sc_extent) in the swapchain image (sc_phys): turned with sc_quarter
 VkRect2D vk_sc_rect(int32_t x, int32_t y, uint32_t w, uint32_t h);
@@ -124,6 +134,7 @@ typedef struct TexBackend {
     uint64_t data_hash, sample_hash, checked_frame, full_frame;
     uint32_t wgen;  // page write tracking generation at the last upload check (textures.c)
     bool scalable, presented;
+    bool hdr_window;     // (g_vk.hdr) one of the game's window textures, made RGBA16F: linear light, not clipped at 1
     bool ao;             // (scalable) the game's ambient occlusion: at its own scale (textures.c tex_ao)
     bool shadow;         // (scalable) the game's shadow map: at its own scale (textures.c tex_shadow)
     uint64_t touched_frame, frame_cleared;

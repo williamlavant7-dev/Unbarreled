@@ -440,6 +440,13 @@ static void create_image(NvnTexture *t, TexBackend *b) {
             vf = VK_FORMAT_R8G8B8A8_UNORM;
         }
     }
+    // HDR (g_vk.hdr): the game's window textures in float. Its last pass copies its float scene (B10G11R11) into them
+    // through an sRGB view, which clips everything above white - the sky, the sun, fire: 1 to 27% of a level's pixels,
+    // up to 9x white - and draws the HUD on top. RGBA16F keeps that light for the HDR present (exec.c post_process);
+    // views and attachments take the image's own format (vk_view: as for fallback images), blending is linear as with
+    // the sRGB view.
+    b->hdr_window = g_vk.hdr && t->window && vf == VK_FORMAT_R8G8B8A8_SRGB;
+    if (b->hdr_window) vf = VK_FORMAT_R16G16B16A16_SFLOAT;
     bool depthfmt = renderer_format_is_depth(t->format);
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (depthfmt) usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -476,6 +483,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
             ci.usage, ci.flags, ci.mipLevels, ci.arrayLayers, (unsigned)ci.samples);
         vk_log_memory("image creation failed");
         ci.format = vf = VK_FORMAT_R8G8B8A8_UNORM;
+        b->hdr_window = false;
         ci.pNext = NULL;  // (g_vk.lean_usage: the fallback image is mutable as before, no format list)
         ci.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
         b->nview_fmt = 0;

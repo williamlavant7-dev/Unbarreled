@@ -298,13 +298,48 @@ static const char *builtin_src(const char *name, int *stage) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
-               "layout(push_constant) uniform F { layout(offset = 32) vec4 pf; };\n"  // (the screen filter)
+               // (pf: the screen filter; pf.y: the image is linear light, an HDR game image's shot - encoded first)
+               "layout(push_constant) uniform F { layout(offset = 32) vec4 pf; };\n"
                "layout(location = 0) in vec2 uv;\n"
                "layout(location = 0) out vec4 o;\n"
                "void main() {\n"
                "  vec3 c = texture(t, uv).rgb;\n"
+               "  if (pf.y > 0.5) { c = clamp(c, 0.0, 1.0); c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }\n"
                SCREEN_FILTER_SRC("vec3")
                "  o = vec4(c, 1.0);\n"
+               "}\n";
+    }
+    // ---- HDR (exec.c post_process, vk_hdr_out_draw). The game image's linear light gamma-encoded as the sRGB view
+    // wrote it, past 1 too (the same curve continued), so the window's passes see the values they always did.
+    if (!strcmp(name, "hdr_encode.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec3 c = max(texelFetch(t, ivec2(gl_FragCoord.xy), 0).rgb, vec3(0.0));\n"
+               "  c = min(c, vec3(1000.0));\n"  // (no infinities into the passes after)
+               "  o = vec4(mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)), 1.0);\n"
+               "}\n";
+    }
+    // The window's canvas to the display. h.x: 1 scRGB, 0 SDR (the canvas as it is, up to white); h.y: paper white /
+    // 80 nits (scRGB's 1.0); h.z: peak / paper white. Up to white as an SDR display shows it (gamma 2.2, as the game
+    // looks in SDR); past white the game's own light (the encode's inverse), rolled off into the peak: slope 1 at white,
+    // the colour scaled as a whole so it keeps its hue.
+    if (!strcmp(name, "hdr_out.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform F { layout(offset = 32) vec4 h; };\n"
+               "layout(location = 0) in vec2 uv;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec3 e = max(texelFetch(t, ivec2(gl_FragCoord.xy), 0).rgb, vec3(0.0));\n"
+               "  if (h.x < 0.5) { o = vec4(min(e, vec3(1.0)), 1.0); return; }\n"
+               "  vec3 c = mix(pow(e, vec3(2.2)), pow((e + 0.055) / 1.055, vec3(2.4)), step(vec3(1.0), e));\n"
+               "  float m = max(c.r, max(c.g, c.b)), k = h.z - 1.0;\n"
+               "  if (m > 1.0) c *= (k > 0.0 ? 1.0 + k * (1.0 - exp((1.0 - m) / k)) : 1.0) / m;\n"
+               "  o = vec4(c * h.y, 1.0);\n"
                "}\n";
     }
     // ---- decoded video, NV12 -> RGBA (exec.c vk_convert_nv12): limited range BT.601, as swscale did (the movies
