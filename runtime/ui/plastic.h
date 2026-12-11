@@ -1,7 +1,7 @@
-// The settings menus' look (runtime/ui/plastic.mm): a board of wooden planks in a light wooden frame tied with rope,
-// the title on a wooden sign, wooden plank tabs and buttons, recessed wells. Each piece is drawn by our own small shader (Metal, or Vulkan: runtime/nvn/vulkan/
-// plastic_vk.c) as an ImGui draw callback, under the text drawn after it. Used by the in-game menu and the start
-// screen's Settings / game files windows; nothing runs while they're closed.
+// The settings menus' look (runtime/ui/plastic.mm): the classic flat look - dark green-black panels, rows and buttons
+// boxed in a thin line, gold for the selection and the titles, green tabs - drawn with ImGui's own shapes. The shader
+// pieces (plastic_add: Metal, or Vulkan: runtime/nvn/vulkan/plastic_vk.c, an ImGui draw callback under the text drawn
+// after it) stay available. Used by the in-game menu and the start screen's Settings / game files windows.
 #pragma once
 #include "imgui.h"
 
@@ -28,38 +28,37 @@ enum PlasticKind { PK_SLAB = 0, PK_INSET = 1, PK_PILL = 2, PK_RING = 3 };
 // rough plank (ragged ends, notched edges; the value seeds them), PK_PILL a barrel's end (staves this wide)
 void plastic_add(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, int kind, float depth, float gloss,
                  ImVec4 col2 = ImVec4(0, 0, 0, 0), float ring = 0, float extra = 0, float wood = 0, float rough = 0);
-// a button as a rough wooden plank, a barrel badge at its left end (badge: its diameter; 0: none), leaves behind it,
-// its name in yellow on it (state 0 resting, 1 under the cursor, 2 chosen, 3 chosen with the cursor on it; alpha: faded when off)
+// a button: a flat box with its name in the middle (state 0 resting, 1 under the cursor, 2 chosen, 3 chosen with the
+// cursor on it; alpha: faded when off; badge: unused)
 void plastic_plank(ImDrawList *dl, ImVec2 a, ImVec2 b, float badge, ImFont *font, float fs, const char *text, int state,
                    float alpha, float scale);
-// a rounded row / button / tab in the theme's rim (lit: the selection's rim)
+// a rounded row / button / tab, a line round it (lit: the selection's gold line)
 void plastic_pill(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, float depth, float gloss, float scale,
                   bool lit);
-// a big panel: the paper slab in its frame (the menu window, popups, the start screen's windows); a small one gets a
-// slimmer frame without the rope, unless full_frame (a question that should look like the Settings window)
+// a panel: the menu window, popups, the start screen's windows (full_frame: solid - a question over the menu)
 void plastic_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale, bool full_frame = false);
-// the paper filling the screen a..b, no frame (phones and tablets: a menu page)
+// the panel filling the screen a..b, square (phones and tablets: a menu page)
 void plastic_panel_full(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale);
 // text with a dark outline (o: its width; 0 none), filled with a gradient top -> bottom
 void plastic_text(ImDrawList *dl, ImFont *font, float size, ImVec2 pos, ImU32 top, ImU32 bottom, const char *text,
                   float o, ImU32 outline);
-// a page's title: a wooden sign (a..b) with nails, the text in the title's orange
+// a page's title: the text in the titles' gold from a.x, centred on a..b's height
 void plastic_sign(ImDrawList *dl, ImVec2 a, ImVec2 b, ImFont *font, float size, const char *text, float scale);
-// a well (recessed) - the panes, text fields
+// a box for a group of rows: a dark fill in a thin line
 void plastic_well(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale);
-// a progress bar: a recessed track, the done part a pill (frac 0..1; below 0, ImGui::ProgressBar's -time * speed: a
-// piece sliding along, the amount not known)
+// a progress bar: a dark track, the done part gold (frac 0..1; below 0, ImGui::ProgressBar's -time * speed: a piece
+// sliding along, the amount not known)
 void plastic_progress(ImDrawList *dl, ImVec2 a, ImVec2 b, float frac, float scale);
 // the same as an item at the cursor (size.x <= 0: the width left; size.y <= 0: a frame's height), the overlay text
 // (or none) beside it on the right
 void plastic_progress_bar(float frac, ImVec2 size, const char *overlay, float scale);
-// the round close X at the cursor (size: its diameter); true when clicked
+// the close X at the cursor, in a square button (size: its side); true when clicked
 bool plastic_close_button(float size, float scale);
 // that X in the current window's top right corner, inside the frame; the layout is left as it was
 bool plastic_close_corner(float size, float scale);
 // touch screens: the same X inside the current window (a pane), at its top right
 bool plastic_close_pane(float size, float scale);
-// a round reset arrow just left of that X, the same size, with its tooltip; true when clicked
+// a reset arrow just left of that X, the same size, with its tooltip; true when clicked
 bool plastic_reset_corner(float size, float scale);
 // iPhone: the screen's rounded corners' radius, in the current window's units (0 elsewhere); the menus set it each frame
 extern float g_plastic_corner_r;
@@ -70,8 +69,8 @@ extern int g_plastic_pane_close_frame;
 // how far from the screen's side the centre of a round button (centre cy below the top, radius r) has to be to clear
 // a rounded corner
 float plastic_corner_clear(float cy, float r);
-// While on (the menus' windows): ImGui's own frames (buttons, text fields, headers, check boxes) and window / popup
-// backgrounds are drawn as pieces too. The caller turns it off again before anything else is drawn.
+// While on (the menus' windows): window / popup backgrounds are drawn as the panel (ImGui's own buttons, fields and
+// headers keep ImGui's look in the menu style's colours). The caller turns it off again before anything else is drawn.
 void plastic_widgets(bool on);
 
 // The backends: before the draw data is rendered, once per frame the pieces are drawn in. scene: the game image

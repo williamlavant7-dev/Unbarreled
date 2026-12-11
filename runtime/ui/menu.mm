@@ -506,7 +506,7 @@ void menu_set_scene(id<MTLTexture> tex, const float uv[4]) {
 #endif
 static ImGuiContext *g_ctx;  // ours: the start screen (back to it after a reboot) has its own context
 static ImFont *g_font, *g_font_big;
-static ImFont *g_menu_font, *g_menu_font_big;  // the menu window (Baloo 2); everything else keeps g_font
+static ImFont *g_menu_font, *g_menu_font_big;  // the menu window (Segoe UI Semibold); everything else keeps g_font
 static int g_focus_tab = -99;  // put the nav cursor on this tab next frame (-100: the selected one; -99: none)
 static int g_focus_frames;
 
@@ -554,43 +554,55 @@ static void style_init(void) {
     c[ImGuiCol_TitleBg] = c[ImGuiCol_TitleBgActive] = c[ImGuiCol_WindowBg];
 }
 
-// The menus' parchment colours (plastic.h) over that, only while a menu is drawn: the overlays over the game (FPS
-// counter, run timer, trackers, cards) keep the look above. The pieces are the backgrounds - ImGui's own fills go clear
-// or take the theme's colours (frames, buttons and windows are pieces too while plastic_widgets is on: their colours
-// here only tell them apart).
-static void style_parchment(ImGuiStyle &s) {
+// The menus' colours (plastic.h: the classic look, as Mario Kart World Recomp's and SavageWindRecomp's menus) over
+// that, only while a menu is drawn: the overlays over the game (FPS counter, run timer, trackers, cards) keep the
+// style above. Window backgrounds are the panel (plastic_widgets); child windows clear.
+static void style_menu(ImGuiStyle &s) {
     ImVec4 *c = s.Colors;
     const PlasticTheme &t = plastic_theme();
-    ImVec4 clear(0, 0, 0, 0), text = plastic_col(t.text);
-    c[ImGuiCol_WindowBg] = c[ImGuiCol_ChildBg] = clear;
-    c[ImGuiCol_PopupBg] = ImVec4(t.panel.x, t.panel.y, t.panel.z, 1);
-    c[ImGuiCol_Text] = text;
+    ImVec4 clear(0, 0, 0, 0);
+    c[ImGuiCol_WindowBg] = t.panel;
+    c[ImGuiCol_ChildBg] = clear;
+    c[ImGuiCol_PopupBg] = ImVec4(t.panel.x, t.panel.y, t.panel.z, 0.98f);
+    c[ImGuiCol_Text] = plastic_col(t.text);
     c[ImGuiCol_TextDisabled] = plastic_col(t.text_dim);
     c[ImGuiCol_Border] = t.frame;
-    c[ImGuiCol_Button] = t.row;
+    c[ImGuiCol_FrameBg] = ImVec4(0, 0, 0, 0.30f);
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0, 0, 0, 0.40f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0, 0, 0, 0.45f);
+    c[ImGuiCol_Button] = t.button;
     c[ImGuiCol_ButtonHovered] = t.row_hot;
-    c[ImGuiCol_ButtonActive] = ImVec4(t.row_hot.x * 0.95f, t.row_hot.y * 0.95f, t.row_hot.z * 0.95f, 1);
-    c[ImGuiCol_Header] = ImVec4(t.tab.x, t.tab.y, t.tab.z, 1);
-    c[ImGuiCol_HeaderHovered] = ImVec4(t.row_hot.x, t.row_hot.y * 0.98f, t.row_hot.z, 1);
-    c[ImGuiCol_HeaderActive] = ImVec4(t.row_hot.x * 0.93f, t.row_hot.y * 0.93f, t.row_hot.z * 0.93f, 1);
-    c[ImGuiCol_FrameBg] = ImVec4(t.inset.x, t.inset.y, t.inset.z, 1);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(t.inset.x, t.inset.y * 0.99f, t.inset.z * 0.98f, 1);
-    c[ImGuiCol_FrameBgActive] = ImVec4(t.inset.x * 0.99f, t.inset.y * 0.98f, t.inset.z * 0.97f, 1);
-    c[ImGuiCol_CheckMark] = t.row_sel;
-    c[ImGuiCol_SliderGrab] = t.ring;
-    c[ImGuiCol_SliderGrabActive] = t.row_sel;
-    c[ImGuiCol_PlotHistogram] = c[ImGuiCol_PlotHistogramHovered] = t.row_sel;
-    c[ImGuiCol_NavCursor] = clear;  // (the pieces show the cursor themselves)
-    c[ImGuiCol_Separator] = ImVec4(t.ring.x, t.ring.y, t.ring.z, 0.40f);
-    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0.22f);  // (a dark groove; the grab in the frame's light wood)
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(t.frame.x, t.frame.y, t.frame.z, 0.90f);
-    c[ImGuiCol_ScrollbarGrabHovered] = c[ImGuiCol_ScrollbarGrabActive] = t.row_sel;
-    c[ImGuiCol_TextSelectedBg] = ImVec4(t.row_sel.x, t.row_sel.y, t.row_sel.z, 0.35f);
-    c[ImGuiCol_ModalWindowDimBg] = ImVec4(0.10f, 0.06f, 0.02f, 0.40f);
-    c[ImGuiCol_Tab] = c[ImGuiCol_TabHovered] = c[ImGuiCol_TabSelected] = clear;
+    c[ImGuiCol_ButtonActive] = t.row_sel;
+    c[ImGuiCol_Header] = t.row_mark;
+    c[ImGuiCol_HeaderHovered] = t.row_hot;
+    c[ImGuiCol_HeaderActive] = t.row_sel;
+    c[ImGuiCol_PlotHistogram] = c[ImGuiCol_PlotHistogramHovered] = t.ring_sel;
+    c[ImGuiCol_NavCursor] = clear;  // (the rows and tabs draw the cursor themselves; ImGui's buttons: plastic.mm)
+    c[ImGuiCol_Separator] = ImVec4(t.ring_sel.x, t.ring_sel.y, t.ring_sel.z, 110 / 255.0f);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0.20f);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(1, 1, 1, 0.22f);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(1, 1, 1, 0.32f);
+    c[ImGuiCol_ScrollbarGrabActive] = t.ring_sel;
+    c[ImGuiCol_TextSelectedBg] = ImVec4(t.row_sel.x, t.row_sel.y, t.row_sel.z, 0.6f);
+    c[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, t.dim);
     s.ScrollbarRounding = 9;
+    s.WindowPadding = ImVec2(28, 22);
 }
 
+
+// The menu windows' font file (in game and the start screen's Settings): Segoe UI Semibold on Windows, else a plain
+// sans of the system's, else the bundled DejaVu Sans; NULL: none found
+const char *menu_font_file(void) {
+    static char dejavu[1024];
+    const char *bundled = rt_resource("DejaVuSans.ttf", "third_party/fonts/DejaVu/DejaVuSans.ttf", dejavu, sizeof dejavu) ? dejavu : NULL;
+    const char *paths[] = {getenv("LARECOMP_MENU_FONT"), "C:/Windows/Fonts/seguisb.ttf", "C:/Windows/Fonts/segoeui.ttf",
+                           "/System/Library/Fonts/Avenir Next.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", bundled};
+    for (const char *p : paths) {
+        if (!p) continue;
+        if (FILE *f = fopen(p, "rb")) { fclose(f); return p; }  // (a missing file is an assertion in ImGui, not a NULL return)
+    }
+    return NULL;
+}
 
 // The fonts, with the glyphs of the menus' language (i18n.h): again when it changes
 static void load_fonts(void) {
@@ -617,15 +629,14 @@ static void load_fonts(void) {
             i18n_merge_fonts(io.Fonts, 56);
         }
     }
-    // the menu window itself: Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings window's sizes; the
-    // FPS counter, overlays and on-screen keyboard keep the fonts above
-    char baloo[1024];
-    if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
-    if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
-        g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg, i18n_glyph_ranges());
-        i18n_merge_fonts(io.Fonts, 39, 0.8f);
-        g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg, i18n_glyph_ranges());
-        i18n_merge_fonts(io.Fonts, 72, 0.8f);
+    // the menu window itself: a plain sans at 26 px for 1080 lines (as Mario Kart World Recomp's menu) - Segoe UI
+    // Semibold on Windows, else the first of the fonts above; the FPS counter, overlays and on-screen keyboard keep
+    // the fonts above
+    if (const char *p = menu_font_file()) {
+        g_menu_font = io.Fonts->AddFontFromFileTTF(p, 26, &cfg, i18n_glyph_ranges());
+        i18n_merge_fonts(io.Fonts, 26);
+        g_menu_font_big = io.Fonts->AddFontFromFileTTF(p, 44, &cfg, i18n_glyph_ranges());
+        i18n_merge_fonts(io.Fonts, 44);
     }
     if (!g_font) g_font = io.Fonts->AddFontDefault(), i18n_merge_fonts(io.Fonts, 13);
     if (!g_font_big) g_font_big = g_font;
@@ -706,9 +717,7 @@ static void metal_hud_restart_popup(float scale) {
     if (test) test = false, ImGui::OpenPopup("##hudrestart");
     if (!ImGui::BeginPopupModal("##hudrestart", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
         return;
-    ImGui::PushFont(g_font_big);
     ImGui::TextColored(plastic_col(plastic_theme().title), "%s", L("Restart required"));
-    ImGui::PopFont();
     ImGui::Spacing();
     ImGui::TextUnformatted(L("The Metal HUD shows after you restart the game."));
     ImGui::Spacing();
@@ -965,7 +974,7 @@ extern "C" bool menu_page_head(const char *title, float scale) {
     float top = 10 * scale, bx = 44 * 1.35f * scale;  // (plastic_close_pane's place and size)
     if (plastic_close_pane(44 * scale, scale)) g_page_x_pressed = true;
     ImGui::SetCursorPosY(top + (bx - ImGui::GetTextLineHeight()) / 2);
-    ImGui::TextColored(plastic_col(plastic_theme().section), "%s", i18n_upper(L(title)).c_str());
+    ImGui::TextColored(plastic_col(plastic_theme().section), "%s", L(title));
     ImGui::SetCursorPosY(top + bx + 4 * scale);
     opt_list_begin();
     return true;
@@ -1083,14 +1092,11 @@ static void ask_popup(float scale) {
     for (int k = 0; k < n; k++) row += pw[k] = ImGui::CalcTextSize(L(names[ids[k]])).x + 2 * pad + badge;
     const char *msg = L("Progress since your last save is lost.");
     ImVec2 ms = ImGui::CalcTextSize(msg);
-    std::string title = i18n_upper(quit ? L("Quit") : L("Reset Game"));
-    ImGui::PushFont(g_menu_font_big);
-    float tfs = ImGui::GetFontSize() * 1.45f;  // (the Settings window's sign)
-    ImGui::PopFont();
-    float tw = g_menu_font_big->CalcTextSizeA(tfs, FLT_MAX, 0, title.c_str()).x, sh = tfs + 26 * scale;
-    float in = 84 * scale;
-    float w = fmaxf(fmaxf(row, ms.x), tw + 120 * scale) + 2 * in;
-    float top = sh - 8 * scale + 30 * scale, h = top + ms.y + 44 * scale + ph + in;
+    const char *title = quit ? L("Quit") : L("Reset Game");
+    float tw = ImGui::CalcTextSize(title).x;
+    float in = 36 * scale;  // (the title at the top left in gold, as the Settings window's)
+    float w = fmaxf(fmaxf(row, ms.x), tw) + 2 * in;
+    float top = in + fs + 28 * scale, h = top + ms.y + 36 * scale + ph + in;
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal("##ask", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
@@ -1101,9 +1107,8 @@ static void ask_popup(float scale) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImVec2 wp = ImGui::GetWindowPos();
     plastic_panel(dl, wp, ImVec2(wp.x + w, wp.y + h), scale, true);
-    ImVec2 sa(wp.x + 14 * scale + 34 * scale, wp.y - 8 * scale);  // (over the frame's top left, as Settings')
-    plastic_sign(dl, sa, ImVec2(sa.x + tw + 120 * scale, sa.y + sh), g_menu_font_big, tfs, title.c_str(), scale);
     const PlasticTheme &pt = plastic_theme();
+    dl->AddText(ImGui::GetFont(), fs, ImVec2(wp.x + in, wp.y + in), pt.title, title);
     dl->AddText(ImGui::GetFont(), fs, ImVec2(wp.x + (w - ms.x) * 0.5f, wp.y + top), pt.text, msg);
 
     static int cur;  // (the cursor: an index into ids)
@@ -1235,9 +1240,7 @@ static bool vanilla_popup(float scale, bool seed, bool in_game) {
     bool test_cancel = test && test_frames == 30 && !strcmp(test, "cancel");
     if (!ImGui::BeginPopupModal("##vanilla", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar))
         return false;
-    ImGui::PushFont(g_font_big);
     ImGui::TextColored(plastic_col(plastic_theme().title), "%s", L("Reset to vanilla?"));
-    ImGui::PopFont();
     ImGui::Spacing();
     ImGui::TextUnformatted(L("This resets your settings to the vanilla game experience.\nYour controls stay as they are."));
     ImGui::Spacing();
@@ -1592,6 +1595,12 @@ extern "C" float menu_page_corner(int tab, float scale) {
 // false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
 // first tab, game files and fonts, drawn by launcher.mm). only: one page alone, without the tab bar (the in-game menu
 // bar's pages but Settings).
+// The Settings windows on the desktop: a Back button at the foot (B / Esc too) - g_page_foot is its room under the
+// page (0: none), g_back_pressed its click
+static float g_page_foot;
+static bool g_back_pressed;
+static float back_foot(void) { return PLAT_TOUCH ? 0 : ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y; }
+
 static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int only = -1000) {
     g_tabs_in_game = in_game;
     // (id: the page; -1 = Prelaunch)
@@ -1685,10 +1694,12 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     }
     if (only == -1000) {
         const PlasticTheme &pt = plastic_theme();
-        // each tab a plank with a barrel at its left end (plastic_plank), its name a size up
-        const float kName = 1.2f;
-        float gap = 20 * scale, pad = 18 * scale, th = ImGui::GetFontSize() * kName + 22 * scale, tabs_cut = 0;
-        float badge = th * 1.3f;
+        // the tabs (user 2026-12-11: as Mario Kart World Recomp's, ImGui's tab bar look): boxes rounded at the top, the
+        // shown page's a lighter green, a line in its colour under the row; the controller's cursor a gold line round one
+        const float kName = 1.0f;
+        float gap = 4 * scale, pad = 14 * scale + ImGui::GetFontSize() * 0.5f, th = ImGui::GetFontSize() + 16 * scale;
+        float tabs_cut = 0, badge = 0;
+        float bar_x = ImGui::GetCursorScreenPos().x, bar_w = ImGui::GetContentRegionAvail().x;
 #if PLAT_TOUCH
         {   // the Settings window on a touch screen: a gear in the screen's corner for its title (a notch or a camera
             // hole sits mid-height, clear of it), the tabs beside it on the top row, short of the corner buttons
@@ -1756,23 +1767,33 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
             if (clicked && t.on) g_tab = t.id;
             bool sel = t.id == g_tab;
             if (scroll && sel && shown_sel != t.id) shown_sel = t.id, ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeX);
-            bool lit = (ImGui::IsItemFocused() && g.NavCursorVisible) || ImGui::IsItemHovered();
-            bool hot = lit && !sel && t.on;
-            float lift = sel || hot ? 0 : 2 * scale;
-            plastic_plank(dl, ImVec2(p.x, p.y + lift), ImVec2(p.x + tw[k], p.y + th - 2 * scale + lift), badge,
-                          ImGui::GetFont(), tfs, L(t.name), sel ? (lit ? 3 : 2) : hot ? 1 : 0, t.on ? 1.0f : 0.45f, scale);
+            bool cursor = ImGui::IsItemFocused() && g.NavCursorVisible, hot = (cursor || ImGui::IsItemHovered()) && !sel && t.on;
+            ImVec4 c = sel ? pt.tab_sel : hot ? pt.tab_hot : pt.tab;
+            if (!t.on) c.w *= 0.45f;
+            ImVec2 ta(p.x, p.y), tb(p.x + tw[k], p.y + th);
+            dl->AddRectFilled(ta, tb, ImGui::ColorConvertFloat4ToU32(c), 8 * scale, ImDrawFlags_RoundCornersTop);
+            if (cursor) dl->AddRect(ta, tb, ImGui::ColorConvertFloat4ToU32(pt.ring_sel), 8 * scale, ImDrawFlags_RoundCornersTop,
+                                    fmaxf(2 * scale, 1.0f));
+            ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(tfs, FLT_MAX, 0, L(t.name));
+            dl->AddText(ImGui::GetFont(), tfs, ImVec2((ta.x + tb.x - ts.x) * 0.5f, (ta.y + tb.y - ts.y) * 0.5f),
+                        t.on ? pt.text : pt.text_dim, L(t.name));
             if (ImGui::IsItemFocused()) focused_tab = t.id;
             else if (focused_tab == t.id) focused_tab = -99;
             ImGui::EndDisabled();
         }
         if (scroll) ImGui::EndChild();
+        if (!scroll) {  // the line under the row
+            float y = ImGui::GetItemRectMax().y, lw = fmaxf(floorf(2 * scale), 1.0f);
+            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(bar_x, y - lw), ImVec2(bar_x + bar_w, y),
+                                                      ImGui::ColorConvertFloat4ToU32(pt.tab_sel));
+        }
     }
     for (int k = 0; k < ntabs; k++) {
         const Tab &t = tabs[k];
         if (t.id != g_tab) continue;
         if (t.id != g_shown_tab) g_shown_tab = t.id, g_page_fresh = true, g_page_focus_next = false;
         ImGui::Dummy(ImVec2(0, 4 * scale));
-        ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
+        ImGui::BeginChild("##page", ImVec2(0, -g_page_foot), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
                           ImGuiWindowFlags_NavFlattened);
         if (g_page_focus_next) {  // (a page without option rows: its first control)
             g_page_focus_next = false;
@@ -1798,6 +1819,13 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         if (opt_focus_first_left() && down_from_tab) g_page_focus_next = true;
         ImGui::EndChild();
     }
+    if (g_page_foot > 0) {  // Back, at the window's foot on the right (as Mario Kart World Recomp's start screen)
+        const ImGuiStyle &st = ImGui::GetStyle();
+        const char *bt = L("Back");
+        float bw = ImGui::CalcTextSize(bt).x + st.FramePadding.x * 4;
+        ImGui::SetCursorPosX(ImGui::GetWindowWidth() - st.WindowPadding.x - bw);
+        if (ImGui::Button(bt, ImVec2(bw, 0))) g_back_pressed = true, menu_sfx_play(MENU_SFX_DECIDE);
+    }
     opt_focus_first_left();  // (no page drawn: nothing took it)
     nav_in_page = g.NavWindow && g.NavWindow != g.NavWindow->RootWindow && g.NavWindow->RootWindow == root &&
                   g.NavWindow->ID != tabs_win;
@@ -1816,22 +1844,27 @@ static ImGuiStyle g_style_saved;
 void menu_style_begin(float scale) {
     g_style_saved = ImGui::GetStyle();
     style_init();
-    style_parchment(ImGui::GetStyle());
+    style_menu(ImGui::GetStyle());
     ImGui::GetStyle().ScaleAllSizes(scale);
 }
 void menu_style_end(void) { ImGui::GetStyle() = g_style_saved; }
 
-// only: one page alone (the start screen's Randomizer panel: 3)
-void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), int only) {
+// only: one page alone (the start screen's Randomizer panel: 3). True when its Back button was pressed.
+bool menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float), int only) {
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big;
     ImGuiStyle saved = ImGui::GetStyle();  // the menu's look (the start screen has its own style)
     style_init();
-    style_parchment(ImGui::GetStyle());
+    style_menu(ImGui::GetStyle());
     ImGui::GetStyle().ScaleAllSizes(scale);
+    g_page_foot = only == -1000 ? back_foot() : 0;
     tabs_body(scale, in_game, prelaunch, only);
+    g_page_foot = 0;
+    bool back = g_back_pressed;
+    g_back_pressed = false;
     ImGui::GetStyle() = saved;
     g_font = f0, g_font_big = f1;
+    return back;
 }
 
 // The start screen's Settings: Reset to vanilla beside its close X, as in game (user 2026-11-11). seed: PLAY would
@@ -1841,7 +1874,7 @@ bool menu_reset_corner(float bx, float scale, ImFont *font, ImFont *font_big, bo
     g_font = font, g_font_big = font_big;
     ImGuiStyle saved = ImGui::GetStyle();  // (the question in the menu's look, as menu_tabs_draw's pages)
     style_init();
-    style_parchment(ImGui::GetStyle());
+    style_menu(ImGui::GetStyle());
     ImGui::GetStyle().ScaleAllSizes(scale);
     if (plastic_reset_corner(bx, scale)) ImGui::OpenPopup("##vanilla");
     bool r = vanilla_popup(scale, seed, false);
@@ -1856,15 +1889,14 @@ bool menu_reset_corner(float bx, float scale, ImFont *font, ImFont *font_big, bo
 // page's too).
 static const char *g_bar_names[BAR_N] = {LN("Settings"), LN("Reset"), LN("Quit"), ""};
 // an entry's tab at x, y (w x ph), its name in the current font at size fs
-static float bar_badge(float ph) { return ph * 1.3f; }  // (an entry's barrel, as the tabs')
+static float bar_badge(float ph) { (void)ph; return 0; }  // (room for an entry's badge: none)
 static void bar_entry(ImDrawList *dl, float x, float y, float w, float ph, float pad, float fs, bool sel, bool hot,
                       const char *name, float scale) {
-    // (as the Settings window's tabs: tabs_body - the user wants the bar's look to match Settings, 2026-11-03; w takes
-    // in the barrel: bar_badge)
+    // (a button, as the Settings window's - the user wants the bar's look to match Settings, 2026-11-03: the cursor's
+    // entry lit, in a gold line)
     (void)pad;
-    float lift = sel ? 0 : 2 * scale;
-    plastic_plank(dl, ImVec2(x, y + lift), ImVec2(x + w, y + ph - 2 * scale + lift), bar_badge(ph), ImGui::GetFont(), fs, name,
-                  sel ? (hot ? 3 : 2) : hot ? 1 : 0, 1.0f, scale);
+    plastic_plank(dl, ImVec2(x, y), ImVec2(x + w, y + ph), bar_badge(ph), ImGui::GetFont(), fs, name, sel ? 3 : hot ? 1 : 0,
+                  1.0f, scale);
 }
 
 // The bar as a picture at the cursor, as wide as width at most, Settings lit: the start screen's note on opening the
@@ -2290,7 +2322,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ov_style = base;
         ov_style.ScaleAllSizes(scale);
         menu_style = base;
-        style_parchment(menu_style);
+        style_menu(menu_style);
         menu_style.ScaleAllSizes(scale);
         style_scale = scale;
     }
@@ -2348,7 +2380,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize,
                                                           IM_COL32(0, 0, 0, (int)(plastic_theme().dim * 255)));
             if (page != shown) ImGui::SetNextWindowFocus(), shown = page;
-            float w = fminf(io.DisplaySize.x * 0.9f, 1500 * scale), h = io.DisplaySize.y - 2 * 18 * scale;  // (all the height: a slim margin)
+            // (as Mario Kart World Recomp's menu window: the game shows round it)
+            float w = fminf(io.DisplaySize.x * 0.88f, 1400 * scale), h = fminf(io.DisplaySize.y * 0.86f, 820 * scale);
             ImVec2 centre(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
 #if PLAT_TOUCH
             ImGuiWindowFlags page_flags = ImGuiWindowFlags_NoBackground;
@@ -2386,23 +2419,13 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             // (an icon for the title; Settings': tabs_body)
             float page_indent = page != BAR_SETTINGS ? menu_page_corner(only[page], scale) : 0;
 #else
-            {  // the title on a wooden sign over the frame's top left, the page below it
-                ImGui::PushFont(g_font_big);
-                float fs = ImGui::GetFontSize() * 1.45f;
-                std::string tt = i18n_upper(L(titles[page]));
-                float tw = g_font_big->CalcTextSizeA(fs, FLT_MAX, 0, tt.c_str()).x, sh = fs + 26 * scale;
-                ImVec2 c = ImGui::GetCursorScreenPos(), wp = ImGui::GetWindowPos();
-                ImVec2 sa(c.x + 14 * scale, wp.y - 8 * scale);
-                plastic_sign(ImGui::GetWindowDrawList(), sa, ImVec2(sa.x + tw + 120 * scale, sa.y + sh), g_font_big, fs,
-                             tt.c_str(), scale);
-                ImGui::Dummy(ImVec2(tw, sa.y + sh - c.y + 4 * scale));
-                ImGui::PopFont();
-            }
+            // the title in gold at the top left, the page below it
+            ImGui::TextColored(plastic_col(plastic_theme().title), "%s", L(titles[page]));
 #endif
             bool back = false;
             {
-                float bx = 44 * scale;
-                if (!(PLAT_TOUCH && pane_x) && plastic_close_corner(bx, scale)) back = true;
+                float bx = (PLAT_TOUCH ? 44 : 34) * scale;
+                if (PLAT_TOUCH && !pane_x && plastic_close_corner(bx, scale)) back = true;  // (desktop: Back at the foot)
                 if (page == BAR_SETTINGS) {
                     if (plastic_reset_corner(bx, scale)) ImGui::OpenPopup("##vanilla");
                     vanilla_popup(scale, false, true);
@@ -2411,8 +2434,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 
             bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId), typing = ui_text_busy();  // (before
             g_page_x = false, g_page_x_scale = scale;
+            g_page_foot = back_foot();
             tabs_body(scale, true, NULL, only[page]);                                             //  the pages run)
-            g_page_x = false;
+            g_page_x = false, g_page_foot = 0;
+            if (g_back_pressed) g_back_pressed = false, back = true;
 #if PLAT_TOUCH
             if (page_indent > 0) ImGui::Unindent(page_indent);
             if (g_page_x_pressed) g_page_x_pressed = false, back = true;

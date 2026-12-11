@@ -1,4 +1,5 @@
-// The settings menus' plastic pieces (plastic.h).
+// The settings menus' pieces (plastic.h). The menus draw flat ImGui shapes in the classic look (plastic_theme); the
+// shader pieces below (plastic_add) are kept for a look that wants them.
 //
 // Each piece is an ImGui draw callback in the draw list where it belongs, so it lands under the text drawn after it
 // and over what came before (panel, then the wells, then a row, then the row's text). The callback draws one quad with
@@ -22,52 +23,50 @@
 static ImVec4 hex(unsigned rgb, float a = 1) {
     return ImVec4((rgb >> 16 & 255) / 255.0f, (rgb >> 8 & 255) / 255.0f, (rgb & 255) / 255.0f, a);
 }
-static ImU32 hex32(unsigned rgb, unsigned a = 255) { return IM_COL32(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, a); }
 
 const PlasticTheme &plastic_theme(void) {
     static PlasticTheme t;
     static bool init;
     if (!init) {
         init = true;
-        // Unbarreled's jungle look (our own art, drawn by the shader; user 2026-12-05: a wooden notice board): a
-        // board of dark wooden planks in a light wooden frame tied with rope at the corners, the page's title on a
-        // wooden sign nailed over the frame in chunky orange letters (plastic_sign); rows are words on the board,
-        // orange, the selected one white on a darker band; buttons and tabs wooden planks with a teal zig-zag trim
-        // (plastic_pill), the selection banana yellow with dark brown text.
-        t.panel = hex(0x6A3B1C, 0.97f);
-        t.panel2 = hex(0x6A3B1C, 0.97f);
-        t.inset = hex(0x2A1408, 0.42f);
-        t.frame = hex(0xE2A866);
-        t.frame_inner = hex(0xB97A3E);
-        t.row = hex(0x8A5025);
-        t.row_sel = hex(0xF2C230);
-        t.row_mark = hex(0x6A3E1C);  // (the category shown beside its list, the cursor elsewhere; a tab under the mouse)
-        t.row_hot = hex(0xF2C230);   // (ImGui's own buttons under the cursor: as the selection, dark text)
-        t.button = hex(0x8A5025);
-        t.danger = hex(0x9A2E22);
-        t.tab = hex(0x6E4220);
-        t.tab_sel = hex(0xF2C230);
-        t.tab_hot = hex(0xD9A33A);  // (a tab under the cursor or the mouse: lit, a step short of the shown page's yellow)
-        t.ring = hex(0x2E9C95);     // (the game's teal plank trim)
-        t.ring_sel = hex(0xFFE066);
-        t.text = hex32(0xFFF5E1);
-        t.text_dim = hex32(0xD7C39B);
-        t.text_sel = hex32(0x3A2410);
-        t.text_button = hex32(0xFFF5E1);
-        t.section = hex32(0xFFD23F);
-        t.value = hex32(0xFFF5E1);
-        t.value_changed = hex32(0xFFE9A0);
-        t.warn = hex32(0xF2A48C);
-        t.title = hex32(0xFFC23A);   // (titles: an orange gradient, title -> title2)
-        t.title2 = hex32(0xF05A14);
-        t.arrow = hex32(0xFFD23F);
-        t.ring_w = 4.0f;
-        t.pill_gloss = 0.18f;  // (a soft sheen: a bright one washed out the cream text)
-        t.edge = 0.08f;
-        t.mottle = 0.0f;
-        t.boards = 58.0f;
-        t.dim = 0.45f;
-        t.glare = 0.14f;
+        // The classic look (user 2026-12-11: as Mario Kart World Recomp's settings menu, github.com/adriadam10/
+        // mkw-recomp runtime/ui/menu, MIT; its colours are SavageWindRecomp's, github.com/Revivedx/SavageWindRecomp,
+        // MIT): flat pieces, dark green-black panels, rows boxed in a thin light line, gold for the selection and the
+        // titles, green tabs and buttons. Drawn with ImGui's own shapes: no shader pieces.
+        t.panel = ImVec4(0.06f, 0.09f, 0.08f, 0.94f);
+        t.panel2 = t.panel;
+        t.inset = ImVec4(0, 0, 0, 40 / 255.0f);          // (a row's fill)
+        t.frame = ImVec4(1, 1, 1, 38 / 255.0f);          // (a row's line)
+        t.frame_inner = t.frame;
+        t.row = ImVec4(0.14f, 0.22f, 0.18f, 1);          // (buttons)
+        t.row_sel = ImVec4(0.21f, 0.44f, 0.31f, 1);      // (a lit button, a progress bar's done part)
+        t.row_mark = ImVec4(0.12f, 0.18f, 0.15f, 1);     // (the category shown beside its list)
+        t.row_hot = ImVec4(0.15f, 0.36f, 0.25f, 1);      // (ImGui's own buttons under the cursor)
+        t.button = t.row;
+        t.danger = ImVec4(0.45f, 0.16f, 0.13f, 1);
+        t.tab = ImVec4(0.12f, 0.18f, 0.15f, 1);
+        t.tab_sel = ImVec4(0.21f, 0.44f, 0.31f, 1);
+        t.tab_hot = ImVec4(0.15f, 0.36f, 0.25f, 1);
+        t.ring = t.frame;
+        t.ring_sel = hex(0xECC254);                      // (gold: the selection's line)
+        t.text = IM_COL32(240, 236, 224, 255);
+        t.text_dim = IM_COL32(150, 150, 140, 255);
+        t.text_sel = IM_COL32(245, 240, 224, 255);
+        t.text_button = IM_COL32(245, 240, 224, 255);
+        t.section = IM_COL32(237, 194, 84, 255);
+        t.value = IM_COL32(205, 205, 195, 255);          // (a value at its default)
+        t.value_changed = IM_COL32(255, 255, 255, 255);  // (changed from it)
+        t.warn = IM_COL32(242, 168, 102, 255);
+        t.title = IM_COL32(237, 194, 84, 255);
+        t.title2 = t.title;
+        t.arrow = IM_COL32(170, 170, 160, 255);
+        t.ring_w = 1.0f;
+        t.pill_gloss = 0;
+        t.edge = 0;
+        t.mottle = 0;
+        t.boards = 0;
+        t.dim = 120 / 255.0f;
+        t.glare = 0;
     }
     return t;
 }
@@ -636,59 +635,22 @@ void plastic_add(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, i
 
 void plastic_pill(ImDrawList *dl, ImVec2 a, ImVec2 b, float radius, ImVec4 col, float depth, float gloss, float scale,
                   bool lit) {
+    // a flat box: its fill, and a line round it - gold and thicker when lit (the selection)
+    (void)depth, (void)gloss;
     const PlasticTheme &t = plastic_theme();
+    float r = fminf(radius, 9 * scale);
+    dl->AddRectFilled(a, b, ImGui::ColorConvertFloat4ToU32(col), r);
     ImVec4 ring = lit ? t.ring_sel : t.ring;
-    ring.w = col.w;  // (a faded piece: its rim too)
-    float w = fminf(t.ring_w * scale, (b.y - a.y) * 0.12f);
-    plastic_add(dl, a, b, radius, col, PK_PILL, depth, gloss * t.pill_gloss, ring, w, t.edge);
-    // the planks' zig-zag trim along their top and bottom edges (as the game's menu planks), in the rim's colour,
-    // between the rounded ends; over the piece, under its text
-    float h = b.y - a.y;
-    if (h < 18 * scale || b.x - a.x < 4 * radius) return;
-    float amp = fmaxf(2.0f, fminf(3.2f * scale, h * 0.07f)), period = amp * 2.6f, thick = fmaxf(1.0f, 1.6f * scale);
-    float x0 = a.x + radius * 0.9f, x1 = b.x - radius * 0.9f;
-    int n = (int)((x1 - x0) / period);
-    if (n < 2) return;
-    period = (x1 - x0) / (float)n;
-    ImU32 c = ImGui::ColorConvertFloat4ToU32(ImVec4(ring.x, ring.y, ring.z, ring.w * 0.9f));
-    for (int edge = 0; edge < 2; edge++) {
-        float y = edge == 0 ? a.y + w + amp + 1.5f * scale : b.y - w - amp - 1.5f * scale;
-        ImVec2 pts[1024];
-        int k = 0;
-        for (int i = 0; i <= 2 * n && k < 1024; i++)
-            pts[k++] = ImVec2(x0 + period * 0.5f * (float)i, y + ((i & 1) ? amp : -amp) * (edge == 0 ? 1.0f : -1.0f));
-        dl->AddPolyline(pts, k, c, ImDrawFlags_None, thick);
-    }
+    ring.w *= col.w;  // (a faded piece: its line too)
+    float w = lit ? fmaxf(2 * scale, 1.0f) : fmaxf(t.ring_w * scale, 1.0f);
+    dl->AddRect(a, b, ImGui::ColorConvertFloat4ToU32(ring), r, 0, w);
 }
 
 void plastic_panel(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale, bool full_frame) {
-    const PlasticTheme &t = plastic_theme();
-    float small = !full_frame && fminf(b.x - a.x, b.y - a.y) < 420 * scale ? 0.7f : 1.0f;  // (popups: a slimmer frame)
-    float fw = 34 * scale * small, in = 4 * scale * small;
+    ImVec4 c = plastic_theme().panel;
+    if (full_frame) c.w = 1;  // (a question over the menu: solid, the rows under it don't show through)
     dl->PushClipRectFullScreen();
-    // (a soft sheen: the dark paper stays close to its own colour)
-    plastic_add(dl, a, b, 14 * scale * small, t.panel, PK_SLAB, 14 * scale * small, 0.3f, t.panel2, 0, t.mottle * scale,
-                t.boards * scale * small);
-    plastic_add(dl, ImVec2(a.x + in, a.y + in), ImVec2(b.x - in, b.y - in), 8 * scale * small, t.frame, PK_RING,
-                7 * scale * small, 0.8f, t.frame_inner, fw, 0, 1);
-    if (small == 1.0f) {  // rope tied round the frame's corners: three turns across each corner
-        float cx[2] = {a.x + in + fw * 0.5f, b.x - in - fw * 0.5f}, cy[2] = {a.y + in + fw * 0.5f, b.y - in - fw * 0.5f};
-        ImU32 rope = hex32(0xD9B77E), dark = hex32(0x5E3E1A), hi = hex32(0xF2DDB0);
-        for (int k = 0; k < 4; k++) {
-            float sx = k & 1 ? -1.0f : 1.0f, sy = k & 2 ? -1.0f : 1.0f;  // (toward the board's inside)
-            ImVec2 o(cx[k & 1], cy[k >> 1]);
-            for (int i = 0; i < 3; i++) {
-                float d = (float)(i - 1) * 13.0f * scale, L = 36 * scale;
-                ImVec2 m(o.x + sx * d * 0.7071f, o.y + sy * d * 0.7071f);  // (along the corner's diagonal)
-                ImVec2 e(sx * L * 0.7071f, -sy * L * 0.7071f);            // (across it)
-                ImVec2 p0(m.x - e.x, m.y - e.y), p1(m.x + e.x, m.y + e.y);
-                dl->AddLine(p0, p1, dark, 14.0f * scale);
-                dl->AddLine(p0, p1, rope, 10.0f * scale);
-                dl->AddLine(ImVec2(p0.x - sx * 1.2f * scale, p0.y - sy * 1.2f * scale),
-                            ImVec2(p1.x - sx * 1.2f * scale, p1.y - sy * 1.2f * scale), hi, 2.2f * scale);
-            }
-        }
-    }
+    dl->AddRectFilled(a, b, ImGui::ColorConvertFloat4ToU32(c), 14 * scale);
     dl->PopClipRect();
 }
 
@@ -707,147 +669,52 @@ void plastic_text(ImDrawList *dl, ImFont *font, float size, ImVec2 pos, ImU32 to
                                                      ImVec2(pos.x, pos.y + size * 0.85f), top, bottom);
 }
 
-// A page's title on a wooden sign nailed over the panel's top left, its letters chunky orange (a..b: the sign)
+// A page's title: the text in the titles' gold at a, the middle of the line a..b's height
 void plastic_sign(ImDrawList *dl, ImVec2 a, ImVec2 b, ImFont *font, float size, const char *text, float scale) {
-    const PlasticTheme &t = plastic_theme();
-    float h = b.y - a.y;
-    dl->PushClipRectFullScreen();
-    plastic_add(dl, a, b, 10 * scale, t.frame, PK_SLAB, 9 * scale, 0.5f, t.frame, 0, 0, h * 0.5f + 0.5f);
-    for (int k = 0; k < 2; k++) {  // the nails
-        ImVec2 c(k ? b.x - 22 * scale : a.x + 22 * scale, (a.y + b.y) * 0.5f);
-        dl->AddCircleFilled(c, 7.5f * scale, hex32(0x6B4320));
-        dl->AddCircleFilled(ImVec2(c.x - 1 * scale, c.y - 1 * scale), 5.5f * scale, hex32(0xA8763E));
-        dl->AddCircleFilled(ImVec2(c.x - 2 * scale, c.y - 2 * scale), 2.0f * scale, hex32(0xD6A866));
-    }
+    (void)scale;
     ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0, text);
-    ImVec2 p((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f);
-    plastic_text(dl, font, size, ImVec2(p.x + 2 * scale, p.y + 4 * scale), hex32(0x3A1E0A, 150), hex32(0x3A1E0A, 150), text,
-                 4 * scale, hex32(0x3A1E0A, 150));  // (its shadow on the sign)
-    plastic_text(dl, font, size, p, t.title, t.title2, text, 3.5f * scale, hex32(0x4A2208));
-    dl->PopClipRect();
+    dl->AddText(font, size, ImVec2(a.x, (a.y + b.y - ts.y) * 0.5f), plastic_theme().title, text);
 }
 
-// A jungle leaf from its stem at o, pointing at angle an (radians), len long and wid wide: a dark edge, the two halves
-// in a lit and a shaded green either side of its rib
-static void leaf(ImDrawList *dl, ImVec2 o, float an, float len, float wid, float alpha) {
-    const int N = 10;
-    float cs = cosf(an), sn = sinf(an);
-    auto at = [&](float x, float y) { return ImVec2(o.x + x * cs - y * sn, o.y + x * sn + y * cs); };
-    auto col = [&](unsigned rgb) { return hex32(rgb, (unsigned)(alpha * 255)); };
-    ImVec2 half[2][N + 1], edge[2 * N];
-    for (int sd = 0; sd < 2; sd++)
-        for (int i = 0; i <= N; i++) {
-            float t = (float)i / N, w = wid * powf(sinf(t * IM_PI), 0.75f) * (1 - 0.25f * t);  // (broad, then a long tip)
-            half[sd][i] = at(t * len, sd ? w : -w);
-        }
-    int k = 0;  // the outline: out along one side and back along the other
-    for (int i = 0; i <= N; i++) edge[k++] = half[0][i];
-    for (int i = N - 1; i >= 1; i--) edge[k++] = half[1][i];
-    dl->AddPolyline(edge, k, col(0x1E4A10), ImDrawFlags_Closed, fmaxf(2.2f, wid * 0.16f));
-    ImVec2 pts[N + 2];
-    unsigned fill[2] = {0x86CC3E, 0x4C9A26};
-    for (int sd = 0; sd < 2; sd++) {
-        int n = 0;
-        pts[n++] = o;
-        for (int i = 1; i < N; i++) pts[n++] = half[sd][i];
-        pts[n++] = at(len, 0);
-        dl->AddConvexPolyFilled(pts, n, col(fill[sd]));
-    }
-    dl->AddLine(o, at(len * 0.92f, 0), col(0x2E6E18), fmaxf(1.2f, wid * 0.09f));
-    for (int i = 1; i <= 3; i++)  // (veins off the rib on the lit half)
-        dl->AddLine(at(len * 0.22f * i, 0), at(len * (0.22f * i + 0.12f), -wid * 0.45f), col(0x5FA830), fmaxf(1.0f, wid * 0.06f));
-}
-
-// A button as a rough wooden plank (user 2026-12-05: a jungle sign - a plank with a barrel at its end, leaves behind)
+// A button: a flat box, its name in the middle (state 0 resting, 1 under the mouse, 2 chosen, 3 chosen with the
+// cursor on it: a gold line round it)
 void plastic_plank(ImDrawList *dl, ImVec2 a, ImVec2 b, float badge, ImFont *font, float fs, const char *text, int state,
                    float alpha, float scale) {
-    float h = b.y - a.y, cy = (a.y + b.y) * 0.5f, x0 = badge > 0 ? a.x + badge * 0.5f : a.x;
-    dl->PushClipRectFullScreen();
-    // leaves behind both ends: out from under the barrel, and up and down off the plank's right end
-    float L = h * 1.05f, W = h * 0.36f;
-    if (badge > 0) {
-        ImVec2 c(a.x + badge * 0.5f, cy);
-        leaf(dl, c, -IM_PI * 0.84f, badge * 0.5f + L * 0.55f, W, alpha);
-        leaf(dl, c, IM_PI * 0.80f, badge * 0.5f + L * 0.45f, W * 0.9f, alpha);
-        leaf(dl, ImVec2(c.x + badge * 0.15f, cy), -IM_PI * 0.62f, badge * 0.5f + L * 0.5f, W, alpha);
-    }
-    leaf(dl, ImVec2(b.x - h * 0.30f, cy), -IM_PI * 0.27f, L, W, alpha);
-    leaf(dl, ImVec2(b.x - h * 0.25f, cy + h * 0.1f), IM_PI * 0.25f, L * 0.9f, W * 0.9f, alpha);
-    // the plank: a lighter wood on the chosen one
-    static const unsigned wood[4] = {0x8A5226, 0xB06A30, 0xC97C36, 0xDE9244};  // (3: chosen, the cursor on it)
-    ImVec4 wc = hex(wood[state], alpha);
-    unsigned hsh = 7;
-    for (const char *c = text; *c; c++) hsh = hsh * 31 + (unsigned char)*c;
-    float seed = 1.0f + (float)(hsh % 97);  // (each name its own notches)
-    plastic_add(dl, ImVec2(x0, a.y), b, 4 * scale, wc, PK_SLAB, (state ? 6.0f : 4.5f) * scale, 0.5f, wc, 0, 0, h * 4,
-                seed);
-    float tx0 = badge > 0 ? a.x + badge * 1.02f : a.x;
-    if (badge > 0) {  // the barrel's end: staves in an iron hoop with rivets, DK on it
-        ImVec2 c(a.x + badge * 0.5f, cy), r(badge * 0.5f, badge * 0.5f);
-        ImVec2 p0(c.x - r.x, c.y - r.y), p1(c.x + r.x, c.y + r.y);
-        plastic_add(dl, p0, p1, badge * 0.5f, hex(0xA9652C, alpha), PK_PILL, 5 * scale, 0.8f, hex(0x8C9298, alpha),
-                    badge * 0.12f, 0.15f, 0, badge * 0.19f);
-        for (int i = 0; i < 8; i++) {
-            float an = (i + 0.5f) * IM_PI / 4, rr = badge * 0.44f;
-            ImVec2 q(c.x + cosf(an) * rr, c.y + sinf(an) * rr);
-            dl->AddCircleFilled(q, badge * 0.04f, hex32(0x3C4046, (unsigned)(alpha * 255)));
-            dl->AddCircleFilled(ImVec2(q.x - badge * 0.01f, q.y - badge * 0.01f), badge * 0.022f,
-                                hex32(0xC9CED4, (unsigned)(alpha * 255)));
-        }
-        float ds = badge * 0.52f;
-        ImVec2 dsz = font->CalcTextSizeA(ds, FLT_MAX, 0, "DK");
-        ImVec2 dp(c.x - dsz.x * 0.5f, c.y - dsz.y * 0.5f - badge * 0.02f);
-        ImU32 dark = hex32(0x3A1606, (unsigned)(alpha * 255));
-        plastic_text(dl, font, ds, dp, dark, dark, "DK", 4.2f * scale, dark);
-        plastic_text(dl, font, ds, dp, hex32(0xFF4630, (unsigned)(alpha * 255)), hex32(0xC8160C, (unsigned)(alpha * 255)),
-                     "DK", 2.4f * scale, hex32(0xFFD23F, (unsigned)(alpha * 255)));
-    }
-    // the name: yellow (pale on a resting plank) in a dark outline, its shadow on the wood
+    (void)badge;
+    const PlasticTheme &t = plastic_theme();
+    ImVec4 c = state >= 2 ? t.tab_sel : state == 1 ? t.tab_hot : t.button;
+    c.w *= alpha;
+    plastic_pill(dl, a, b, 8 * scale, c, 0, 0, scale, state == 3);
     ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, text);
-    ImVec2 tp((tx0 + b.x - ts.x) * 0.5f, cy - ts.y * 0.5f - 1 * scale);
-    unsigned A = (unsigned)(alpha * 255);
-    plastic_text(dl, font, fs, ImVec2(tp.x + 1.5f * scale, tp.y + 2.5f * scale), hex32(0x2A1004, A / 2), hex32(0x2A1004, A / 2),
-                 text, 2.6f * scale, hex32(0x2A1004, A / 2));
-    ImU32 top = state ? hex32(0xFFF06A, A) : hex32(0xF2DEB4, A), bot = state ? hex32(0xF7B000, A) : hex32(0xD6B47C, A);
-    plastic_text(dl, font, fs, tp, top, bot, text, 2.8f * scale, hex32(0x4A2208, A));
-    dl->PopClipRect();
+    ImU32 tc = (t.text_button & 0x00FFFFFFu) | ((ImU32)(alpha * 255) << 24);
+    dl->AddText(font, fs, ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f), tc, text);
 }
 
 void plastic_panel_full(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale) {
-    const PlasticTheme &t = plastic_theme();
-    float off = 60 * scale;  // (the slab's rounded corners and bevel past the screen's edges)
+    (void)scale;
     dl->PushClipRectFullScreen();
-    plastic_add(dl, ImVec2(a.x - off, a.y - off), ImVec2(b.x + off, b.y + off), 26 * scale, t.panel, PK_SLAB, 14 * scale, 0.3f,
-                t.panel2, 0, t.mottle * scale);
+    dl->AddRectFilled(a, b, ImGui::ColorConvertFloat4ToU32(plastic_theme().panel));
     dl->PopClipRect();
 }
 
 void plastic_well(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale) {
-    dl->PushClipRectFullScreen();
-    plastic_add(dl, a, b, 16 * scale, plastic_theme().inset, PK_INSET, 8 * scale, 0);
-    dl->PopClipRect();
+    const PlasticTheme &t = plastic_theme();
+    dl->AddRectFilled(a, b, ImGui::ColorConvertFloat4ToU32(t.inset), 9 * scale);
+    dl->AddRect(a, b, ImGui::ColorConvertFloat4ToU32(t.ring), 9 * scale, 0, fmaxf(scale, 1.0f));
 }
 
 void plastic_progress(ImDrawList *dl, ImVec2 a, ImVec2 b, float frac, float scale) {
     const PlasticTheme &t = plastic_theme();
-    float h = b.y - a.y, in = fmaxf(3 * scale, h * 0.14f);
-    dl->PushClipRectFullScreen();
-    plastic_add(dl, a, b, h * 0.5f, t.inset, PK_INSET, fminf(8 * scale, h * 0.35f), 0);
-    dl->PopClipRect();
-    ImVec2 ia(a.x + in, a.y + in), ib(b.x - in, b.y - in);
-    float w = ib.x - ia.x, ph = ib.y - ia.y;
-    if (w <= ph || ph <= 0) return;
-    float x0 = 0, x1 = frac;
+    float h = b.y - a.y, r = fminf(h * 0.5f, 8 * scale);
+    dl->AddRectFilled(a, b, ImGui::ColorConvertFloat4ToU32(t.row_mark), r);
+    float w = b.x - a.x, x0 = 0, x1 = frac;
     if (frac < 0) {  // (not known: a third of the track sliding across, in and out at the ends)
         float p = fmodf(-frac, 1.0f) * 1.3f - 0.3f;
         x0 = fmaxf(0.0f, p), x1 = fminf(1.0f, p + 0.3f);
     }
     x1 = fminf(fmaxf(x1, 0.0f), 1.0f);
-    if (x1 - x0 <= 0) return;
-    // (at least as long as it is high: a pill shorter than that has no straight part and looks like a dot)
-    float l = ia.x + w * x0, r = fmaxf(ia.x + w * x1, l + ph);
-    if (r > ib.x) l -= r - ib.x, r = ib.x;
-    plastic_pill(dl, ImVec2(l, ia.y), ImVec2(r, ib.y), ph * 0.5f, t.row_sel, 4 * scale, 1.0f, scale, true);
+    if (x1 - x0 > 0) dl->AddRectFilled(ImVec2(a.x + w * x0, a.y), ImVec2(a.x + w * x1, b.y), t.title, r);
+    dl->AddRect(a, b, ImGui::ColorConvertFloat4ToU32(t.ring), r, 0, fmaxf(scale, 1.0f));
 }
 
 void plastic_progress_bar(float frac, ImVec2 size, const char *overlay, float scale) {
@@ -871,9 +738,9 @@ static bool round_button(const char *id, float bx, float scale, bool reset) {
     ImGui::PopStyleColor();
     bool hot = ImGui::IsItemHovered() || (ImGui::IsItemFocused() && GImGui->NavCursorVisible);
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    plastic_pill(dl, p, ImVec2(p.x + bx, p.y + bx), bx * 0.5f, hot ? t.row_sel : t.row, 6 * scale, 1.0f, scale, hot);
+    plastic_pill(dl, p, ImVec2(p.x + bx, p.y + bx), 8 * scale, hot ? t.row_hot : t.row, 0, 0, scale, hot);
     ImU32 col = hot ? t.text_sel : t.text;
-    float m = bx * 0.32f, th = (hot ? 3.0f : 2.6f) * scale * 1.5f, dy = -1 * scale;
+    float m = bx * 0.32f, th = 2.4f * scale, dy = 0;
     if (!reset) {
         dl->AddLine(ImVec2(p.x + m, p.y + m + dy), ImVec2(p.x + bx - m, p.y + bx - m + dy), col, th);
         dl->AddLine(ImVec2(p.x + bx - m, p.y + m + dy), ImVec2(p.x + m, p.y + bx - m + dy), col, th);
@@ -904,11 +771,12 @@ float plastic_corner_clear(float cy, float r) {
 
 // slot 0: the corner itself; each slot further one button (and a gap) to the left
 static bool corner_button(float bx, float scale, int slot, bool reset, bool in_pane = false) {
-    // in the window's top right corner, clear of the frame (its moulding ends 20 px in), and out of the layout: the
+    // in the window's top right corner, on the title's line (the window's padding in), and out of the layout: the
     // line it's on keeps its height
     ImGuiWindow *w = ImGui::GetCurrentWindow();
     ImGuiWindowTempData keep = w->DC;
-    float m = 34 * scale, y = w->Pos.y + m;
+    ImVec2 pad = ImGui::GetStyle().WindowPadding;
+    float m = pad.x, y = w->Pos.y + pad.y + (ImGui::GetFontSize() - bx) * 0.5f;
     if (PLAT_TOUCH) {  // (no frame to clear on a full-screen page: the screen's corner, and a finger's size)
         m = 16 * scale, bx *= 1.35f;  // (m: not under the window's clip, half its padding in)
         y = ImGui::GetMainViewport()->Pos.y + 12 * scale;
@@ -921,7 +789,7 @@ static bool corner_button(float bx, float scale, int slot, bool reset, bool in_p
         if (need > have) x -= need - have;
     }
     if (PLAT_TOUCH && in_pane) g_plastic_pane_close_cy = y + bx * 0.5f, g_plastic_pane_close_frame = ImGui::GetFrameCount();
-    ImGui::SetCursorScreenPos(ImVec2(x - slot * (bx + 12 * scale), y));
+    ImGui::SetCursorScreenPos(ImVec2(x - slot * (bx + 8 * scale), y));
     bool r = round_button(reset ? "##reset" : "##close", bx, scale, reset);
     w->DC.CursorPos = keep.CursorPos, w->DC.CursorPosPrevLine = keep.CursorPosPrevLine;
     w->DC.CursorMaxPos = keep.CursorMaxPos, w->DC.IdealMaxPos = keep.IdealMaxPos;
@@ -935,7 +803,7 @@ bool plastic_close_corner(float bx, float scale) { return corner_button(bx, scal
 bool plastic_close_pane(float bx, float scale) { return corner_button(bx, scale, 0, false, true); }
 
 bool plastic_reset_corner(float bx, float scale) {
-    bool r = corner_button(bx, scale, 1, true);
+    bool r = corner_button(bx, scale, PLAT_TOUCH ? 1 : 0, true);  // (the desktop's Settings windows: no X, Back at the foot)
     if (ImGui::IsItemHovered() || (ImGui::IsItemFocused() && GImGui->NavCursorVisible)) ImGui::SetTooltip("%s", L("Reset to vanilla"));
     return r;
 }
@@ -943,44 +811,24 @@ bool plastic_reset_corner(float bx, float scale) {
 // ---- ImGui's own frames and windows as pieces (third_party/imgui: GImGuiLasFrameHook, called from RenderFrame and
 // a window's background)
 static bool g_widgets;
-extern ImU32 GImGuiLasButtonText;
 static bool frame_hook(ImDrawList *dl, const ImVec2 &a, const ImVec2 &b, ImU32 col, float rounding, int what, int flags) {
     if (!g_widgets) return false;
     ImGuiContext &g = *GImGui;
-    const PlasticTheme &t = plastic_theme();
     float scale = g.Style.ScrollbarSize / 18.0f;  // (the style is scaled to the window: menu.mm)
     if (what == 1) {  // a window's background: top-level windows and popups get the panel; child windows stay clear
         if ((flags & ImGuiWindowFlags_ChildWindow) && !(flags & ImGuiWindowFlags_Popup)) return false;
         if (flags & ImGuiWindowFlags_Tooltip) return false;
-        plastic_panel(dl, a, b, scale);
+        plastic_panel(dl, a, b, scale, (flags & ImGuiWindowFlags_Popup) != 0);
         return true;
     }
-    auto is = [&](ImGuiCol c) { return col == ImGui::GetColorU32(c); };
+    // buttons, headers, fields: ImGui's own, in the style's colours (menu.mm style_menu); the one the controller's
+    // cursor is on (or a field being typed in) gets the selection's gold line round it. The style's NavCursor is clear:
+    // the rows and tabs draw their own.
     bool focus = g.NavId && g.LastItemData.ID == g.NavId && g.NavCursorVisible;
-    float h = b.y - a.y, r = fminf(rounding > 0 ? rounding * 1.25f : 10 * scale, h * 0.5f);
-    if (is(ImGuiCol_Button) || is(ImGuiCol_ButtonHovered) || is(ImGuiCol_ButtonActive)) {
-        bool hot = !is(ImGuiCol_Button) || focus;
-        ImVec4 c = hot ? t.row_hot : t.row;
-        c.w *= ImGui::ColorConvertU32ToFloat4(col).w;  // (disabled: faded)
-        if (hot) GImGuiLasButtonText = t.text_sel;  // (its label, drawn next: light on the dark piece)
-        plastic_pill(dl, ImVec2(a.x + 1, a.y + 1), ImVec2(b.x - 1, b.y - 2 * scale), r, c, (hot ? 6 : 4.5f) * scale,
-                     hot ? 1.0f : 0.7f, scale, hot);
-        return true;
-    }
-    if (is(ImGuiCol_Header) || is(ImGuiCol_HeaderHovered) || is(ImGuiCol_HeaderActive)) {
-        bool hot = !is(ImGuiCol_Header) || focus;
-        plastic_pill(dl, a, b, r, hot ? t.row_mark : t.row, 3.5f * scale, 0.6f, scale, hot);  // (deep ochre: cream text stays)
-        return true;
-    }
-    if (is(ImGuiCol_FrameBg) || is(ImGuiCol_FrameBgHovered) || is(ImGuiCol_FrameBgActive)) {
-        ImVec4 c = t.inset;
-        c.w *= ImGui::ColorConvertU32ToFloat4(col).w;
-        plastic_add(dl, a, b, fminf(r, 12 * scale), c, PK_INSET, fminf(6 * scale, h * 0.3f), 0);
-        if (focus || g.LastItemData.ID == g.ActiveId)  // (the text field being typed in / under the cursor)
-            dl->AddRect(a, b, ImGui::ColorConvertFloat4ToU32(t.row_sel), fminf(r, 12 * scale), 0, 2.5f * scale);
-        return true;
-    }
-    return false;
+    if (!focus && !(g.ActiveId && g.LastItemData.ID == g.ActiveId && g.InputTextState.ID == g.ActiveId)) return false;
+    dl->AddRectFilled(a, b, col, rounding);
+    dl->AddRect(a, b, ImGui::ColorConvertFloat4ToU32(plastic_theme().ring_sel), rounding, 0, fmaxf(2 * scale, 1.0f));
+    return true;
 }
 extern bool (*GImGuiLasFrameHook)(ImDrawList *, const ImVec2 &, const ImVec2 &, ImU32, float, int, int);
 void plastic_widgets(bool on) {
