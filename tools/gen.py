@@ -454,9 +454,11 @@ class Module:
             if a in HOOKS:  # hook site (tools/patches.py HOOKS): the runtime decides, the instruction stays as it is
                 flush()
                 word, targets, _ = HOOKS[a]
+                words = word if isinstance(word, tuple) else (word,)  # (one per game version, where they differ)
                 w = struct.unpack_from('<I', self.nso.image, a - self.base)[0]
-                if w != word:
-                    raise ValueError(f'hook {a:#x}: instruction {w:#010x}, expected {word:#010x}')
+                if w not in words:
+                    raise ValueError(f'hook {a:#x}: instruction {w:#010x}, expected ' +
+                                     ' or '.join(f'{x:#010x}' for x in words))
                 own = ' '.join(self.render_single(ins, a, jump, refs))
                 jumps = ' '.join(f'else if (h_ == {k + 2}) goto L_{t:x};' for k, t in enumerate(targets))
                 out.append(f'    {{ int h_ = rt_hook(c, {gaddr(a)}); if (h_ == 0) {{ {own} }} {jumps} }}'

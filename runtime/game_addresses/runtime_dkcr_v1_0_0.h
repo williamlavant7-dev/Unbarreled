@@ -113,3 +113,7 @@ GA_ADDR(AREA_NODE_SET_HIDDEN,             0x7002720e20)
 GA_ADDR(AREA_PATH_LOCKED,                 0x30)
 GA_ADDR(AREA_PATH_PADLOCKED,              0x31)
 GA_ADDR(AREA_PATH_UNLOCK,                 0x7002722f90)
+// DKCR: Unity's Camera: see runtime_dkcr.h
+GA_ADDR(CAMERA_RESET_ASPECT,              0x700096268c)
+GA_ADDR(CAMERA_ASPECT,                    0x4f0)
+GA_ADDR(CAMERA_ASPECT_AUTO,               0x522)

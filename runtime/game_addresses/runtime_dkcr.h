@@ -124,3 +124,9 @@ GA_ADDR(AREA_NODE_SET_HIDDEN,             0x7002ba62c0)
 GA_ADDR(AREA_PATH_LOCKED,                 0x30)
 GA_ADDR(AREA_PATH_PADLOCKED,              0x31)
 GA_ADDR(AREA_PATH_UNLOCK,                 0x7002ba84d0)
+// DKCR: Unity's Camera (runtime/hle/hooks.c): ResetAspect (the aspect from its target and viewport, what Unity does
+// when the window changes size), the aspect, and whether the aspect is automatic (ResetAspect sets it, a script
+// setting camera.aspect clears it).
+GA_ADDR(CAMERA_RESET_ASPECT,              0x7000b9afc4)
+GA_ADDR(CAMERA_ASPECT,                    0x4e0)
+GA_ADDR(CAMERA_ASPECT_AUTO,               0x512)

@@ -1131,11 +1131,43 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     g_shape = shape;
 }
 
-// The aspect Unity's cameras are given (tools/patches_dkcr.py: every write of Camera+0x4e0): 16:9 times the picture's
-// shape, so a wider picture shows more to the sides instead of stretching. Other aspects (a camera drawing into a
-// texture of its own shape) are left alone, and so is an aspect already widened.
+// The aspect Unity's cameras are given (tools/patches_dkcr.py: every write of Camera+0x4e0, and the game's own 16:9
+// projections): 16:9 times the picture's shape, so a wider picture shows more to the sides instead of stretching.
+// Other aspects (a camera drawing into a texture of its own shape) are left alone, and so is an aspect already widened.
+static float widen(float aspect, double shape) {
+    return shape <= 0 || fabsf(aspect - 16.0f / 9.0f) > 0.01f ? aspect : (float)(aspect * shape);
+}
+
+// The last few 16:9 aspects given, each with what it was given for (packed: in << 32 | out), so a camera still
+// holding one from an earlier shape can be told from one of its own shape (rt_dkcr_aspect_stale)
+static _Atomic uint64_t g_given[8];
+static _Atomic unsigned g_given_next;
+
 float rt_dkcr_aspect(float aspect) {
-    double shape = g_shape;
-    if (shape <= 0 || fabsf(aspect - 16.0f / 9.0f) > 0.01f) return aspect;
-    return (float)(aspect * shape);
+    float r = widen(aspect, g_shape);
+    if (fabsf(aspect - 16.0f / 9.0f) <= 0.01f) {
+        uint32_t in, out;
+        memcpy(&in, &aspect, 4);
+        memcpy(&out, &r, 4);
+        uint64_t e = (uint64_t)in << 32 | out;
+        for (int i = 0; i < 8; i++)
+            if (g_given[i] == e) return r;
+        g_given[g_given_next++ % 8] = e;
+    }
+    return r;
+}
+
+// Whether a camera's aspect is one given for another shape than the picture's now (runtime/hle/hooks.c resets it)
+bool rt_dkcr_aspect_stale(float aspect) {
+    uint32_t out;
+    memcpy(&out, &aspect, 4);
+    for (int i = 0; i < 8; i++) {
+        uint64_t e = g_given[i];
+        if (!e || (uint32_t)e != out) continue;
+        uint32_t u = (uint32_t)(e >> 32);
+        float in;
+        memcpy(&in, &u, 4);
+        return widen(in, g_shape) != aspect;
+    }
+    return false;
 }

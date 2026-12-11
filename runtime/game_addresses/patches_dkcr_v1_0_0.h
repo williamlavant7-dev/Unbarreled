@@ -155,9 +155,20 @@ GA_ADDR(CAMERA_ASPECT_SITES_1,            0x7000966324)
 GA_ADDR(CAMERA_ASPECT_SITES_2,            0x7000992564)
 GA_ADDR(CAMERA_ASPECT_SITES_3,            0x7000992bc0)
 GA_ADDR(CAMERA_ASPECT_SITES_4,            0x70015da424)
+// DKCR: the 16:9 aspect the game builds its own projections with (Matrix4x4.Perspective, not the camera's aspect):
+// mov + movk in dk3ds EmitterController.UpdateProjectionMatrix, CustomProjection, MaterialProjection (1.1.0 only),
+// mrModelObject and ShadowBlob .UpdateProjection (tools/patches_dkcr.py)
+GA_ADDR(PROJECTION_ASPECT_SITES_0,        0x7001f9dd80)
+GA_ADDR(PROJECTION_ASPECT_SITES_1,        0x700232904c)
+GA_ADDR(PROJECTION_ASPECT_SITES_2,        0x0)
+GA_ADDR(PROJECTION_ASPECT_SITES_3,        0x70028347a0)
+GA_ADDR(PROJECTION_ASPECT_SITES_4,        0x700284015c)
 // DKCR: dk3ds.Main.Update's first instruction, once a frame on the game's main thread: the cheats (tools/patches_dkcr.py
 // HOOKS, runtime/hle/cheats.c)
 GA_ADDR(MAIN_UPDATE_SITE,                 0x70024ea790)
+// DKCR: Unity's Camera::GetProjectionMatrix (native), its first instruction: a camera whose aspect is from an
+// earlier picture shape gets a new one first (tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
+GA_ADDR(CAMERA_PROJECTION_SITE,           0x7000965e1c)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s, _14 and _15 1/30 s (the game's 30 Hz mode); 1.0.0 has no Turbo mode (_16.._26) and loads
 // _4 itself (no FRAME_HZ_SITE)
