@@ -5,7 +5,11 @@
 //   1 Game Boy: the original's four greens (#0F380F #306230 #8BAC0F #9BBC0F), chosen by luminance
 //   2 Game Boy Color: more saturated and a little brighter, 6 levels a channel (its 15-bit colours, posterised)
 //   3 Grayscale: luminance only, no tint, contrast raised a little (a gentle S-curve)
+// Then Video > Brightness (pf.w: 0 none): a gamma curve on the encoded colour, so black stays black and white white,
+// the mid-tones raised or lowered - 150% lifts 50% grey to 61%, 50% lowers it to 38%. (HDR: the highlights past
+// white, above 1 here, kept as they are.)
 #pragma once
+#include <math.h>
 #include "../settings.h"
 
 enum { SCREEN_FILTER_OFF, SCREEN_FILTER_GB, SCREEN_FILTER_GBC, SCREEN_FILTER_GRAY };
@@ -13,7 +17,9 @@ enum { SCREEN_FILTER_OFF, SCREEN_FILTER_GB, SCREEN_FILTER_GBC, SCREEN_FILTER_GRA
 // pf for the present shader (x: the mode)
 static inline void screen_filter_params(float pf[4]) {
     pf[0] = (float)g_settings.screen_filter;
-    pf[1] = pf[2] = pf[3] = 0;
+    pf[1] = pf[2] = 0;
+    int b = g_settings.brightness;
+    pf[3] = b >= 50 && b <= 150 && b != 100 ? exp2f(-(b - 100) / 100.0f) : 0;  // (the curve's exponent)
 }
 
 #define SCREEN_FILTER_SRC(V3)                                                                                          \
@@ -30,4 +36,5 @@ static inline void screen_filter_params(float pf[4]) {
     "      l = clamp((l - 0.5) * 1.2 + 0.5, 0.0, 1.0);\n"                                                              \
     "      c = " V3 "(l * l * (3.0 - 2.0 * l) * 0.35 + l * 0.65);\n"                                                   \
     "    }\n"                                                                                                          \
-    "  }\n"
+    "  }\n"                                                                                                            \
+    "  if (pf.w > 0.0) c = mix(pow(clamp(c, 0.0, 1.0), " V3 "(pf.w)), c, step(" V3 "(1.0), c));\n"

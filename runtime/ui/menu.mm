@@ -799,6 +799,19 @@ static void tab_display(void) {
         opt_child_end();
     }
 #endif
+    {   // the game picture's brightness (screen_filter.h: a gamma curve in the present, our menus left as they are)
+        static char pct[11][8];
+        static const char *names[11];
+        if (!names[0])
+            for (int i = 0; i < 11; i++) snprintf(pct[i], sizeof pct[i], "%d%%", 50 + i * 10), names[i] = pct[i];
+        int bi = (g_settings.brightness - 50 + 5) / 10;
+        bi = bi < 0 ? 0 : bi > 10 ? 10 : bi;
+        preview_text(LN("Configure how bright the game's picture is."), NULL);
+        if (opt_preview("Brightness", &bi, names, 11, 5,
+                        "How bright the game's picture is. Higher lifts dark areas, lower deepens them. Black and "
+                        "white stay as they are.", false))
+            g_settings.brightness = 50 + bi * 10;
+    }
     {   // on / off, and its corner under it (user 2026-11-12): show_fps is the corner shown (or off), fps_corner the one
         // it comes back to
         static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
