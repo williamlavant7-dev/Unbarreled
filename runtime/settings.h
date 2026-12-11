@@ -17,7 +17,9 @@ enum { AA_OFF = 0, AA_SMAA = 1 };
 enum { SHADOW_OFF = 0, SHADOW_HALF, SHADOW_DEFAULT, SHADOW_2X, SHADOW_3X, SHADOW_4X };
 enum { FPS_TARGET_60 = 0, FPS_TARGET_30 = 1 };  // Dynamic resolution's FPS target (output_scale.c)
 enum { AO_SWITCH = 0, AO_HIGH = 1, AO_OFF = 2 };  // the game's ambient occlusion: the Switch's size, up to twice it (output_scale_ao), or none
-enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTATION = 3 };
+// (in menu order; Xbox 360, PlayStation 4 and 3: the buttons in those controllers' colours, runtime/nvn/texpatch.c)
+enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO, PROMPTS_XBOX, PROMPTS_XBOX360, PROMPTS_PLAYSTATION, PROMPTS_PS4, PROMPTS_PS3,
+       N_PROMPTS };
 // System language served to the game (runtime/services/am.c GetDesiredLanguage, services/hid_set.c GetLanguageCode):
 // the game picks its text language from it, as it would from the Switch's own system setting, and the menus follow it
 // too (runtime/ui/i18n.mm). LANG_AUTO follows the host's language (macOS / Windows: the user's preferred languages;

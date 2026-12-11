@@ -17,6 +17,9 @@
 // glyph names the controller button now driving it. Defaults: Switch A (east) = Xbox B / circle, B (south) = Xbox A /
 // cross, X (north) = Y / triangle, Y (west) = X / square; L / R = LB / RB, L1 / R1; ZL / ZR = LT / RT, L2 / R2;
 // Plus / Minus = Menu / View, Options / Create. Stick, d-pad and SL / SR glyphs stay.
+// Xbox 360, PlayStation 4 and PlayStation 3 are those controllers' looks: the face buttons in their colours (the 360's
+// coloured buttons with white letters, the PlayStation pads' black buttons with coloured symbols), Start / Back as
+// arrows on the 360, Start / Select as a triangle and a bar on the PS3.
 #include "texpatch.h"
 
 #include <math.h>
@@ -39,7 +42,9 @@
 #include "../../third_party/imgui/imstb_truetype.h"
 
 enum { R_A = 1, R_B, R_X, R_Y, R_L, R_R, R_ZL, R_ZR, R_PLUS, R_MINUS };
-enum { STYLE_NINTENDO, STYLE_XBOX, STYLE_PS };
+enum { STYLE_NINTENDO, STYLE_XBOX, STYLE_PS, STYLE_X360, STYLE_PS4, STYLE_PS3 };
+static bool is_xbox(int style) { return style == STYLE_XBOX || style == STYLE_X360; }
+static bool is_ps(int style) { return style == STYLE_PS || style == STYLE_PS4 || style == STYLE_PS3; }
 // labels: R_A..R_MINUS = the button that role is on by default; or these
 enum { L_LS = 32, L_RS, L_DUP, L_DDOWN, L_DLEFT, L_DRIGHT, L_OTHER };
 
@@ -109,19 +114,24 @@ int texpatch_marker(const NvnTexture *t) {
 }
 
 static int prompt_style(void) {
-    // LARECOMP_PROMPTS=nintendo|xbox|playstation: test override, until frame LARECOMP_PROMPTS_UNTIL (then the setting)
+    // LARECOMP_PROMPTS=nintendo|xbox|xbox360|playstation|ps4|ps3: test override, until frame LARECOMP_PROMPTS_UNTIL (then
+    // the setting)
     static int env = -2;
     static long until;
     if (env == -2) {
         const char *e = getenv("LARECOMP_PROMPTS");
-        env = !e ? -1 : !strcmp(e, "xbox") ? PROMPTS_XBOX : !strcmp(e, "playstation") ? PROMPTS_PLAYSTATION :
+        env = !e ? -1 : !strcmp(e, "xbox") ? PROMPTS_XBOX : !strcmp(e, "xbox360") ? PROMPTS_XBOX360 :
+              !strcmp(e, "playstation") ? PROMPTS_PLAYSTATION : !strcmp(e, "ps4") ? PROMPTS_PS4 : !strcmp(e, "ps3") ? PROMPTS_PS3 :
               !strcmp(e, "nintendo") ? PROMPTS_NINTENDO : PROMPTS_AUTO;
         until = getenv("LARECOMP_PROMPTS_UNTIL") ? atol(getenv("LARECOMP_PROMPTS_UNTIL")) : -1;
     }
     extern uint64_t renderer_present_count(void);
     int p = env >= 0 && (until < 0 || (long)renderer_present_count() < until) ? env : g_settings.prompts;
     if (p == PROMPTS_XBOX) return STYLE_XBOX;
+    if (p == PROMPTS_XBOX360) return STYLE_X360;
     if (p == PROMPTS_PLAYSTATION) return STYLE_PS;
+    if (p == PROMPTS_PS4) return STYLE_PS4;
+    if (p == PROMPTS_PS3) return STYLE_PS3;
     if (p == PROMPTS_NINTENDO) return STYLE_NINTENDO;
 #if PLAT_TOUCH
     // (Auto: while the on-screen controls are up the player presses those - Switch letters - not the controller's)
@@ -170,7 +180,7 @@ static uint32_t labels_hash(void) {
 static bool restyled(int role, int style) { return style != STYLE_NINTENDO || prompt_label(role) != role; }
 
 uint32_t texpatch_generation(void) {  // (a rebind re-uploads the sheets, like a style change)
-    return 1 + (uint32_t)prompt_style() + (labels_hash() << 2);
+    return 1 + (uint32_t)prompt_style() + (labels_hash() << 3);
 }
 
 // ------------------------------------------------------------------ block encoders (BC3, ASTC 4x4)
@@ -330,6 +340,24 @@ static void draw_rect(float *cv, float x0, float y0, float x1, float y1, float t
     draw_segs(cv, s, 4, th / 2);
 }
 
+static void draw_tri(float *cv, float ax, float ay, float bx, float by, float cx, float cy) {  // filled
+    const float p[3][2] = {{ax, ay}, {bx, by}, {cx, cy}};
+    bool ccw = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0;
+    for (int y = 0; y < CV; y++)
+        for (int x = 0; x < CV; x++) {
+            float d = 1e9f;  // (how far inside the nearest edge)
+            for (int i = 0; i < 3; i++) {
+                const float *a = p[i], *b = p[(i + 1) % 3];
+                float ex = b[0] - a[0], ey = b[1] - a[1];
+                float e = ((x + 0.5f - a[0]) * ey - (y + 0.5f - a[1]) * ex) / hypotf(ex, ey);
+                if (ccw) e = -e;
+                if (e < d) d = e;
+            }
+            float a = sat(d + 0.5f);
+            if (a > cv[y * CV + x]) cv[y * CV + x] = a;
+        }
+}
+
 static bool draw_text(float *cv, const char *text) {
     if (!g_font_ok) return false;
     float sc = stbtt_ScaleForPixelHeight(&g_font, 200);
@@ -359,7 +387,7 @@ static bool draw_text(float *cv, const char *text) {
 // height).
 static bool draw_label(int role, int style, float *cv, bool *symbol) {
     memset(cv, 0, sizeof(float) * CV * CV);
-    *symbol = role == R_PLUS || role == R_MINUS || (style == STYLE_PS && role <= R_Y) || role >= L_DUP;
+    *symbol = role == R_PLUS || role == R_MINUS || (is_ps(style) && role <= R_Y) || role >= L_DUP;
     if (role >= L_DUP && role <= L_DRIGHT) {  // d-pad: an arrow (drawn pointing up, then turned)
         static const float up[3][4] = {{128, 228, 128, 40}, {128, 34, 46, 116}, {128, 34, 210, 116}};
         Seg s[3];
@@ -378,7 +406,7 @@ static bool draw_label(int role, int style, float *cv, bool *symbol) {
     }
     if (role == L_OTHER) { draw_ring(cv, 128, 128, 40, 80); return true; }  // a paddle / extra button: a dot
     if (role == L_LS || role == L_RS)
-        return draw_text(cv, style == STYLE_PS ? (role == L_LS ? "L3" : "R3") : (role == L_LS ? "LS" : "RS"));
+        return draw_text(cv, is_ps(style) ? (role == L_LS ? "L3" : "R3") : (role == L_LS ? "LS" : "RS"));
     if (style == STYLE_NINTENDO && role == R_PLUS) {
         Seg s[2] = {{128, 40, 128, 216}, {40, 128, 216, 128}};
         draw_segs(cv, s, 2, 18);
@@ -389,13 +417,26 @@ static bool draw_label(int role, int style, float *cv, bool *symbol) {
         draw_segs(cv, s, 1, 18);
         return true;
     }
+    if ((style == STYLE_X360 || style == STYLE_PS3) && role == R_PLUS) {  // Start: an arrow to the right
+        draw_tri(cv, 78, 46, 78, 210, 214, 128);
+        return true;
+    }
+    if (style == STYLE_X360 && role == R_MINUS) {  // Back: an arrow to the left
+        draw_tri(cv, 178, 46, 178, 210, 42, 128);
+        return true;
+    }
+    if (style == STYLE_PS3 && role == R_MINUS) {  // Select: a bar
+        Seg s[1] = {{72, 128, 184, 128}};
+        draw_segs(cv, s, 1, 34);
+        return true;
+    }
     if (role == R_PLUS) {  // Menu / Options: three bars
         Seg s[3] = {{48, 64, 208, 64}, {48, 128, 208, 128}, {48, 192, 208, 192}};
         draw_segs(cv, s, 3, 15);
         return true;
     }
     if (role == R_MINUS) {
-        if (style == STYLE_XBOX) {  // View: two overlapping windows
+        if (is_xbox(style)) {  // View: two overlapping windows
             draw_rect(cv, 92, 40, 220, 140, 22);
             for (int y = 104; y < 228; y++) for (int x = 24; x < 164; x++) cv[y * CV + x] = 0;  // (front window hides the back)
             draw_rect(cv, 36, 116, 152, 216, 22);
@@ -407,7 +448,7 @@ static bool draw_label(int role, int style, float *cv, bool *symbol) {
         }
         return true;
     }
-    if (style == STYLE_PS && role <= R_Y) {
+    if (is_ps(style) && role <= R_Y) {
         if (role == R_A) draw_ring(cv, 128, 128, 96, 26);  // east: circle
         else if (role == R_B) { Seg s[2] = {{44, 44, 212, 212}, {212, 44, 44, 212}}; draw_segs(cv, s, 2, 14); }  // south: cross
         else if (role == R_X) { Seg s[3] = {{128, 30, 226, 200}, {226, 200, 30, 200}, {30, 200, 128, 30}}; draw_segs(cv, s, 3, 13); }  // north: triangle
@@ -418,10 +459,25 @@ static bool draw_label(int role, int style, float *cv, bool *symbol) {
     static const char *const ps[] = {"", "", "", "", "", "L1", "R1", "L2", "R2"};
     static const char *const nin[] = {"", "A", "B", "X", "Y", "L", "R", "ZL", "ZR"};
     if (role > R_ZR) return false;
-    return draw_text(cv, style == STYLE_XBOX ? xbox[role] : style == STYLE_PS ? ps[role] : nin[role]);
+    return draw_text(cv, is_xbox(style) ? xbox[role] : is_ps(style) ? ps[role] : nin[role]);
 }
 
 static int luma(const uint8_t *p) { return (p[0] * 3 + p[1] * 6 + p[2]) / 10; }
+
+// The face buttons of the Xbox 360 and PlayStation looks, in their controllers' colours: the button's face and its new
+// label. The other glyphs keep the game's white buttons.
+static bool face_colours(int label, int style, uint8_t face[3], uint8_t ink[3]) {
+    if (label < R_A || label > R_Y || (style != STYLE_X360 && style != STYLE_PS4 && style != STYLE_PS3)) return false;
+    // (by position: R_A east, R_B south, R_X north, R_Y west)
+    static const uint8_t x360[5][3] = {{0}, {214, 38, 38} /* B */, {96, 178, 48} /* A */, {240, 178, 0} /* Y */,
+                                       {26, 110, 210} /* X */};
+    static const uint8_t ps[5][3] = {{0}, {255, 102, 102} /* circle */, {124, 178, 232} /* cross */,
+                                     {64, 226, 160} /* triangle */, {255, 105, 248} /* square */};
+    static const uint8_t white[3] = {250, 250, 250}, black[3] = {34, 34, 38};
+    memcpy(face, style == STYLE_X360 ? x360[label] : black, 3);
+    memcpy(ink, style == STYLE_X360 ? white : ps[label], 3);
+    return true;
+}
 
 // Relabel one glyph of the sheet image (W wide, RGBA8, stored upside down): g's face box, widened by a margin so the
 // face doesn't touch the edge. The face (F) is the largest light area inside not touching the edge; the label (Lb) is
@@ -531,6 +587,26 @@ static void relabel(uint8_t *img, int W, int H, const Glyph *g, int div, int sty
                 }
             }
         }
+    uint8_t face[3], ink[3];
+    if (face_colours(prompt_label(g->role), style, face, ink)) {
+        // the face and its edge into the ring (anti-aliased) take the colour at their own brightness, so the game's
+        // shading and the darker pressed look stay
+        int F = div == 1 ? 2 : 1;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                bool near = false;
+                for (int dy = -F; dy <= F && !near; dy++)
+                    for (int dx = -F; dx <= F && !near; dx++) {
+                        int xx = x + dx, yy = y + dy;
+                        near = xx >= 0 && yy >= 0 && xx < w && yy < h && S[yy * w + xx];
+                    }
+                if (!near) continue;
+                uint8_t *p = px + (y * w + x) * 4;
+                float t = luma(p) / 255.0f;
+                for (int k = 0; k < 3; k++) p[k] = (uint8_t)lroundf(face[k] * t);
+            }
+        for (int k = 0; k < 3; k++) lab[k] = ink[k];
+    }
     {
         bool symbol;
         int role = g->role;
@@ -630,7 +706,7 @@ void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h
             nd++;
         }
     static int nlog;
-    if (nlog++ < 16) LOG("[texpatch] %s: prompts redrawn (%s style, %d blocks)\n", s->name,
-                         style == STYLE_XBOX ? "Xbox" : style == STYLE_PS ? "PlayStation" : "Nintendo", nd);
+    static const char *const names[] = {"Nintendo", "Xbox", "PlayStation", "Xbox 360", "PlayStation 4", "PlayStation 3"};
+    if (nlog++ < 16) LOG("[texpatch] %s: prompts redrawn (%s style, %d blocks)\n", s->name, names[style], nd);
     free(lin), free(img), free(dirty);
 }

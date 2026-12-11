@@ -423,8 +423,8 @@ int input_pad_family(void) {
 int input_menu_family(SDL_JoystickID which) {
     switch (g_settings.prompts) {
     case PROMPTS_NINTENDO: return 0;
-    case PROMPTS_XBOX: return 1;
-    case PROMPTS_PLAYSTATION: return 2;
+    case PROMPTS_XBOX: case PROMPTS_XBOX360: return 1;
+    case PROMPTS_PLAYSTATION: case PROMPTS_PS4: case PROMPTS_PS3: return 2;
     default: break;
     }
     if (getenv("LARECOMP_PAD_TYPE")) return input_pad_family();
