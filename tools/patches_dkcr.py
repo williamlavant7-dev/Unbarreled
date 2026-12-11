@@ -30,9 +30,36 @@ def _camera_aspect(gen, a):
             f'  /* {a:#x}: str s{t}, [x{n}, #{off:#x}] (camera aspect) */')
 
 
+# The game also builds projections of its own with a fixed 16:9 aspect (Matrix4x4.Perspective, mov + movk): the
+# models (DK, the enemies), their blob shadows, particle emitters and projected materials are drawn with them. With a
+# widened camera they would land up to twice as far from the middle as the world they stand on (DK standing in the
+# air beside a block, #33), so they get the camera's aspect too.
+PROJECTION_ASPECT_SITES = [s for s in (getattr(A, f'PROJECTION_ASPECT_SITES_{i}') for i in range(5)) if s]
+
+
+def _projection_aspect(gen, a):
+    lo, hi = struct.unpack_from('<2I', gen.nso.image, a - gen.base)
+    r = lo & 31
+    # mov wR, #0x8e39; movk wR, #0x3fe3, lsl #16: 16:9
+    assert lo == 0x5291c720 | r and hi == 0x72a7fc60 | r, (hex(lo), hex(hi))
+    return (f'{{ extern float rt_dkcr_aspect(float); float f = rt_dkcr_aspect(16.0f / 9.0f); uint32_t u; '
+            f'memcpy(&u, &f, 4); c->x[{r}] = u; }}  /* {a:#x}: mov w{r}, #0x3fe38e39 (16:9, a projection\'s aspect) */')
+
+
+def _projection_aspect_hi(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert (w & 0xffffffe0) == 0x72a7fc60, hex(w)
+    return f'/* {a:#x}: movk w{w & 31}, #0x3fe3, lsl #16 (the aspect: loaded whole by the mov before) */'
+
+
 PATCHES = {a: _camera_aspect for a in CAMERA_ASPECT_SITES}
+for _a in PROJECTION_ASPECT_SITES:
+    PATCHES[_a] = _projection_aspect
+    PATCHES[_a + 4] = _projection_aspect_hi
 HOOKS = {
     A.MAIN_UPDATE_SITE: (0xfc1a0fe8, (), 'str d8, [sp, #-0x60]!: dk3ds.Main.Update, the cheats once a frame'),
+    A.CAMERA_PROJECTION_SITE: ((0xfc1b0fec, 0xd10143ff), (), 'str d12, [sp, #-0x50]! (1.1.0), sub sp, sp, #0x50 '
+                               '(1.0.0): Camera::GetProjectionMatrix, the aspect after the picture changes shape'),
 }
 
 
