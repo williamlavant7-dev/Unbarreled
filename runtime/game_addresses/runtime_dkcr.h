@@ -88,7 +88,7 @@ GA_ADDR(DELEGATE_JOB_VTABLE_BASE,         0x0)
 // static fields. In those: g_invincibility_hack, g_infinite_crash_guard and sUnlockAllForCheater (the developers'
 // switches: a hit takes no hearts, a crash guard is always there, every extra is unlocked) and
 // gpGameState (a GameStateProfileData). That one's mPlayerState (a CPlayerState), and in it the int arrays
-// mInventoryCount and mInventoryCapacity (by NPlayerState.EItemType).
+// mInventoryCount, mInventorySave (the kept copy a level starts from) and mInventoryCapacity (by NPlayerState.EItemType).
 GA_ADDR(GLOBALS_CLASS_SLOT,               0x700695b2c0)
 GA_ADDR(CLASS_CCTOR_DONE,                 0xe4)
 GA_ADDR(CLASS_STATICS,                    0xb8)
@@ -98,6 +98,7 @@ GA_ADDR(GLOBALS_UNLOCK_EXTRAS,            0x5c0)
 GA_ADDR(GLOBALS_PROFILE,                  0xa68)
 GA_ADDR(PROFILE_PLAYER_STATE,             0x80)
 GA_ADDR(PLAYER_INV_COUNT,                 0x10)
+GA_ADDR(PLAYER_INV_KEPT,                  0x18)
 GA_ADDR(PLAYER_INV_CAPACITY,              0x20)
 // UnityEngine.Time get_timeScale / set_timeScale (the game speed cheat)
 GA_ADDR(TIME_GET_SCALE,                   0x700504e320)

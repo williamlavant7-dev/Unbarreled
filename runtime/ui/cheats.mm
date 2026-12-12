@@ -7,6 +7,7 @@
 extern "C" {
 #include "../settings.h"
 extern bool g_cheat_unlock_mirror;  // runtime/hle/cheats.c
+extern bool g_cheat_give_orbs;
 }
 
 extern "C" void cheats_draw(float scale) {
@@ -35,5 +36,7 @@ extern "C" void cheats_draw(float scale) {
                "Every world and level on the map is open, secret ones too, with the paths to them.");
     if (opt_button("Unlock Mirror Mode", "Levels you've beaten offer Mirror Mode. This is saved."))
         g_cheat_unlock_mirror = true;
+    if (opt_button("Give all Rare Orbs", "All 8 Rare Orbs, so the Golden Temple opens. This is saved."))
+        g_cheat_give_orbs = true;
     opt_end();
 }
