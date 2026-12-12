@@ -1076,6 +1076,9 @@ static void tab_audio(void) {
         g_settings.volume = pct / 100.0f;
     opt_choice("Output", &g_settings.audio_out, g_audio_outs, N_AUDIO_OUTS, AUDIO_OUT_STEREO,
                "Stereo for speakers and headphones. 5.1 spreads the game's stereo sound over all six speakers of a 5.1 system.");
+    opt_toggle("Low latency", &g_settings.audio_low_latency, false,
+               "Less delay between the game and its sound. Turn it off if the sound crackles. Changes the next time "
+               "the game starts.");
     opt_toggle("Movie audio", &g_settings.movie_audio, true,
                "Sound in the opening and ending movies. Changes the next time a movie plays.");
     // (no Enable reverb: it switched the audio renderer's reverb, and DKCR never opens the renderer - its own echo is

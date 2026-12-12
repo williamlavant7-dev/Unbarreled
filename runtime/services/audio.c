@@ -1202,6 +1202,9 @@ static void upmix_51(AudioOut *a, const int16_t *in, float *out, uint64_t frames
 static void audout_open_stream(AudioOut *a) {
     a->out_ch = audout_out_ch(a);
     if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
+    // Audio > Low latency: ask for a 256-frame device buffer (WASAPI's shared mode gives 10 ms, 480 frames, at
+    // least). Read when the device opens, the first output of the boot: the setting changes the next start.
+    if (g_settings.audio_low_latency) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
     SDL_AudioSpec spec = {a->out_ch == (int)a->channels ? SDL_AUDIO_S16 : SDL_AUDIO_F32, a->out_ch, (int)a->rate};
     a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
@@ -1210,7 +1213,7 @@ static void audout_open_stream(AudioOut *a) {
     if (!audio_paused()) SDL_ResumeAudioStreamDevice(a->stream);
 }
 
-// What the stream holds ahead of the device, in bytes of what it's given: 2 device periods.
+// What the stream holds ahead of the device, in bytes of what it's given: 2 device periods (Audio > Low latency: 1).
 static int audout_target(AudioOut *a) {
     if (!a->stream) return 0;
     SDL_AudioSpec dev;
@@ -1218,7 +1221,7 @@ static int audout_target(AudioOut *a) {
     if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a->stream), &dev, &dev_frames) || dev_frames <= 0)
         dev_frames = 1024;
     int frame_bytes = a->out_ch == (int)a->channels ? 2 * a->out_ch : 4 * a->out_ch;
-    return 2 * dev_frames * frame_bytes;  // (at the source rate: close enough at 48 kHz)
+    return (g_settings.audio_low_latency ? 1 : 2) * dev_frames * frame_bytes;  // (at the source rate: close enough at 48 kHz)
 }
 
 // Buffers are copied into an SDL stream and released once the stream has drained below its target, so the
