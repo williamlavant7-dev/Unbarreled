@@ -1078,9 +1078,8 @@ static void tab_audio(void) {
                "Stereo for speakers and headphones. 5.1 spreads the game's stereo sound over all six speakers of a 5.1 system.");
     opt_toggle("Movie audio", &g_settings.movie_audio, true,
                "Sound in the opening and ending movies. Changes the next time a movie plays.");
-    opt_section("Effects");
-    opt_toggle("Enable reverb", &g_settings.reverb, true,
-               "The game's echo in caves, dungeons and big rooms.");
+    // (no Enable reverb: it switched the audio renderer's reverb, and DKCR never opens the renderer - its own echo is
+    // part of the stereo it sends to its audio output, runtime/services/audio.c)
     opt_end();
 }
 
