@@ -134,6 +134,17 @@ GA_ADDR(SCRIPT_OBJECT_DATA,               0x38)
 GA_ADDR(SCRIPT_OBJECT_TARGETS,            0x58)
 GA_ADDR(SCRIPT_OBJECT_ACTIVE,             0xa8)
 GA_ADDR(SCRIPT_OBJECTS_CLASS_SLOT,        0x700695e678)
+// Picking a world (finish_world_switch): CMapManager mPath (the paths DK is to walk), mTokenAreaNodeId (the level
+// IScriptObject DK stands on), mLastZoomedAreaId (the world shown), mIslandState and mZoomRequest, a level's
+// mCompleted, and the two functions the map puts DK on a level with: SetCurrentAreaNode, SetTokenAreaNodeId
+GA_ADDR(MAP_PATH,                         0x10)
+GA_ADDR(MAP_TOKEN_AREA_NODE,              0x38)
+GA_ADDR(MAP_LAST_ZOOMED_AREA,             0x68)
+GA_ADDR(MAP_ISLAND_STATE,                 0x98)
+GA_ADDR(MAP_ZOOM_REQUEST,                 0xa5)
+GA_ADDR(AREA_NODE_COMPLETED,              0x1e)
+GA_ADDR(MAP_SET_CURRENT_AREA_NODE,        0x7002b7c440)
+GA_ADDR(MAP_SET_TOKEN_AREA_NODE,          0x7002b879a0)
 // DKCR: Unity's Camera (runtime/hle/hooks.c): ResetAspect (the aspect from its target and viewport, what Unity does
 // when the window changes size), the aspect, and whether the aspect is automatic (ResetAspect sets it, a script
 // setting camera.aspect clears it).
