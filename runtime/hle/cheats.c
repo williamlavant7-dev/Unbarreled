@@ -21,8 +21,9 @@
 // Game speed is Unity's time scale, which the game's code goes by (Time.deltaTime) and sets itself: 0 while paused,
 // 1 after, and in some fades. What the game last set is multiplied by the speed. The two Time functions are called
 // from here, with the hooked function's registers kept.
-// All levels opens the world map's worlds, levels and paths with the map's own functions (open_map). A level's opening
-// scene that already played is skipped (drop_spent_unlock_scene), with All levels off too.
+// All levels opens the world map's worlds, levels and paths with the map's own functions (open_map). What that lets a
+// save reach out of order is handled with All levels off too: a level's opening scene that already played is skipped
+// (drop_spent_unlock_scene), and DK is put on a world picked whose boss isn't beaten (finish_world_switch).
 #include "../game_addresses.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -170,12 +171,22 @@ static void open_map(Cpu *c) {
 enum {  // dk3ds script links (the same in both versions)
     SCRIPT_DATA_LINKS = 0x30,        // m_data's List of links
     LINK_STATE = 0x10,               // the sender's state that sends it (a 4CC)
+    LINK_MESSAGE = 0x14,             // the message it sends (a 4CC)
     LINK_TO_HANDLER = 0x1c,          // sent to a handler of the link's own, not to objects
     GROUP_FIRST = 0x10,              // where a link goes: a ScriptObjectGroup, a run of the level's objects (shorts)
     GROUP_COUNT = 0x12,
     SCRIPT_OBJECTS_INSTANCE = 0x18,  // ScriptModule's static instance, and its List of the level's objects
     SCRIPT_OBJECTS_LIST = 0x10,
     STATE_IS07 = 0x49533037,         // 'IS07', which CMapManager.Ext_AIFSM_State_VictoryAnimation sends
+    STATE_IS08 = 0x49533038,         // 'IS08': a world's links to its levels
+    STATE_NEXT = 0x4e455854,         // 'NEXT', message 'ATCH': a world's link to the world after it
+    MESSAGE_ATCH = 0x41544348,
+    AREA_NODE_DATA = 0x10,           // CScriptAreaNode m_data, and its node type (ISAN_GetNodeType)
+    AREA_NODE_TYPE = 0x14,
+    NODE_FIRST = 0,                  // node types: a world's first level, its boss, the level of a world with only one
+    NODE_BOSS = 2,
+    NODE_ONLY = 7,
+    ISLAND_STATE_ISLAND = 1,         // CMapManager.EIslandState kIslandState_Island: the view of all the worlds
 };
 
 // Element i of an IL2CPP List or array, or 0 when out of range
@@ -186,6 +197,37 @@ static uint64_t list_item(uint64_t list, int64_t i) {
 }
 static uint64_t array_item(uint64_t array, int64_t i) {
     return (array && i >= 0 && (uint64_t)i < rd64(array + 0x18)) ? rd64(array + 0x20 + 8 * (uint64_t)i) : 0;
+}
+static uint32_t rd32(uint64_t a) { return *(volatile uint32_t *)(uintptr_t)a; }
+
+// The level's IScriptObjects that obj's links from its state `state` go to (with message `message`, or any when 0), in
+// link order: how many (the first max of them in out), or -1 when a link goes somewhere this can't follow
+static int script_links(uint64_t obj, uint32_t state, uint32_t message, uint64_t *out, int max) {
+    uint64_t data = obj ? rd64(obj + GA(SCRIPT_OBJECT_DATA)) : 0, links = data ? rd64(data + SCRIPT_DATA_LINKS) : 0;
+    uint64_t objects_statics = class_statics(GA(SCRIPT_OBJECTS_CLASS_SLOT));
+    uint64_t objects_mgr = objects_statics ? rd64(objects_statics + SCRIPT_OBJECTS_INSTANCE) : 0;
+    uint64_t objects = objects_mgr ? rd64(objects_mgr + SCRIPT_OBJECTS_LIST) : 0;
+    if (!links || !objects) return -1;
+    // (m_connection_target: an array, the first of this object's entries in it, and how many, one per link)
+    uint64_t targets = rd64(obj + GA(SCRIPT_OBJECT_TARGETS));
+    int32_t first_target = *(volatile int32_t *)(uintptr_t)(obj + GA(SCRIPT_OBJECT_TARGETS) + 8);
+    int n = 0;
+    for (int64_t i = 0;; i++) {
+        uint64_t link = list_item(links, i);
+        if (!link) break;
+        if (rd32(link + LINK_STATE) != state || (message && rd32(link + LINK_MESSAGE) != message)) continue;
+        uint64_t group = array_item(targets, first_target + i);
+        if (rd8(link + LINK_TO_HANDLER) || !group) return -1;
+        int16_t first = *(volatile int16_t *)(uintptr_t)(group + GROUP_FIRST);
+        int16_t count = *(volatile int16_t *)(uintptr_t)(group + GROUP_COUNT);
+        for (int k = 0; k < count; k++) {
+            uint64_t o = list_item(objects, first + k);
+            if (!o) return -1;
+            if (n < max) out[n] = o;
+            n++;
+        }
+    }
+    return n;
 }
 
 // A level whose opening plays a scene (7-2: the Factory's smoke clears when 7-1 is first beaten) has the map wait for
@@ -200,33 +242,75 @@ static void drop_spent_unlock_scene(void) {
     uint64_t statics = class_statics(GA(MAP_MANAGER_CLASS_SLOT));
     uint64_t mgr = statics ? rd64(statics + GA(MAP_MANAGER_INSTANCE)) : 0;
     if (!mgr || !rd8(mgr + GA(MAP_VICTORY_ANIMATION_REQUEST))) return;
-    uint64_t level = rd64(mgr + GA(MAP_UNLOCK_AREA_NODE)), data = level ? rd64(level + GA(SCRIPT_OBJECT_DATA)) : 0;
-    uint64_t links = data ? rd64(data + SCRIPT_DATA_LINKS) : 0;
-    uint64_t objects_statics = class_statics(GA(SCRIPT_OBJECTS_CLASS_SLOT));
-    uint64_t objects_mgr = objects_statics ? rd64(objects_statics + SCRIPT_OBJECTS_INSTANCE) : 0;
-    uint64_t objects = objects_mgr ? rd64(objects_mgr + SCRIPT_OBJECTS_LIST) : 0;
-    if (!links || !objects) return;
-    // (m_connection_target: an array, the first of this object's entries in it, and how many, one per link)
-    uint64_t targets = rd64(level + GA(SCRIPT_OBJECT_TARGETS));
-    int32_t first_target = *(volatile int32_t *)(uintptr_t)(level + GA(SCRIPT_OBJECT_TARGETS) + 8);
-    int scene_links = 0;
-    for (int64_t i = 0;; i++) {
-        uint64_t link = list_item(links, i);
-        if (!link) break;
-        if (*(volatile uint32_t *)(uintptr_t)(link + LINK_STATE) != STATE_IS07) continue;
-        uint64_t group = array_item(targets, first_target + i);
-        if (rd8(link + LINK_TO_HANDLER) || !group) return;  // (can't tell)
-        int16_t first = *(volatile int16_t *)(uintptr_t)(group + GROUP_FIRST);
-        int16_t count = *(volatile int16_t *)(uintptr_t)(group + GROUP_COUNT);
-        for (int k = 0; k < count; k++) {
-            uint64_t obj = list_item(objects, first + k);
-            if (!obj || rd8(obj + GA(SCRIPT_OBJECT_ACTIVE))) return;
-        }
-        scene_links++;
-    }
-    if (!scene_links) return;
+    uint64_t reached[256];
+    int n = script_links(rd64(mgr + GA(MAP_UNLOCK_AREA_NODE)), STATE_IS07, 0, reached, 256);
+    if (n <= 0 || n > 256) return;
+    for (int i = 0; i < n; i++)
+        if (rd8(reached[i] + GA(SCRIPT_OBJECT_ACTIVE))) return;
     *(volatile uint8_t *)(uintptr_t)(mgr + GA(MAP_VICTORY_ANIMATION_REQUEST)) = 0;
     LOG("[cheats] map: this level's opening scene already played, opening it without\n");
+}
+
+// A world's level of node type `type` that comes first in its IS08 links (CScriptIslandArea.ISIA_FindFirstAreaNodeByType),
+// or 0
+static uint64_t world_level(uint64_t world, int32_t type) {
+    uint64_t levels[64];
+    int n = script_links(world, STATE_IS08, 0, levels, 64);
+    for (int i = 0; i < n && i < 64; i++) {
+        uint64_t s = rd64(levels[i] + GA(SCRIPT_OBJECT_HANDLER));
+        uint64_t data = is_class(s, "CScriptAreaNode") ? rd64(s + AREA_NODE_DATA) : 0;
+        if (data && (int32_t)rd32(data + AREA_NODE_TYPE) == type) return levels[i];
+    }
+    return 0;
+}
+
+static uint64_t next_world(uint64_t world) {
+    uint64_t next = 0;
+    return script_links(world, STATE_NEXT, MESSAGE_ATCH, &next, 1) >= 1 ? next : 0;
+}
+
+// Picking a world in the view of all of them (CMapManager.SelectIslandArea -> MoveTokenToArea) puts DK on a level next
+// to that world and has him walk the one path in. Back to an earlier world, he starts on the first level of the world
+// after it and walks to the picked world's boss level, or, when its boss isn't beaten, to its first level. On to a
+// later one, he starts on the boss level of the world before it and walks to its first level. Played in order, those
+// paths are always there and open. All levels lets a save beat levels past a boss it hasn't beaten: then there's no
+// such path (from the next world's first level to a first level), or it's still locked, the walk isn't found
+// (CMapManager.Pathfind takes one path), and DK stays where he started, outside the world now shown, on every pick of
+// that world, with the cheat off too. Right after such a pick (the map still showing all the worlds, its zoom asked
+// for, no path to walk), DK is put on the level he was to walk to, as MoveTokenToArea does when it has no level to
+// start from. The game's own code makes this choice, so it's finished here rather than changed there.
+static void finish_world_switch(Cpu *c) {
+    uint64_t statics = class_statics(GA(MAP_MANAGER_CLASS_SLOT));
+    uint64_t mgr = statics ? rd64(statics + GA(MAP_MANAGER_INSTANCE)) : 0;
+    if (!mgr || rd32(mgr + GA(MAP_ISLAND_STATE)) != ISLAND_STATE_ISLAND || !rd8(mgr + GA(MAP_ZOOM_REQUEST))) return;
+    uint64_t world = rd64(mgr + GA(MAP_LAST_ZOOMED_AREA)), dk = rd64(mgr + GA(MAP_TOKEN_AREA_NODE));
+    uint64_t path = rd64(mgr + GA(MAP_PATH));
+    if (!world || !dk || !path || rd32(path + 0x18)) return;  // (List count: a walk on its way)
+    uint64_t levels[64];
+    int n = script_links(world, STATE_IS08, 0, levels, 64);
+    if (n <= 0 || n > 64) return;
+    for (int i = 0; i < n; i++)
+        if (levels[i] == dk) return;  // (he's there)
+    uint64_t to = 0, next = next_world(world);
+    if (next && dk == world_level(next, NODE_FIRST)) {  // (back to an earlier world)
+        uint64_t boss = world_level(world, NODE_BOSS), s = boss ? rd64(boss + GA(SCRIPT_OBJECT_HANDLER)) : 0;
+        if (s && rd8(s + GA(AREA_NODE_COMPLETED))) to = boss;
+    } else {  // (on to a later one: from the boss level of the world whose next world it is)
+        bool from_before = false;
+        uint64_t worlds = rd64(mgr + GA(MAP_ISLAND_AREAS));
+        for (int64_t i = 0; !from_before; i++) {
+            uint64_t w = list_item(worlds, i);
+            if (!w) break;
+            from_before = next_world(w) == world && dk == world_level(w, NODE_BOSS);
+        }
+        if (!from_before) return;
+    }
+    if (!to) to = world_level(world, NODE_FIRST);
+    if (!to) to = world_level(world, NODE_ONLY);
+    if (!to) return;
+    call_game(c, GA(MAP_SET_CURRENT_AREA_NODE), mgr, to, 0, 0);
+    call_game(c, GA(MAP_SET_TOKEN_AREA_NODE), mgr, to, 3, 0);  // (option 3, as MoveTokenToArea)
+    LOG("[cheats] map: no path from where DK was to the world picked, putting him there\n");
 }
 
 void cheats_frame(Cpu *c) {
@@ -264,6 +348,7 @@ void cheats_frame(Cpu *c) {
     }
     game_speed(c);
     drop_spent_unlock_scene();  // (whether All levels is on or not: the save keeps the scene seen)
+    finish_world_switch(c);     // (the same: the save keeps the levels beaten out of order)
     if (g_settings.cheat_levels) open_map(c);
     static int log_items = -1;  // (debug) LARECOMP_CHEATS_LOG=1: log the item counts when they change
     if (log_items < 0) log_items = ENV("LARECOMP_CHEATS_LOG") != NULL;
