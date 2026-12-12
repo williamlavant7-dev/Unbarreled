@@ -124,6 +124,16 @@ GA_ADDR(AREA_NODE_SET_HIDDEN,             0x7002ba62c0)
 GA_ADDR(AREA_PATH_LOCKED,                 0x30)
 GA_ADDR(AREA_PATH_PADLOCKED,              0x31)
 GA_ADDR(AREA_PATH_UNLOCK,                 0x7002ba84d0)
+// A level's opening scene (drop_spent_unlock_scene): CMapManager mUnlockAreaNodeId (the IScriptObject of the level the
+// map is opening) and mVictoryAnimationRequest (its opening plays a scene), an IScriptObject's m_data (its links),
+// m_connection_target (where each link goes) and m_active, and the class slot of dk3ds.ScriptModule, whose static
+// field holds every IScriptObject of the loaded level
+GA_ADDR(MAP_UNLOCK_AREA_NODE,             0x30)
+GA_ADDR(MAP_VICTORY_ANIMATION_REQUEST,    0xb1)
+GA_ADDR(SCRIPT_OBJECT_DATA,               0x38)
+GA_ADDR(SCRIPT_OBJECT_TARGETS,            0x58)
+GA_ADDR(SCRIPT_OBJECT_ACTIVE,             0xa8)
+GA_ADDR(SCRIPT_OBJECTS_CLASS_SLOT,        0x700695e678)
 // DKCR: Unity's Camera (runtime/hle/hooks.c): ResetAspect (the aspect from its target and viewport, what Unity does
 // when the window changes size), the aspect, and whether the aspect is automatic (ResetAspect sets it, a script
 // setting camera.aspect clears it).
