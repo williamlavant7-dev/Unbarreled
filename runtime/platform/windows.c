@@ -159,6 +159,10 @@ uint64_t plat_mem_used_bytes(void) {  // (private bytes: Task Manager's Memory c
     PROCESS_MEMORY_COUNTERS_EX pm = {.cb = sizeof pm};
     return K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm) ? pm.PrivateUsage : 0;
 }
+uint64_t plat_mem_free_bytes(void) {  // (Task Manager's Available)
+    MEMORYSTATUSEX m = {.dwLength = sizeof m};
+    return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys : 0;
+}
 
 uint64_t plat_thread_cpu_ns(void) {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -600,15 +604,16 @@ static void log_to_file_without_console(void) {
     ReleaseMutex(g_log_mutex);
 }
 
-// The recompiled game code is built for x86-64-v3 (Makefile GENARCH: AVX2, FMA, BMI2): say so instead of crashing
-// with an illegal instruction on an older CPU. ARM64 runs the guest's FP/SIMD as its own instructions: nothing to check.
+// The recompiled game code is built for x86-64-v3 (Makefile GENARCH: AVX2, FMA, BMI2), or for x86-64-v2 on a CPU without
+// those (gamelib_cpu_v2, issue #7): say so instead of crashing with an illegal instruction on a CPU older than that.
+// ARM64 runs the guest's FP/SIMD as its own instructions: nothing to check.
 static void require_cpu(void) {
 #if defined(__aarch64__) || defined(_M_ARM64)
     return;
 #else
     __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2")) return;
-    MessageBoxA(NULL, "Unbarreled needs a CPU with AVX2 (Intel Haswell / 2013 or newer, AMD Excavator / Zen or newer).",
+    if (__builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("ssse3")) return;
+    MessageBoxA(NULL, "Unbarreled needs a CPU with SSE4.2 (Intel Nehalem / 2008 or newer, AMD Bulldozer / 2011 or newer).",
                 "Unbarreled", MB_ICONERROR | MB_OK);
     ExitProcess(1);
 #endif

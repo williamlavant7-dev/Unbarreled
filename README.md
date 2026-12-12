@@ -47,7 +47,8 @@ Known issues:
 
 ## System requirements
 
-- Windows 10 or 11, x86-64, a CPU with AVX2 (Intel Haswell / 2013 or newer, AMD Zen or newer)
+- Windows 10 or 11, x86-64, a CPU with SSE4.2 (Intel 2008 / AMD 2011 or newer). On a CPU without AVX2 (older than
+  Intel Haswell / AMD Zen) the game code is built for that CPU and runs a little slower.
 - A GPU with Vulkan 1.3 (NVIDIA, AMD or Intel, with a current driver)
 - Your own game files of *Donkey Kong Country Returns HD* for Switch: the `exefs` and `romfs` folders
 

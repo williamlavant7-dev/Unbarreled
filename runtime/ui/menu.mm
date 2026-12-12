@@ -1075,12 +1075,14 @@ static void tab_audio(void) {
                    "The game's volume. 100% is normal, higher is louder."))
         g_settings.volume = pct / 100.0f;
     opt_choice("Output", &g_settings.audio_out, g_audio_outs, N_AUDIO_OUTS, AUDIO_OUT_STEREO,
-               "Stereo for speakers and headphones. 5.1 sends the game's surround mix to a 5.1 system.");
+               "Stereo for speakers and headphones. 5.1 spreads the game's stereo sound over all six speakers of a 5.1 system.");
+    opt_toggle("Low latency", &g_settings.audio_low_latency, false,
+               "Less delay between the game and its sound. Turn it off if the sound crackles. Changes the next time "
+               "the game starts.");
     opt_toggle("Movie audio", &g_settings.movie_audio, true,
                "Sound in the opening and ending movies. Changes the next time a movie plays.");
-    opt_section("Effects");
-    opt_toggle("Enable reverb", &g_settings.reverb, true,
-               "The game's echo in caves, dungeons and big rooms.");
+    // (no Enable reverb: it switched the audio renderer's reverb, and DKCR never opens the renderer - its own echo is
+    // part of the stereo it sends to its audio output, runtime/services/audio.c)
     opt_end();
 }
 

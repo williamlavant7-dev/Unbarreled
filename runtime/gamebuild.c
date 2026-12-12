@@ -16,7 +16,7 @@
 #endif
 
 #include "game_addresses.h"
-#include "gamelib.h"
+#include "gamelib_cpu.h"
 #include "paths.h"
 #include "platform.h"
 #include "rt.h"
@@ -602,11 +602,22 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
     u->bytes = stat(src, &st) == 0 ? (unsigned long long)st.st_size : 0;
 }
 
-// The flags the game code was built with (GAMELIB_CFLAGS, part of its id). zig cc reads -march=<cpu> with its own CPU
-// names (x86_64_v3) and takes "-<feature>" off the end, so x86-64-v3 would be CPU "x86": the same CPU as -mcpu there.
+// The flags the game code is built with on this machine (part of the build cache's spec): GAMELIB_CFLAGS, with
+// -march=x86-64-v2 in place of x86-64-v3 on a CPU without AVX2 / FMA / BMI2 (gamelib_cpu_v2, issue #7). The lifted
+// FP code then calls the C library's fma for the guest's fused multiply-adds: slower, but rounded the same.
+static const char *gamebuild_cflags(void) {
+    static char buf[1024];
+    snprintf(buf, sizeof buf, "%s", GAMELIB_CFLAGS);
+    char *v3 = strstr(buf, "-march=x86-64-v3");
+    if (v3 && gamelib_cpu_v2()) v3[strlen("-march=x86-64-v")] = '2';
+    return buf;
+}
+
+// zig cc reads -march=<cpu> with its own CPU names (x86_64_v3) and takes "-<feature>" off the end, so x86-64-v3 would
+// be CPU "x86": the same CPU as -mcpu there.
 static void add_cflags(Args *a, const Tools *t) {
     char buf[1024];
-    snprintf(buf, sizeof buf, "%s", t->ios ? GAMELIB_IOS_CFLAGS : GAMELIB_CFLAGS);
+    snprintf(buf, sizeof buf, "%s", t->ios ? GAMELIB_IOS_CFLAGS : gamebuild_cflags());
     for (char *f = strtok(buf, " "); f; f = strtok(NULL, " ")) {
         if (t->zig && !strncmp(f, "-march=", 7)) {
             char cpu[128];
@@ -619,7 +630,7 @@ static void add_cflags(Args *a, const Tools *t) {
     }
 }
 
-static char g_full_id[GAMELIB_FULL_ID_SIZE];  // this build's library id (gamelib_full_id): GAMELIB_ID-<build ID>
+static char g_full_id[GAMELIB_FULL_ID_SIZE];  // this build's library id (gamelib_cpu_full_id): GAMELIB_ID-<build ID>
 
 static PlatProc start_compile(const Tools *t, const Unit *u) {
     Args a = {0};
@@ -647,7 +658,8 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     if (!registered) registered = true, atexit(end_all);
     g_killed = false, g_cfg_stopped = false;
     bool ios = o->target == GAMEBUILD_IOS;
-    if (!gamelib_full_id_for(ios ? GAMELIB_IOS_ID : GAMELIB_ID, game_dir, g_full_id, sizeof g_full_id)) {
+    if (!(ios ? gamelib_full_id_for(GAMELIB_IOS_ID, game_dir, g_full_id, sizeof g_full_id)
+              : gamelib_cpu_full_id(game_dir, g_full_id, sizeof g_full_id))) {
         snprintf(why, why_size, LN("the game files' exefs/main is missing or unreadable"));
         return false;
     }
@@ -686,7 +698,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     const char *inputs[] = {input_paths[2], input_paths[3], input_paths[4], input_paths[5], t.cc};
     // The compiler's contents identify it, so relocating the app does not discard reusable objects.
     snprintf(spec, sizeof spec, "LASBUILD3\n%s\n%s\n%s\nzig=%d pointer=%d%s%s\n", GAMELIB_BASE_ID,
-             ios ? GAMELIB_IOS_CFLAGS : GAMELIB_CFLAGS, ios ? "ios" : GAMELIB_SHARED, t.zig, (int)sizeof(void *),
+             ios ? GAMELIB_IOS_CFLAGS : gamebuild_cflags(), ios ? "ios" : GAMELIB_SHARED, t.zig, (int)sizeof(void *),
              ios ? " target=" : t.zig && ZIG_TARGET[0] ? " target=" : "",  // (+ the target: objects from before
              ios ? "aarch64-ios" : t.zig ? ZIG_TARGET : "");                  // it are rebuilt once)
     if (o->progress) o->progress(0, LN("Checking completed build files..."));
@@ -798,6 +810,13 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     int reused = 0, compiled = 0;
     unsigned long long done_bytes = 0;
     double shown = 0;
+    // Memory: the job count goes by the RAM installed, but what's free depends on everything else open, and a compile
+    // takes up to 0.7 GB (main's heaviest files, measured). Another one starts only while this much stays free, so
+    // the build never pushes the PC into swapping (a 16 GB PC went down at 69%, where main's densest files compile:
+    // issue #4). LARECOMP_BUILD_FREE_MB: another amount (test).
+    const char *free_env = getenv("LARECOMP_BUILD_FREE_MB");
+    uint64_t keep_free = (free_env ? strtoull(free_env, NULL, 10) : 2048) << 20;
+    int checked = -1, held = 0, fewest = jobs;  // (checked: the unit at next, known not cached, waiting for memory)
     {
         add_unit(&units, t.entry, work, "gamelib_entry");
     }
@@ -853,12 +872,25 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         // compiles
         while (nrun < jobs && next < units.n) {
             Unit *u = &units.u[next];
+            int cached = 0;
+            if (next != checked) {
 #ifdef __ANDROID__  // (before the cache hashes the file; unit 0 is the shipped entry file)
-            if (next > 0 && g_nhot && !mark_cold(u->src)) LOG("[gamebuild] couldn't mark cold functions in %s\n", u->src);
+                if (next > 0 && g_nhot && !mark_cold(u->src)) LOG("[gamebuild] couldn't mark cold functions in %s\n", u->src);
 #endif
-            int cached = build_cache_object(cache, u->stem, u->src, u->source_hash);
+                cached = build_cache_object(cache, u->stem, u->src, u->source_hash);
+            }
             if (cached < 0) { snprintf(why, why_size, LN("A generated source file is missing or unreadable.")); ok = false; break; }
             if (cached && next != 0) { done_bytes += u->bytes; ++reused; ++next; continue; }
+            uint64_t free_now = nrun ? plat_mem_free_bytes() : 0;
+            if (free_now && free_now < keep_free) {
+                if (checked != next && !held++)  // (each compile counted once, however long it waits)
+                    LOG("[gamebuild] %llu MB of memory free: more compiles wait until %llu MB are\n",
+                        (unsigned long long)(free_now >> 20), (unsigned long long)(keep_free >> 20));
+                if (nrun < fewest) fewest = nrun;
+                checked = next;
+                break;
+            }
+            checked = -1;
             PlatProc p = start_compile(&t, &units.u[next]);
             if (!p) { snprintf(why, why_size, LN("the compiler didn't start")); ok = false; break; }
             run[nrun].p = p, run[nrun].unit = next++;
@@ -883,7 +915,10 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
             run[k--] = run[--nrun];
         }
         if (!ok) break;
-        if (gens_done && next == units.n && nrun == 0) break;
+        if (gens_done && next == units.n && nrun == 0) {
+            if (held) LOG("[gamebuild] %d compiles waited for memory (down to %d at once)\n", held, fewest);
+            break;
+        }
 
         // progress: the generator's share (its functions written), the compiler's (bytes of C compiled, of an
         // estimate of all of it while the generator still writes)

@@ -111,6 +111,7 @@ void plat_thread_guest(int prio);  // a guest thread's host scheduling class fro
 void plat_thread_background(void);  // the calling thread does work that can wait: below the game's threads (idle cores)
 uint64_t plat_thread_cpu_ns(void);  // the calling thread's CPU time so far (user + system; diagnostics)
 uint64_t plat_mem_used_bytes(void);  // this process's memory in use (0: unknown; Show advanced information)
+uint64_t plat_mem_free_bytes(void);  // physical memory the system can give out now, all processes' (0: unknown)
 // The calling thread is one of the frame's critical threads: on Windows, no power throttling (EcoQoS) for it and, on a
 // hybrid CPU, a preference for the performance cores (selected CPU sets); on Linux with big and little cores (arm64
 // big.LITTLE, Intel hybrid), its affinity limited to the big ones. LARECOMP_PCORE=0: off. Elsewhere a no-op.

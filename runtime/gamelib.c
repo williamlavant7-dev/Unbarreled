@@ -1,5 +1,5 @@
 // Loads the recompiled game code library (runtime/gamelib.h).
-#include "gamelib.h"
+#include "gamelib_cpu.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +17,7 @@
 static const GameLibTables *g_tables;
 static char g_error[256];
 
-// The library's id file (<library>.id, written next to it by the build): its id (gamelib_full_id), read without
+// The library's id file (<library>.id, written next to it by the build): its id (gamelib_cpu_full_id), read without
 // loading it.
 static bool id_matches(const char *lib, const char *want) {
     char path[1100], id[128] = {0};
@@ -58,7 +58,7 @@ static int candidates(const char *game_dir, char out[3][1100]) {
 bool gamelib_present(const char *game_dir) {
     if (g_tables) return true;
     char want[GAMELIB_FULL_ID_SIZE];
-    if (!game_dir || !gamelib_full_id(game_dir, want, sizeof want)) return false;
+    if (!game_dir || !gamelib_cpu_full_id(game_dir, want, sizeof want)) return false;
     char c[3][1100];
     int n = candidates(game_dir, c);
     for (int i = 0; i < n; i++)
@@ -192,7 +192,7 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
         tried = true;
         snprintf(g_error, sizeof g_error, "the game code hasn't been built: set up the game files on the start screen");
         char want[GAMELIB_FULL_ID_SIZE] = "";
-        if (!game_dir || !gamelib_full_id(game_dir, want, sizeof want)) {
+        if (!game_dir || !gamelib_cpu_full_id(game_dir, want, sizeof want)) {
             snprintf(g_error, sizeof g_error, "the game files' exefs/main is missing or unreadable");
             if (why) snprintf(why, why_size, "%s", g_error);
             return false;

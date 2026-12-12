@@ -244,6 +244,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
+        else if (!strcmp(key, "audio_low_latency")) g_settings.audio_low_latency = atoi(val) != 0;
         else if (!strcmp(key, "mods_off")) snprintf(g_settings.mods_off, sizeof g_settings.mods_off, "%s", val);
         else if (!strcmp(key, "game_version")) snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", val);
         else if (!strcmp(key, "show_fps")) {  // (older files: 0 / 1, and 1 was the top right)
@@ -436,6 +437,7 @@ void settings_save(void) {
     fprintf(f, "audio_output = %s\n", k_audio_out_keys[g_settings.audio_out == AUDIO_OUT_51]);
     fprintf(f, "reverb = %d\n", g_settings.reverb);
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);
+    fprintf(f, "audio_low_latency = %d\n", g_settings.audio_low_latency);
     fprintf(f, "mods_off = %s\n", g_settings.mods_off);
     if (g_settings.game_version[0]) fprintf(f, "game_version = %s\n", g_settings.game_version);
     {

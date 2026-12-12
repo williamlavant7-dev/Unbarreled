@@ -139,3 +139,6 @@ GA_ADDR(CLOUD_SET_CAMERA_AS_OVERLAY,      0x70028d4510)
 GA_ADDR(CLOUD_IS_OVERLAY,                 0x90)
 GA_ADDR(CLOUD_ACTIVE_CAMERA,              0x98)
 GA_ADDR(BEHAVIOUR_IS_ACTIVE_AND_ENABLED,  0x70040d0ce0)
+// DKCR: Unity's AudioManager in Data/globalgamemanagers: see runtime_dkcr.h
+GA_ADDR(GGM_FILE_SIZE,                    1638164)
+GA_ADDR(GGM_AUDIO_MANAGER,                0xfb8)
