@@ -68,6 +68,7 @@ typedef struct {
     int audio_out;       // AUDIO_OUT_*: speaker layout of the game's sound (runtime/services/audio.c)
     bool reverb;         // room reverb effect
     bool movie_audio;
+    bool audio_low_latency;  // smaller audio buffers: the game's (services/fs.c data_patch), the device's and the queue (services/audio.c)
     char mods_off[2048]; // mod folders turned off in the Mods tab, "|" between them (services/fs.c mods_find)
     bool frame_interp;   // Frame Generation: extra images between the game's frames (runtime/nvn/interp.c)
     bool metal_hud;      // macOS: Apple's Metal Performance HUD over the game (runtime/nvn/metal.m metal_hud_apply)

@@ -161,3 +161,8 @@ GA_ADDR(CLOUD_SET_CAMERA_AS_OVERLAY,      0x7002d6e5f0)
 GA_ADDR(CLOUD_IS_OVERLAY,                 0x90)
 GA_ADDR(CLOUD_ACTIVE_CAMERA,              0x98)
 GA_ADDR(BEHAVIOUR_IS_ACTIVE_AND_ENABLED,  0x70050335c0)
+// DKCR: Unity's AudioManager in the RomFS file Data/globalgamemanagers (runtime/services/fs.c data_patch): the file's
+// size and where the object starts (Unity 6000.0.28 here, 2022.3.42 in 1.0.0; the same 48-byte layout in both:
+// m_DSPBufferSize at +0x14, m_RequestedDSPBufferSize at +0x2c)
+GA_ADDR(GGM_FILE_SIZE,                    1731428)
+GA_ADDR(GGM_AUDIO_MANAGER,                0x1120)

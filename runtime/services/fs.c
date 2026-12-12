@@ -66,6 +66,29 @@ static uint64_t base_size(void) {
     return g_base.size;
 }
 
+// Audio > Low latency: Unity's DSP buffer, the size of each block the game mixes and hands its audio output, set in
+// its AudioManager (Data/globalgamemanagers) to 1024 samples. The game keeps 4 of them queued, 85 ms of sound behind
+// the picture. With the setting on, the file is read with 256 there, Unity's own "Best latency" size (21 ms), as a
+// player's edited copy of the file did (issue #21). Only the game's own file, checked by its size and the two values,
+// is changed; a mod's copy is left as it is. (Read at boot: the setting changes the next start.)
+#define DSP_BUFFER_LOW 256
+static void data_patch(const RomfsLayoutFile *f, uint8_t *dst, uint64_t a, uint64_t b) {  // (dst holds [a, b) of f)
+    static const uint32_t fields[] = {0x14, 0x2c};  // m_DSPBufferSize, m_RequestedDSPBufferSize
+    if (!g_settings.audio_low_latency || f->size != GA(GGM_FILE_SIZE)) return;
+    size_t n = strlen(f->path);
+    if (n < 24 || strcmp(f->path + n - 24, "/Data/globalgamemanagers")) return;
+    for (int k = 0; k < 2; k++) {
+        uint64_t at = f->start + GA(GGM_AUDIO_MANAGER) + fields[k];
+        if (at < a || at + 4 > b) continue;
+        uint32_t v;
+        memcpy(&v, dst + (at - a), 4);
+        if (v != 1024) { LOG("[fs] low latency audio: the game's DSP buffer is %u here, left as it is\n", v); continue; }
+        v = DSP_BUFFER_LOW;
+        memcpy(dst + (at - a), &v, 4);
+        if (k == 0) LOG("[fs] low latency audio: the game's DSP buffer 1024 -> %d samples\n", DSP_BUFFER_LOW);
+    }
+}
+
 // n bytes of the base image at off (past its end: zeros)
 static ssize_t base_pread(void *dst_, uint64_t n, uint64_t off) {
     plat_os_write((uint64_t)(uintptr_t)dst_, n);
@@ -98,6 +121,7 @@ static ssize_t base_pread(void *dst_, uint64_t n, uint64_t off) {
             LOG("[fs] can't read %s\n", f->path);
             return -1;
         }
+        data_patch(f, dst + (a - off), a, b);
     }
     pthread_mutex_unlock(&g_base_lock);
     return (ssize_t)n;
