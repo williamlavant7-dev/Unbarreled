@@ -59,7 +59,8 @@
   - Workarounds for one GPU or driver go in the per-GPU defaults in `runtime/nvn/vulkan/exec.c`
     (`vk_exec_init`), keyed by vendor ID. Each one has a `LARECOMP_VK_*` switch to turn it off, a comment saying
     which driver it was tested on, and a row in [docs/vulkan-gpu-defaults.md](docs/vulkan-gpu-defaults.md).
-  - Minimums: Windows 10 or 11 with Vulkan 1.3; x86 CPUs with AVX2 and FMA.
+  - Minimums: Windows 10 or 11 with Vulkan 1.3; x86 CPUs with SSE4.2 (the game code is built for x86-64-v3, AVX2 and
+    FMA, or for x86-64-v2 on a CPU without them: `gamelib_cpu_v2`).
 
 - **Testing.**
   - A fix is verified only when you've seen it work in game. A clean build or a quiet log is not enough.
