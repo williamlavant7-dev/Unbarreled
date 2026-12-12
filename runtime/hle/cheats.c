@@ -11,13 +11,18 @@
 //   movie unlocked. (The developers' CExtrasGalleryUnlocks.UnlockAllForCheater also marks them all new in the save;
 //   only the switch is set here, so nothing is saved and switching it off locks them again.)
 // Globals.gpGameState's CPlayerState keeps the player's items as counts, by NPlayerState.EItemType, each with the
-// most the game allows. Counts set here are saved with the rest, as the game's own are:
+// most the game allows, and a kept copy of the counts (mInventorySave) that RestoreInventory puts back whenever a level
+// starts. Counts set here are saved with the rest, as the game's own are; an item given once goes in the copy too:
 // - lives, banana coins and Cranky's items are kept at that most: one used now is back next frame, long before the
 //   count could reach 0 (game over, an empty slot);
 // - the DK Barrel's charge (PortableDiddyBarrel_Charges, what the item gives in a level) is kept, so its button
 //   calls Diddy any time;
 // - Mirror Mode: the level menu (IslandHUDLoadConfirmScreenUnityAdapter.IIHS_Activate) offers it to a player who
 //   holds the award (Award_MirrorMode), which the game gives for beating it. "Unlock Mirror Mode" gives it now.
+// - the Rare Orbs (Trophy_Key_1..8, one for each world's K level): the Golden Temple's door scene opens a slot for
+//   each one the player holds (a ConditionalRelay per item) and the door once all 8 are in. Cranky sells them only in
+//   Modern mode, once the door has stayed shut (IslandHUDShopScreenUnityAdapter.s_trophy_orb_visible). "Give all Rare
+//   Orbs" gives them now.
 // Game speed is Unity's time scale, which the game's code goes by (Time.deltaTime) and sets itself: 0 while paused,
 // 1 after, and in some fades. What the game last set is multiplied by the speed. The two Time functions are called
 // from here, with the hooked function's registers kept.
@@ -40,6 +45,7 @@ enum {  // NPlayerState.EItemType (the same in both versions)
     ITEM_BANANA_COIN = 1,
     ITEM_DK_BARREL_CHARGE = 6,  // PortableDiddyBarrel_Charges
     ITEM_LIFE = 11,
+    ITEM_RARE_ORB_1 = 29,       // Trophy_Key_1 (the 8 Rare Orbs, 29-36)
     ITEM_MIRROR_AWARD = 54,     // Award_MirrorMode
     ITEM_COUNT = 56,            // the item arrays' length in 1.0.0 (1.1.0's add Dixie's and Cranky's items)
 };
@@ -48,6 +54,7 @@ enum {  // NPlayerState.EItemType (the same in both versions)
 static const int k_cranky_items[] = {18, 19, 20, 21, 22, 24, 25, 26, 27, 28};
 
 bool g_cheat_unlock_mirror;  // (cheats.mm's button) give the Mirror Mode award once the player's state is there
+bool g_cheat_give_orbs;      // (cheats.mm's button) give the Rare Orbs, the same way
 
 static uint64_t rd64(uint64_t a) { return *(volatile uint64_t *)(uintptr_t)a; }
 
@@ -60,6 +67,11 @@ static volatile int32_t *int_array(uint64_t arr, uint64_t n) {
 static void top_up(volatile int32_t *count, volatile int32_t *cap, int item) {
     int32_t most = cap[item];
     if (most > 0 && count[item] < most) count[item] = most;
+}
+
+static void give(volatile int32_t *count, volatile int32_t *kept, int item) {
+    if (count[item] < 1) count[item] = 1;
+    if (kept[item] < 1) kept[item] = 1;
 }
 
 // A game function called from the hook: x0.. and v0.. are dk3ds.Main.Update's arguments and the caller's, so every
@@ -327,6 +339,7 @@ void cheats_frame(Cpu *c) {
             g_settings.cheat_diddy |= strstr(e, "diddy") != NULL;
             g_settings.cheat_extras |= strstr(e, "extras") != NULL;
             g_cheat_unlock_mirror |= strstr(e, "mirror") != NULL;
+            g_cheat_give_orbs |= strstr(e, "orbs") != NULL;
             g_settings.cheat_levels |= strstr(e, "levels") != NULL;
             const char *s = strstr(e, "speed");  // speed<percent>
             if (s) g_settings.cheat_speed = atoi(s + 5);
@@ -353,14 +366,15 @@ void cheats_frame(Cpu *c) {
     static int log_items = -1;  // (debug) LARECOMP_CHEATS_LOG=1: log the item counts when they change
     if (log_items < 0) log_items = ENV("LARECOMP_CHEATS_LOG") != NULL;
     if (!g_settings.cheat_lives && !g_settings.cheat_coins && !g_settings.cheat_items && !g_settings.cheat_diddy &&
-        !g_cheat_unlock_mirror && !log_items)
+        !g_cheat_unlock_mirror && !g_cheat_give_orbs && !log_items)
         return;
     uint64_t profile = rd64(statics + GA(GLOBALS_PROFILE));
     uint64_t player = profile ? rd64(profile + GA(PROFILE_PLAYER_STATE)) : 0;
     if (!player) return;
     volatile int32_t *count = int_array(rd64(player + GA(PLAYER_INV_COUNT)), ITEM_COUNT);
     volatile int32_t *cap = int_array(rd64(player + GA(PLAYER_INV_CAPACITY)), ITEM_COUNT);
-    if (!count || !cap) return;
+    volatile int32_t *kept = int_array(rd64(player + GA(PLAYER_INV_KEPT)), ITEM_COUNT);
+    if (!count || !cap || !kept) return;
     if (log_items) {
         static int32_t seen[ITEM_COUNT];
         static bool any;
@@ -381,7 +395,12 @@ void cheats_frame(Cpu *c) {
     if (g_settings.cheat_diddy) top_up(count, cap, ITEM_DK_BARREL_CHARGE);
     if (g_cheat_unlock_mirror) {
         g_cheat_unlock_mirror = false;
-        if (count[ITEM_MIRROR_AWARD] < 1) count[ITEM_MIRROR_AWARD] = 1;
+        give(count, kept, ITEM_MIRROR_AWARD);
         LOG("[cheats] Mirror Mode unlocked\n");
+    }
+    if (g_cheat_give_orbs) {
+        g_cheat_give_orbs = false;
+        for (int i = 0; i < 8; i++) give(count, kept, ITEM_RARE_ORB_1 + i);
+        LOG("[cheats] Rare Orbs given\n");
     }
 }
