@@ -41,7 +41,7 @@ enum {  // NPlayerState.EItemType (the same in both versions)
     ITEM_DK_BARREL_CHARGE = 6,  // PortableDiddyBarrel_Charges
     ITEM_LIFE = 11,
     ITEM_MIRROR_AWARD = 54,     // Award_MirrorMode
-    ITEM_COUNT = 57,
+    ITEM_COUNT = 56,            // the item arrays' length in 1.0.0 (1.1.0's add Dixie's and Cranky's items)
 };
 // Cranky's items: Banana Juice (Shield), Squawks, Heart Boost, DK Barrel, Green Balloon, Crash Guard (and each one's
 // second-player / Diddy slot)
