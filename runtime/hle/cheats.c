@@ -21,7 +21,8 @@
 // Game speed is Unity's time scale, which the game's code goes by (Time.deltaTime) and sets itself: 0 while paused,
 // 1 after, and in some fades. What the game last set is multiplied by the speed. The two Time functions are called
 // from here, with the hooked function's registers kept.
-// All levels opens the world map's worlds, levels and paths with the map's own functions (open_map).
+// All levels opens the world map's worlds, levels and paths with the map's own functions (open_map). A level's opening
+// scene that already played is skipped (drop_spent_unlock_scene), with All levels off too.
 #include "../game_addresses.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -166,6 +167,68 @@ static void open_map(Cpu *c) {
             np);
 }
 
+enum {  // dk3ds script links (the same in both versions)
+    SCRIPT_DATA_LINKS = 0x30,        // m_data's List of links
+    LINK_STATE = 0x10,               // the sender's state that sends it (a 4CC)
+    LINK_TO_HANDLER = 0x1c,          // sent to a handler of the link's own, not to objects
+    GROUP_FIRST = 0x10,              // where a link goes: a ScriptObjectGroup, a run of the level's objects (shorts)
+    GROUP_COUNT = 0x12,
+    SCRIPT_OBJECTS_INSTANCE = 0x18,  // ScriptModule's static instance, and its List of the level's objects
+    SCRIPT_OBJECTS_LIST = 0x10,
+    STATE_IS07 = 0x49533037,         // 'IS07', which CMapManager.Ext_AIFSM_State_VictoryAnimation sends
+};
+
+// Element i of an IL2CPP List or array, or 0 when out of range
+static uint64_t list_item(uint64_t list, int64_t i) {
+    uint64_t items = list ? rd64(list + 0x10) : 0;
+    int32_t n = items ? *(volatile int32_t *)(uintptr_t)(list + 0x18) : 0;
+    return (i >= 0 && i < n && (uint64_t)i < rd64(items + 0x18)) ? rd64(items + 0x20 + 8 * (uint64_t)i) : 0;
+}
+static uint64_t array_item(uint64_t array, int64_t i) {
+    return (array && i >= 0 && (uint64_t)i < rd64(array + 0x18)) ? rd64(array + 0x20 + 8 * (uint64_t)i) : 0;
+}
+
+// A level whose opening plays a scene (7-2: the Factory's smoke clears when 7-1 is first beaten) has the map wait for
+// the scene's end before it takes input again. CMapManager.UnlockNextRecentlyUnlocked sets mVictoryAnimationRequest
+// when the level plays one (ISAN_PlaysCinematic); the victory state then sends the level's IS07 links, which start the
+// scene, and waits for the resume the scene sends when it ends. That scene also starts when DK walks onto a level
+// behind the smoke, and then records itself as seen (a CScriptMemoryRelay, kept in the save) by turning its first relay
+// off. All levels lets DK go there before 7-1 is beaten, so the first clear asks for a scene that can't start any more,
+// and the map stops taking input on every load, with the cheat off too. When everything the level's IS07 links reach
+// is inactive, the request is dropped: the map opens the level as it opens one without a scene.
+static void drop_spent_unlock_scene(void) {
+    uint64_t statics = class_statics(GA(MAP_MANAGER_CLASS_SLOT));
+    uint64_t mgr = statics ? rd64(statics + GA(MAP_MANAGER_INSTANCE)) : 0;
+    if (!mgr || !rd8(mgr + GA(MAP_VICTORY_ANIMATION_REQUEST))) return;
+    uint64_t level = rd64(mgr + GA(MAP_UNLOCK_AREA_NODE)), data = level ? rd64(level + GA(SCRIPT_OBJECT_DATA)) : 0;
+    uint64_t links = data ? rd64(data + SCRIPT_DATA_LINKS) : 0;
+    uint64_t objects_statics = class_statics(GA(SCRIPT_OBJECTS_CLASS_SLOT));
+    uint64_t objects_mgr = objects_statics ? rd64(objects_statics + SCRIPT_OBJECTS_INSTANCE) : 0;
+    uint64_t objects = objects_mgr ? rd64(objects_mgr + SCRIPT_OBJECTS_LIST) : 0;
+    if (!links || !objects) return;
+    // (m_connection_target: an array, the first of this object's entries in it, and how many, one per link)
+    uint64_t targets = rd64(level + GA(SCRIPT_OBJECT_TARGETS));
+    int32_t first_target = *(volatile int32_t *)(uintptr_t)(level + GA(SCRIPT_OBJECT_TARGETS) + 8);
+    int scene_links = 0;
+    for (int64_t i = 0;; i++) {
+        uint64_t link = list_item(links, i);
+        if (!link) break;
+        if (*(volatile uint32_t *)(uintptr_t)(link + LINK_STATE) != STATE_IS07) continue;
+        uint64_t group = array_item(targets, first_target + i);
+        if (rd8(link + LINK_TO_HANDLER) || !group) return;  // (can't tell)
+        int16_t first = *(volatile int16_t *)(uintptr_t)(group + GROUP_FIRST);
+        int16_t count = *(volatile int16_t *)(uintptr_t)(group + GROUP_COUNT);
+        for (int k = 0; k < count; k++) {
+            uint64_t obj = list_item(objects, first + k);
+            if (!obj || rd8(obj + GA(SCRIPT_OBJECT_ACTIVE))) return;
+        }
+        scene_links++;
+    }
+    if (!scene_links) return;
+    *(volatile uint8_t *)(uintptr_t)(mgr + GA(MAP_VICTORY_ANIMATION_REQUEST)) = 0;
+    LOG("[cheats] map: this level's opening scene already played, opening it without\n");
+}
+
 void cheats_frame(Cpu *c) {
     static bool env_read;  // (test) LARECOMP_CHEATS: those on (not saved; docs/debug-hooks.md)
     if (!env_read) {
@@ -200,6 +263,7 @@ void cheats_frame(Cpu *c) {
         }
     }
     game_speed(c);
+    drop_spent_unlock_scene();  // (whether All levels is on or not: the save keeps the scene seen)
     if (g_settings.cheat_levels) open_map(c);
     static int log_items = -1;  // (debug) LARECOMP_CHEATS_LOG=1: log the item counts when they change
     if (log_items < 0) log_items = ENV("LARECOMP_CHEATS_LOG") != NULL;
