@@ -22,6 +22,7 @@
 #define WB_COUNT 4
 #define MIXBUF_MAX 24
 #define HIST 4
+#define UPMIX_DELAY 1024  // (audout upmix: rear delay line, samples - 15 ms up to 64 kHz)
 
 typedef struct {
     uint64_t addr, size, ctx;
@@ -1073,6 +1074,9 @@ typedef struct AudioOut {
     uint32_t rate, channels, state;
     uint64_t tags[64], sizes[64], datas[64];
     SDL_AudioStream *stream;
+    int out_ch;  // channels sent to the stream: the game's own, or 6 when its stereo is spread for 5.1 (upmix below)
+    float lfe_lp, rear_lp[2], rear_dl[2][UPMIX_DELAY];  // upmix state: LFE low-pass, rear low-passes and delay lines
+    int rear_at;
     FILE *wav;
     uint32_t wav_bytes;
     int queued, released_n;
@@ -1167,36 +1171,98 @@ RT_ON_RESET(audio_reset) {
 void audio_stop_all(void) { audio_reset(); }
 #endif
 
+// 5.1 for DKCR's stereo: the game always opens its output with 2 channels (a constant before its
+// OpenDefaultAudioOut, main+0x10aec28 in 1.1.0; it never uses the audio renderer, the 5.1 mix above), so with
+// Audio > Output at 5.1 its stereo is spread over the six speakers here, as a receiver's stereo-to-surround mode
+// would: the fronts as they are, a centre from what both sides share, the low end of that on the LFE, and the rears
+// a quieter, softened copy of the fronts 15 ms later (that late, the ear still places the sound in front).
+// SDL3's own stereo-to-5.1 leaves those four channels silent, which is what players with a 5.1 system heard.
+static int audout_out_ch(const AudioOut *a) {
+    return a->channels == 2 && g_settings.audio_out == AUDIO_OUT_51 ? 6 : (int)a->channels;
+}
+
+static void upmix_51(AudioOut *a, const int16_t *in, float *out, uint64_t frames) {
+    float rate = (float)(a->rate ? a->rate : 48000);
+    float k_lfe = 1.0f - expf(-2.0f * 3.14159265f * 120.0f / rate), k_rear = 1.0f - expf(-2.0f * 3.14159265f * 7000.0f / rate);
+    int delay = (int)(0.015f * rate);
+    if (delay > UPMIX_DELAY) delay = UPMIX_DELAY;
+    for (uint64_t i = 0; i < frames; i++) {
+        float L = in[i * 2] / 32768.f, R = in[i * 2 + 1] / 32768.f, M = 0.5f * (L + R);
+        a->lfe_lp += k_lfe * (M - a->lfe_lp);
+        int at = a->rear_at, from = (at + UPMIX_DELAY - delay) % UPMIX_DELAY;
+        a->rear_dl[0][at] = L, a->rear_dl[1][at] = R;
+        a->rear_at = (at + 1) % UPMIX_DELAY;
+        for (int s = 0; s < 2; s++) a->rear_lp[s] += k_rear * (a->rear_dl[s][from] - a->rear_lp[s]);
+        float *o = out + i * 6;  // FL FR FC LFE BL BR (SDL3's 5.1 order)
+        o[0] = L, o[1] = R, o[2] = 0.5f * M, o[3] = a->lfe_lp, o[4] = 0.5f * a->rear_lp[0], o[5] = 0.5f * a->rear_lp[1];
+    }
+}
+
+// (the thread's, or audout_u's before the thread starts; under the track lock: audio_set_background walks the streams)
+static void audout_open_stream(AudioOut *a) {
+    a->out_ch = audout_out_ch(a);
+    if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
+    SDL_AudioSpec spec = {a->out_ch == (int)a->channels ? SDL_AUDIO_S16 : SDL_AUDIO_F32, a->out_ch, (int)a->rate};
+    a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    if (!a->stream) { LOG("[audout] SDL audio open failed: %s\n", SDL_GetError()); return; }
+    if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
+    if (!audio_paused()) SDL_ResumeAudioStreamDevice(a->stream);
+}
+
+// What the stream holds ahead of the device, in bytes of what it's given: 2 device periods.
+static int audout_target(AudioOut *a) {
+    if (!a->stream) return 0;
+    SDL_AudioSpec dev;
+    int dev_frames = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a->stream), &dev, &dev_frames) || dev_frames <= 0)
+        dev_frames = 1024;
+    int frame_bytes = a->out_ch == (int)a->channels ? 2 * a->out_ch : 4 * a->out_ch;
+    return 2 * dev_frames * frame_bytes;  // (at the source rate: close enough at 48 kHz)
+}
+
 // Buffers are copied into an SDL stream and released once the stream has drained below its target, so the
 // stream plays the role of the hardware queue. Without a device, buffers are released in real time.
 static void *audout_thread(void *arg) {
     AudioOut *a = arg;
     uint32_t ch = a->channels ? a->channels : 2;
-    int target = 0;
-    if (a->stream) {
-        SDL_AudioSpec dev;
-        int dev_frames = 0;
-        if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a->stream), &dev, &dev_frames) || dev_frames <= 0)
-            dev_frames = 1024;
-        target = 2 * dev_frames * 2 * (int)ch;  // bytes of s16 at the source rate (close enough at 48 kHz)
-    }
+    int target = audout_target(a);
+    float up[6 * 1024];
     while (!a->quit) {
+        // Audio > Output changed: reopen the stream for the other channel count (what is queued is dropped)
+        if (a->out_ch != audout_out_ch(a)) {
+            audio_track_lock(true);
+            if (a->stream) SDL_DestroyAudioStream(a->stream), a->stream = NULL;
+            audout_open_stream(a);
+            audio_track_lock(false);
+            target = audout_target(a);
+            LOG("[audout] output now %d ch\n", a->out_ch);
+        }
         pthread_mutex_lock(&a->lock);
         uint64_t size = 0, tag = 0, data = 0;
         if (a->state == 0 && a->queued) { size = a->sizes[0]; tag = a->tags[0]; data = a->datas[0]; }
         pthread_mutex_unlock(&a->lock);
         if (!size) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); continue; }
         uint64_t frames = size / (2 * ch);
+        bool upmix = a->out_ch != (int)a->channels;
         if (a->stream) {
             apply_gain(a->stream);
-            if (data) SDL_PutAudioStreamData(a->stream, (const void *)(uintptr_t)data, (int)size);
+            if (data && upmix)
+                for (uint64_t f = 0; f < frames; f += 1024) {
+                    uint64_t n = frames - f < 1024 ? frames - f : 1024;
+                    upmix_51(a, (const int16_t *)(uintptr_t)data + f * 2, up, n);
+                    SDL_PutAudioStreamData(a->stream, up, (int)(n * 6 * sizeof(float)));
+                    if (a->wav) { fwrite(up, 1, n * 6 * sizeof(float), a->wav); a->wav_bytes += (uint32_t)(n * 6 * sizeof(float)); }
+                }
+            else if (data) SDL_PutAudioStreamData(a->stream, (const void *)(uintptr_t)data, (int)size);
             while (SDL_GetAudioStreamQueued(a->stream) > target && !a->quit) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
         } else {
             uint64_t ns = frames * 1000000000ull / (a->rate ? a->rate : 48000);
             struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
             nanosleep(&ts, NULL);
         }
-        if (a->wav && data) { fwrite((const void *)(uintptr_t)data, 1, size, a->wav); a->wav_bytes += (uint32_t)size; }
+        // (LARECOMP_AUDOUT_WAV: raw samples as the stream gets them - the game's s16, or the upmix's 6 channels of f32)
+        if (a->wav && data && !(upmix && a->stream)) { fwrite((const void *)(uintptr_t)data, 1, size, a->wav); a->wav_bytes += (uint32_t)size; }
         pthread_mutex_lock(&a->lock);
         if (a->queued && a->tags[0] == tag) {
             if (a->released_n < 64) a->released[a->released_n++] = a->tags[0];
@@ -1292,14 +1358,7 @@ SERVICE("audout:u", audout_u) {
         pthread_mutex_init(&a->lock, NULL);
         a->event = kernel_create_event_pair(&a->ev_w, &a->ev_r);
         if (getenv("LARECOMP_AUDOUT_WAV")) a->wav = fopen(getenv("LARECOMP_AUDOUT_WAV"), "wb");
-        if (!(getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) && SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-            SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)a->channels, (int)a->rate};
-            a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-            if (a->stream) {
-                if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
-                if (!audio_paused()) SDL_ResumeAudioStreamDevice(a->stream);
-            }
-        }
+        audout_open_stream(a);
         pthread_create(&a->thread, NULL, audout_thread, a);
         audio_track(NULL, a);
         IpcBuf *b = out_buf(req, 0);
@@ -1312,7 +1371,7 @@ SERVICE("audout:u", audout_u) {
         Service *svc = service_new("IAudioOut", audio_out, a);
         svc->on_close = audout_close;
         ipc_return_object(resp, svc);
-        LOG("[audout] opened %u Hz, %u ch\n", a->rate, a->channels);
+        LOG("[audout] opened %u Hz, %u ch%s\n", a->rate, a->channels, a->out_ch != (int)a->channels ? ", spread to 5.1" : "");
         break;
     }
     default: LOG("[audout] cmd %u (ok)\n", req->cmd);
