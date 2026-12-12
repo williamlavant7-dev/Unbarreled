@@ -159,6 +159,10 @@ uint64_t plat_mem_used_bytes(void) {  // (private bytes: Task Manager's Memory c
     PROCESS_MEMORY_COUNTERS_EX pm = {.cb = sizeof pm};
     return K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof pm) ? pm.PrivateUsage : 0;
 }
+uint64_t plat_mem_free_bytes(void) {  // (Task Manager's Available)
+    MEMORYSTATUSEX m = {.dwLength = sizeof m};
+    return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys : 0;
+}
 
 uint64_t plat_thread_cpu_ns(void) {
 #if defined(__x86_64__) || defined(_M_X64)
