@@ -64,7 +64,10 @@ const char *hle_name_at(uint64_t pc) {
     return i < hle_count ? hle_slots[i].name : NULL;
 }
 
+// (by name: an in-place reboot registers them again, perhaps for another game version's addresses)
 void hle_override(uint64_t addr, HostFn fn, const char *name) {
+    for (int i = 0; i < override_count; i++)
+        if (!strcmp(overrides[i].name, name)) { overrides[i].addr = addr, overrides[i].fn = fn; return; }
     if (override_count == MAX_OVERRIDE) FATAL("too many overrides\n");
     overrides[override_count].addr = addr;
     overrides[override_count].fn = fn;

@@ -152,3 +152,12 @@ GA_ADDR(MAP_SET_TOKEN_AREA_NODE,          0x7002b879a0)
 GA_ADDR(CAMERA_RESET_ASPECT,              0x7000b9afc4)
 GA_ADDR(CAMERA_ASPECT,                    0x4e0)
 GA_ADDR(CAMERA_ASPECT_AUTO,               0x512)
+// DKCR: the cloud transition's camera (dk3ds.UnityCloudTransitionAdapter, runtime/hle/hooks.c): its LateUpdate, which
+// puts the camera in the current camera's stack while it's an overlay, the game's own two functions that make it a
+// base camera (drawn by itself) or an overlay, m_isOverlay and m_currentActiveCamera; and Behaviour.isActiveAndEnabled
+GA_ADDR(CLOUD_LATE_UPDATE,                0x7002d6e6b0)
+GA_ADDR(CLOUD_SET_CAMERA_AS_BASE,         0x7002d6dd70)
+GA_ADDR(CLOUD_SET_CAMERA_AS_OVERLAY,      0x7002d6e5f0)
+GA_ADDR(CLOUD_IS_OVERLAY,                 0x90)
+GA_ADDR(CLOUD_ACTIVE_CAMERA,              0x98)
+GA_ADDR(BEHAVIOUR_IS_ACTIVE_AND_ENABLED,  0x70050335c0)
