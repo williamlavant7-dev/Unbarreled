@@ -6,6 +6,7 @@ Usage: gen.py <name> <nso> <base> <outdir> [--hle hle_symbols.txt] [--simd asm|c
 --new-chunk-bounds: cut the files by size and save those cuts to tools/chunk_bounds.py (every file compiles once).
 """
 import argparse
+import array
 import bisect
 import os
 import platform
@@ -48,9 +49,16 @@ class Module:
         n = self.nso
         self.lo = base + n.text[0]
         self.hi = base + n.text[0] + n.text[1]
-        self.words = struct.unpack(f'<{n.text[1] // 4}I', bytes(n.image[n.text[0]:n.text[0] + n.text[1]]))
+        # The scan lifts every instruction and keeps it for the C: 22 million in 1.1.0's main. As a tuple of ints, a
+        # dict by address and an Insn each, that peaked at 8 GB, beside the compilers on a 16 GB PC (issue #4); now a
+        # packed array, a list by word and one Insn for each distinct plain instruction (never changed once lifted).
+        self.words = array.array('I', bytes(n.image[n.text[0]:n.text[0] + n.text[1]]))
+        assert self.words.itemsize == 4
+        if sys.byteorder != 'little':
+            self.words.byteswap()
         self.lifter = Lifter(base, simd)
-        self.cache = {}
+        self.cache = [None] * len(self.words)
+        self.shared = {}  # C code -> the one Insn of the plain 'op's with that code
         self.stats = Counter()
         self.mu = None
 
@@ -61,14 +69,17 @@ class Module:
         return self.words[(a - self.lo) // 4]
 
     def lift(self, a):
-        ins = self.cache.get(a)
+        i = (a - self.lo) // 4
+        ins = self.cache[i]
         if ins is None:
             try:
-                ins = self.lifter.lift(self.word(a), a)
+                ins = self.lifter.lift(self.words[i], a)
             except Unsupported as e:
                 self.stats['unsupported'] += 1
                 ins = Insn('trap', f'rt_udf(c, {gaddr(a)}); /* {e} */')
-            self.cache[a] = ins
+            if ins.kind == 'op' and ins.target is None and ins.cond is None and ins.asm is None:
+                ins = self.shared.setdefault(ins.code, ins)
+            self.cache[i] = ins
         return ins
 
     def boundaries(self):

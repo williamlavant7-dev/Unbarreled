@@ -798,6 +798,13 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     int reused = 0, compiled = 0;
     unsigned long long done_bytes = 0;
     double shown = 0;
+    // Memory: the job count goes by the RAM installed, but what's free depends on everything else open, and a compile
+    // takes up to 0.7 GB (main's heaviest files, measured). Another one starts only while this much stays free, so
+    // the build never pushes the PC into swapping (a 16 GB PC went down at 69%, where main's densest files compile:
+    // issue #4). LARECOMP_BUILD_FREE_MB: another amount (test).
+    const char *free_env = getenv("LARECOMP_BUILD_FREE_MB");
+    uint64_t keep_free = (free_env ? strtoull(free_env, NULL, 10) : 2048) << 20;
+    int checked = -1, held = 0, fewest = jobs;  // (checked: the unit at next, known not cached, waiting for memory)
     {
         add_unit(&units, t.entry, work, "gamelib_entry");
     }
@@ -853,12 +860,25 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         // compiles
         while (nrun < jobs && next < units.n) {
             Unit *u = &units.u[next];
+            int cached = 0;
+            if (next != checked) {
 #ifdef __ANDROID__  // (before the cache hashes the file; unit 0 is the shipped entry file)
-            if (next > 0 && g_nhot && !mark_cold(u->src)) LOG("[gamebuild] couldn't mark cold functions in %s\n", u->src);
+                if (next > 0 && g_nhot && !mark_cold(u->src)) LOG("[gamebuild] couldn't mark cold functions in %s\n", u->src);
 #endif
-            int cached = build_cache_object(cache, u->stem, u->src, u->source_hash);
+                cached = build_cache_object(cache, u->stem, u->src, u->source_hash);
+            }
             if (cached < 0) { snprintf(why, why_size, LN("A generated source file is missing or unreadable.")); ok = false; break; }
             if (cached && next != 0) { done_bytes += u->bytes; ++reused; ++next; continue; }
+            uint64_t free_now = nrun ? plat_mem_free_bytes() : 0;
+            if (free_now && free_now < keep_free) {
+                if (checked != next && !held++)  // (each compile counted once, however long it waits)
+                    LOG("[gamebuild] %llu MB of memory free: more compiles wait until %llu MB are\n",
+                        (unsigned long long)(free_now >> 20), (unsigned long long)(keep_free >> 20));
+                if (nrun < fewest) fewest = nrun;
+                checked = next;
+                break;
+            }
+            checked = -1;
             PlatProc p = start_compile(&t, &units.u[next]);
             if (!p) { snprintf(why, why_size, LN("the compiler didn't start")); ok = false; break; }
             run[nrun].p = p, run[nrun].unit = next++;
@@ -883,7 +903,10 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
             run[k--] = run[--nrun];
         }
         if (!ok) break;
-        if (gens_done && next == units.n && nrun == 0) break;
+        if (gens_done && next == units.n && nrun == 0) {
+            if (held) LOG("[gamebuild] %d compiles waited for memory (down to %d at once)\n", held, fewest);
+            break;
+        }
 
         // progress: the generator's share (its functions written), the compiler's (bytes of C compiled, of an
         // estimate of all of it while the generator still writes)

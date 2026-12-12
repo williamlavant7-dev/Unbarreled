@@ -308,6 +308,15 @@ uint64_t plat_mem_used_bytes(void) {  // (resident pages: /proc/self/statm's sec
     if (f) fclose(f);
     return ok ? res * (uint64_t)sysconf(_SC_PAGESIZE) : 0;
 }
+uint64_t plat_mem_free_bytes(void) {  // (/proc/meminfo's MemAvailable)
+    FILE *f = fopen("/proc/meminfo", "r");
+    char line[128];
+    unsigned long long kb = 0;
+    while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1) break;
+    if (f) fclose(f);
+    return kb * 1024;
+}
 
 uint64_t plat_thread_cpu_ns(void) {
     struct timespec ts;

@@ -66,6 +66,7 @@ uint64_t plat_mem_used_bytes(void) {  // (the footprint Activity Monitor shows a
     mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
     return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmi, &n) == KERN_SUCCESS ? vmi.phys_footprint : 0;
 }
+uint64_t plat_mem_free_bytes(void) { return 0; }  // (untested platforms: unknown, so the game code build doesn't wait)
 
 uint64_t plat_thread_cpu_ns(void) {
     struct timespec ts;
