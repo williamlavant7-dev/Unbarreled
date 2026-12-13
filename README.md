@@ -47,10 +47,22 @@ Known issues:
 
 ## System requirements
 
-- Windows 10 or 11, x86-64, a CPU with SSE4.2 (Intel 2008 / AMD 2011 or newer). On a CPU without AVX2 (older than
-  Intel Haswell / AMD Zen) the game code is built for that CPU and runs a little slower.
-- A GPU with Vulkan 1.3 (NVIDIA, AMD or Intel, with a current driver)
+|  | Minimum (60 fps at 1080p) | Recommended (120 fps, or above 1080p) |
+|---|---|---|
+| System | Windows 10 or 11, 64-bit | Windows 10 or 11, 64-bit |
+| CPU | 6 cores, for example Intel Core i5-9400F | Intel Core i5-12400F or AMD Ryzen 5 5600X |
+| GPU | NVIDIA GeForce GTX 1660 or AMD Radeon 780M (built-in graphics) | NVIDIA GeForce RTX 3060 or better |
+| Memory | 8 GB | 16 GB |
+| Storage | 20 GB free: your game files take 13 to 15 GB | The same, on an SSD |
+
+- The GPU needs Vulkan 1.3 (NVIDIA, AMD or Intel, with a current driver).
+- The CPU needs SSE4.2 (Intel 2008 / AMD 2011 or newer). On a CPU without AVX2 (older than Intel Haswell / AMD Zen)
+  the game code is built for that CPU and runs a little slower.
+- The first start builds the game code: 30 to 60 minutes, longer on a slower CPU or with less memory.
 - Your own game files of *Donkey Kong Country Returns HD* for Switch: the `exefs` and `romfs` folders
+
+The game moves a fixed step each frame, as on Switch: a PC that can't keep up plays in slow motion rather than
+skipping frames.
 
 ## Building and playing (Windows)
 
