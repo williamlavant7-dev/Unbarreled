@@ -35,6 +35,9 @@ static _Atomic int64_t sampling;
 // player 1's has been used (before that, a press on another pad still makes that one player 1's: #455). The keyboard
 // and the touch controls stay player 1's.
 static SDL_Gamepad *pad2;
+void motion_use_pad(SDL_Gamepad *g);                                   // runtime/hle/motion.c
+void motion_sensor_event(int type, const float v[3], uint64_t ns);     // (the same)
+extern bool menu_input_captured(void);                                 // runtime/ui/menu.mm
 static _Atomic uint64_t pad2_buttons;
 static _Atomic int32_t pad2_lx, pad2_ly, pad2_rx, pad2_ry;
 static bool pad_used;  // player 1's gamepad has pressed a button
@@ -325,7 +328,7 @@ bool input_user_blocked(const SDL_Event *e) {
     case SDL_EVENT_MOUSE_WHEEL:
     case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP: case SDL_EVENT_JOYSTICK_ADDED: case SDL_EVENT_JOYSTICK_AXIS_MOTION:
-    case SDL_EVENT_JOYSTICK_BUTTON_DOWN: case SDL_EVENT_JOYSTICK_BUTTON_UP:
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN: case SDL_EVENT_JOYSTICK_BUTTON_UP: case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
         return true;
     default:
         return false;
@@ -453,6 +456,7 @@ static void use_pad(SDL_JoystickID id, const char *why) {
     LOG("[input] gamepad: %s%s\n", SDL_GetGamepadName(pad), why);
     note_family();
     recompute_pad();
+    motion_use_pad(pad);
 }
 #ifdef __ANDROID__
 // Android lists other input devices as gamepads too (a wireless keyboard / mouse receiver's media keys: "Logitech USB
@@ -541,6 +545,7 @@ void input_handle_event(const SDL_Event *e) {
         if (g && g == pad) {
             SDL_RumbleGamepad(pad, 0, 0, 0);
             pad = NULL;
+            motion_use_pad(NULL);
             led_forget();  // (gone: it shows its own colour when it comes back)
             rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;
         }
@@ -622,6 +627,10 @@ void input_handle_event(const SDL_Event *e) {
         recompute_pad();
         // the controller in use (a stick or trigger well off centre - not drift; a press: above): the touch controls hide
         if (abs(e->gaxis.value) > 12000) touch_pad_used();
+        break;
+    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:  // (the game's controller's motion: runtime/hle/motion.c)
+        if (pad && e->gsensor.which == SDL_GetGamepadID(pad) && !host_test && !menu_input_captured())
+            motion_sensor_event(e->gsensor.sensor, e->gsensor.data, e->gsensor.sensor_timestamp);
         break;
     }
 }
@@ -916,7 +925,12 @@ extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or n
 uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | touch_buttons()) | script_buttons; }
 
 static bool p2_connected(void) { return pad2 || script2_on; }
-static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry);
+static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry, uint32_t attributes);
+// Player 1's controller as the game sees it: a Pro Controller (FullKey), or with Motion controls on a pair of Joy-Con
+// (JoyDual), the one the game offers motion controls with (its Controller Selection greys them out otherwise). The
+// game reads it every frame: when it changes, it asks for the controller as on Switch ("press L + R").
+bool motion_joycon_pair(void);  // runtime/hle/motion.c
+static uint64_t p1_style(void) { return motion_joycon_pair() ? 4 : 1; }
 static void fill_p2(uint8_t *s);
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
@@ -963,13 +977,14 @@ static void fill_state(Cpu *c) {
     touch_stick(&tlx, &tly);
     int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx + tlx) + script_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly + tly) + script_ly);
     int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry) + script_ry);
-    b = put_state(s, b, lx, ly, rx, ry);
+    // (attributes: IsConnected; a Joy-Con pair also has each Joy-Con connected, bits 2 and 4)
+    b = put_state(s, b, lx, ly, rx, ry, p1_style() == 4 ? 0x15 : 1);
     static uint64_t last_b;
     if (b != last_b && getenv("LARECOMP_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
     last_b = b;
 }
 // The buttons, the sticks and their directions as buttons, connected
-static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry, uint32_t attributes) {
     // stick directions also appear as buttons (bits 16-23)
     if (lx < -16000) b |= 1ull << 16;
     if (ly > 16000) b |= 1ull << 17;
@@ -984,7 +999,7 @@ static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_
     *(int32_t *)(s + 20) = ly;
     *(int32_t *)(s + 24) = rx;
     *(int32_t *)(s + 28) = ry;
-    *(uint32_t *)(s + 32) = 1;  // IsConnected
+    *(uint32_t *)(s + 32) = attributes;
     return b;
 }
 
@@ -1003,7 +1018,7 @@ static void fill_p2(uint8_t *s) {
     uint64_t b = menu ? script2_buttons : held | tap | script2_buttons;
     int32_t lx = clamp_axis((menu ? 0 : pad2_lx) + script2_lx), ly = clamp_axis((menu ? 0 : pad2_ly) + script2_ly);
     int32_t rx = clamp_axis((menu ? 0 : pad2_rx) + script2_rx), ry = clamp_axis((menu ? 0 : pad2_ry) + script2_ry);
-    b = put_state(s, b, lx, ly, rx, ry);
+    b = put_state(s, b, lx, ly, rx, ry, 1);
     static uint64_t last_b;
     if (b != last_b && getenv("LARECOMP_INPUT2")) LOG("[input] id 0x1 buttons %#llx\n", (unsigned long long)b);
     last_b = b;
@@ -1021,7 +1036,7 @@ HLE_FUNC("_ZN2nn3hid15GetNpadStyleSetERKj", hid_style_set) {
     uint32_t id = *(uint32_t *)(uintptr_t)c->x[0];
     static int nlog;
     if (nlog++ < 4) LOG("[input] GetNpadStyleSet id %#x\n", id);
-    c->x[0] = id == 0 || (id == 1 && p2_connected()) ? 1 : 0;  // docked: no handheld controller
+    c->x[0] = id == 0 ? p1_style() : id == 1 && p2_connected() ? 1 : 0;  // docked: no handheld controller
 }
 
 // BindNpadStyleSetUpdateEvent(id, SystemEventType*, clear mode): signaled once so the game sees a
