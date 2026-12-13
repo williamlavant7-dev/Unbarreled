@@ -351,6 +351,10 @@ extern "C" void controls_tab_draw(float scale) {
             g_settings.rumble_strength = (i + 1) * 25;
         opt_child_end();
     }
+    opt_toggle("Motion controls", &g_settings.motion, false,
+               "Shake the controller to roll and ground pound. Needs a controller with motion sensors, such as a "
+               "DualSense, a Switch Pro Controller or Joy-Con. The game then shows it as Joy-Con: turn on Motion "
+               "Controls in the game's Controller Selection too.");
     opt_toggle("Controller light", &g_settings.controller_light, true, "The light bar shows Link's health.");
     {
         static const char *const fam[] = {LN("Nintendo"), LN("Xbox"), LN("PlayStation")};

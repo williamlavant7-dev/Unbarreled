@@ -33,6 +33,8 @@ up and builds everything for you.
 - Controllers through SDL 3, including DualSense and Xbox controllers.
 - Saves, the HUD and the menus.
 - Two players: a second controller is player 2.
+- Motion controls (Settings > Controls): shake a controller with motion sensors (DualSense, DualShock 4, Switch Pro
+  Controller, Joy-Con) to roll and ground pound, as with Joy-Con on Switch.
 - Wide and ultrawide screens (21:9, 32:9): the view widens, the HUD stays in the middle.
 - Mods: put game data mods in the `mods` folder and turn them on and off in Settings > Mods.
 - Cheats in the in-game menu: invincibility, infinite lives, banana coins, Cranky items and crash guard, Diddy any

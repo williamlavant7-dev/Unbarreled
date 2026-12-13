@@ -78,6 +78,8 @@ typedef struct {
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
     bool controller_light; // the controller's light bar (runtime/led.h, hle/input.c)
+    bool motion;         // Motion controls: the controller's motion sensor reaches the game, which then sees a pair of
+                         // Joy-Con (the controller it offers motion controls with: runtime/hle/motion.c)
     bool bg_input;       // controllers keep working while the window isn't in front (SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS)
     bool pause_unfocused; // the game stops while its window isn't in front (runtime/hle/vi.c)
     bool mute_unfocused;  // the game's sound is muted while its window isn't in front (runtime/services/audio.c apply_gain)

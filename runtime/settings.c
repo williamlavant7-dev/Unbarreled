@@ -336,6 +336,7 @@ void settings_load(void) {
             if (v >= 25 && v <= 400) g_settings.cheat_speed = v;
         }
         else if (!strcmp(key, "background_input")) g_settings.bg_input = atoi(val) != 0;
+        else if (!strcmp(key, "motion_controls")) g_settings.motion = atoi(val) != 0;
         else if (!strcmp(key, "pause_unfocused")) g_settings.pause_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "mute_unfocused")) g_settings.mute_unfocused = atoi(val) != 0;
         else if (!strcmp(key, "remember_window")) g_settings.remember_window = atoi(val) != 0;
@@ -488,6 +489,7 @@ void settings_save(void) {
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "controller_light = %d\n", g_settings.controller_light);
     fprintf(f, "background_input = %d\n", g_settings.bg_input);
+    fprintf(f, "motion_controls = %d\n", g_settings.motion);
     fprintf(f, "pause_unfocused = %d\nremember_window = %d\n", g_settings.pause_unfocused, g_settings.remember_window);
     fprintf(f, "mute_unfocused = %d\n", g_settings.mute_unfocused);
     fprintf(f, "frame_rate = %d\n", g_settings.frame_rate);
