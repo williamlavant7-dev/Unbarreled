@@ -1523,6 +1523,19 @@ static void general_draw(float scale) {
                        menus_only ? "The language of the menus. The game has no text in this language, so it stays English."
                                   : "The language of the menus and the game's text. The game's text changes after a restart."))
             settings_save();
+        // in game, the game's text in another language than the one chosen (it reads it as it starts): a button to
+        // start it again in the new one, as Frame rate's
+        const char *told = rt_boot_language();
+        if (g_tabs_in_game && told && strcmp(settings_language(), told)) {
+            opt_button_next();
+            if (opt_action("Restart game to apply", "",
+                           "The game starts again in this language. Progress since your last save is lost.")) {
+                LOG("[menu] language %s chosen: the game boots again\n", settings_language());
+                settings_save();
+                rt_request_reboot(RT_REBOOT_GAME);
+                set_open(false);
+            }
+        }
     }
     {
         // which release to play, when game files of two are there (runtime/main.c: versions/ in the data folder). The

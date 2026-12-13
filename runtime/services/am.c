@@ -1,4 +1,5 @@
 // Applet manager (appletOE), apm, and lm.
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -15,12 +16,25 @@ static uint32_t msg_queue[16];
 static int msg_count;
 
 static bool preselected_popped;
+// The language the game was told at this boot: it reads it as it starts (here and set's GetLanguageCode) and keeps
+// its text and fonts in it until it starts again, as on the console. The menu's Language row offers a restart when
+// another one is chosen since (runtime/ui/menu.mm general_draw).
+static const char *_Atomic boot_language;
 RT_ON_RESET(am_reset) {  // (reboot: the message queue starts over with FocusStateChanged)
     msg_event = NULL;
     msg_event_r = msg_event_w = 0;
     msg_count = 0;
     preselected_popped = false;
+    boot_language = NULL;  // (the next boot is told the setting's language)
 }
+
+// settings_language() for the game, noting the first one a boot is told (codes are static strings)
+const char *rt_tell_game_language(void) {
+    const char *l = settings_language(), *none = NULL;
+    atomic_compare_exchange_strong(&boot_language, &none, l);
+    return l;
+}
+const char *rt_boot_language(void) { return boot_language; }  // NULL: not asked yet this boot
 
 static void am_init_once(void) {
     if (msg_event) return;
@@ -153,7 +167,7 @@ static void application_functions(Service *s, IpcReq *req, IpcResp *resp) {
     case 20: OUT(uint64_t, 0) = 0; resp_size(resp, 8); break;  // EnsureSaveData
     case 21: {  // GetDesiredLanguage: the game's text language (settings: runtime/settings.c, "language")
         char lang[8] = {0};
-        snprintf(lang, sizeof lang, "%s", settings_language());
+        snprintf(lang, sizeof lang, "%s", rt_tell_game_language());
         memcpy(resp->data, lang, 8);
         resp_size(resp, 8);
         break;
