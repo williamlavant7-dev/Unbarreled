@@ -95,4 +95,8 @@ void kernel_hang_hooks(bool (*check)(uint64_t limit_ns, char *why, size_t n), vo
 void kernel_hang_paused_hook(bool (*paused)(void));
 uint64_t kernel_heap_size(void);  // bytes from HEAP_BASE the game has mapped memory in (rt.h: the renderers import them)
 uint64_t kernel_window_gen(void);  // bumped by each mapping into that window
-bool kernel_window_committed(uint64_t off, uint64_t size);  // [HEAP_BASE + off, + size) all mapped by the game
+// [HEAP_BASE + off, + size) all in blocks the game has mapped memory in (committed): then kept committed from now on,
+// for a host pointer import that pins them. False: some of it is reserved pages, which an import can't pin.
+bool kernel_window_keep(uint64_t off, uint64_t size);
+void kernel_window_keep_all(void);         // the window is imported in one piece: no block is decommitted
+uint64_t kernel_window_decommitted(void);  // bytes of the window given back to the OS so far (the log)

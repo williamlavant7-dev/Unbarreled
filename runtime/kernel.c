@@ -1,4 +1,5 @@
 // A small Horizon kernel: handles, threads, synchronization, memory, and the SVC dispatcher.
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -167,26 +168,62 @@ uint64_t kernel_heap_size(void) { return __atomic_load_n(&window_extent, __ATOMI
 // touches are committed whole.
 #define WINDOW_CHUNK (16ull << 20)
 static uint64_t window_gen;
-// The blocks committed so far (never decommitted, a reboot included): the rest of the window is reserved pages, which
-// a host pointer import can't pin.
+// The blocks committed: the rest of the window is reserved pages, which a host pointer import can't pin.
 static uint8_t window_committed[HEAP_MAX / WINDOW_CHUNK];
+// Blocks a renderer import pins (kernel_window_keep) stay committed; the others are decommitted once nothing is mapped
+// in them any more (window_unmapped). DKCR maps each level's memory at new addresses in the window: with every block
+// kept, the commit charge grew ~0.5 GB with each level loaded, from 5 GB in the first to 14 GB after a dozen, and
+// Windows trimmed the game's working set to make room (25 levels entered and quit, 1.0.0). Imported blocks are few
+// (18, 288 MB, in a level). window_whole: the renderer imports the window in one piece, nothing is decommitted.
+static uint8_t window_kept[HEAP_MAX / WINDOW_CHUNK];
+static bool window_whole;
+static uint64_t window_decommitted;  // (bytes, for the log)
+// regions[] and the window's blocks change together under this: game threads map and unmap at the same time, and the
+// renderer keeps blocks from its own threads. Decommitting a block a mapping had just reached would lose its memory.
+static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
 uint64_t kernel_window_gen(void) { return __atomic_load_n(&window_gen, __ATOMIC_ACQUIRE); }
-bool kernel_window_committed(uint64_t off, uint64_t size) {
+bool kernel_window_keep(uint64_t off, uint64_t size) {
     if (!size || off >= HEAP_MAX || size > HEAP_MAX - off) return false;
-    for (uint64_t b = off / WINDOW_CHUNK; b <= (off + size - 1) / WINDOW_CHUNK; b++)
-        if (!__atomic_load_n(&window_committed[b], __ATOMIC_ACQUIRE)) return false;
-    return true;
+    uint64_t first = off / WINDOW_CHUNK, last = (off + size - 1) / WINDOW_CHUNK;
+    bool ok = true;
+    pthread_mutex_lock(&mem_lock);
+    for (uint64_t b = first; b <= last && ok; b++) ok = window_committed[b];
+    if (ok) for (uint64_t b = first; b <= last; b++) window_kept[b] = 1;
+    pthread_mutex_unlock(&mem_lock);
+    return ok;
 }
+void kernel_window_keep_all(void) {
+    pthread_mutex_lock(&mem_lock);
+    window_whole = true;
+    pthread_mutex_unlock(&mem_lock);
+}
+uint64_t kernel_window_decommitted(void) { return __atomic_load_n(&window_decommitted, __ATOMIC_RELAXED); }
+// (mem_lock held)
 static void window_mapped(uint64_t addr, uint64_t size) {
     if (addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return;
     uint64_t lo = (addr - HEAP_BASE) & ~(WINDOW_CHUNK - 1), hi = (addr + size - HEAP_BASE + WINDOW_CHUNK - 1) & ~(WINDOW_CHUNK - 1);
     if (hi > HEAP_MAX) hi = HEAP_MAX;
     plat_commit(HEAP_BASE + lo, hi - lo);
-    for (uint64_t b = lo / WINDOW_CHUNK; b < hi / WINDOW_CHUNK; b++)
-        __atomic_store_n(&window_committed[b], 1, __ATOMIC_RELEASE);
+    for (uint64_t b = lo / WINDOW_CHUNK; b < hi / WINDOW_CHUNK; b++) window_committed[b] = 1;
     __atomic_fetch_add(&window_gen, 1, __ATOMIC_RELEASE);
     uint64_t end = addr + size - HEAP_BASE;
     if (end > window_extent) __atomic_store_n(&window_extent, end, __ATOMIC_RELEASE);
+}
+// After an unmap of [addr, addr + size) (mem_lock held): its blocks with nothing mapped in them, unless kept, go back to
+// the OS. (Whole blocks only: a block still partly mapped may be imported later, and an import needs all of it.)
+static void window_unmapped(uint64_t addr, uint64_t size) {
+    if (window_whole || !size || addr < HEAP_BASE || addr >= HEAP_BASE + HEAP_MAX) return;
+    uint64_t end = addr + size < HEAP_BASE + HEAP_MAX ? addr + size : HEAP_BASE + HEAP_MAX;
+    for (uint64_t b = (addr - HEAP_BASE) / WINDOW_CHUNK; b <= (end - 1 - HEAP_BASE) / WINDOW_CHUNK; b++) {
+        if (!window_committed[b] || window_kept[b]) continue;
+        uint64_t lo = HEAP_BASE + b * WINDOW_CHUNK, hi = lo + WINDOW_CHUNK;
+        bool used = false;
+        for (int i = 0; i < nregions && !used; i++) used = regions[i].addr < hi && regions[i].addr + regions[i].size > lo;
+        if (used) continue;
+        window_committed[b] = 0;
+        plat_decommit(lo, WINDOW_CHUNK);
+        __atomic_fetch_add(&window_decommitted, WINDOW_CHUNK, __ATOMIC_RELAXED);
+    }
 }
 // Writable guest data regions (heap, mapped/physical memory, module .data): for debug/runtime memory scans.
 int kernel_data_regions(uint64_t *addr, uint64_t *size, int max) {
@@ -849,26 +886,35 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         uint64_t size = x[1];
         if (size > SETHEAP_SIZE) { x[0] = R_OUT_OF_RESOURCE; break; }
         heap_size = size;
+        pthread_mutex_lock(&mem_lock);
         region_remove(SETHEAP_BASE);
         if (size) region_add(SETHEAP_BASE, size, 5, 3);
+        pthread_mutex_unlock(&mem_lock);
         x[0] = R_OK;
         x[1] = SETHEAP_BASE;
         break;
     }
     case 0x02: case 0x03: x[0] = R_OK; break;  // SetMemoryPermission / SetMemoryAttribute
     case 0x04:  // MapMemory(dst, src, size): src is inaccessible while mapped, so copying is equivalent
+        pthread_mutex_lock(&mem_lock);
         window_mapped(x[0], x[2]);
         memcpy((void *)x[0], (void *)x[1], x[2]);
         region_add(x[0], x[2], 0xB, 3);
+        pthread_mutex_unlock(&mem_lock);
         x[0] = R_OK;
         break;
     case 0x05:  // UnmapMemory(dst, src, size): copy back
+        pthread_mutex_lock(&mem_lock);
         memcpy((void *)x[1], (void *)x[0], x[2]);
         region_remove(x[0]);
+        window_unmapped(x[0], x[2]);
+        pthread_mutex_unlock(&mem_lock);
         x[0] = R_OK;
         break;
     case 0x06:  // QueryMemory(out_info, _, addr)
+        pthread_mutex_lock(&mem_lock);
         query_memory(x[2], x[0]);
+        pthread_mutex_unlock(&mem_lock);
         x[0] = R_OK;
         x[1] = 0;
         break;
@@ -942,15 +988,23 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         KObject *o = handle_get((uint32_t)x[0]);
         if (!o || o->type != KOBJ_SHMEM) { x[0] = R_INVALID_HANDLE; break; }
         KSharedMem *s = (KSharedMem *)o;
+        pthread_mutex_lock(&mem_lock);
         window_mapped(x[1], x[2]);
         memset((void *)x[1], 0, x[2]);
         s->guest_addr = x[1];  // HLE services write straight into the guest's mapping
         region_add(x[1], x[2], 6, 3);
+        pthread_mutex_unlock(&mem_lock);
         if (s->on_map) s->on_map(s);
         x[0] = R_OK;
         break;
     }
-    case 0x14: region_remove(x[1]); x[0] = R_OK; break;  // UnmapSharedMemory
+    case 0x14:  // UnmapSharedMemory(handle, addr, size)
+        pthread_mutex_lock(&mem_lock);
+        region_remove(x[1]);
+        window_unmapped(x[1], x[2]);
+        pthread_mutex_unlock(&mem_lock);
+        x[0] = R_OK;
+        break;
     case 0x15: {  // CreateTransferMemory(_, addr, size, perm)
         KTransferMem *t = calloc(1, sizeof *t);
         t->obj.type = KOBJ_TMEM;
@@ -1056,6 +1110,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         // what's in them. DKCR 1.0.0's SDK heap (nn::nlibsdk TlsHeapCentral::Init, through AllocateMemoryPages)
         // writes its own header at the start of its memory, then maps the whole range: clearing it all wiped the
         // header and the next memset ran at address 0.
+        pthread_mutex_lock(&mem_lock);
         window_mapped(x[0], x[1]);
         uint64_t at = x[0], end = x[0] + x[1];
         while (at < end) {
@@ -1070,15 +1125,19 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             region_add(at, gap_end - at, 0x7, 3);
             at = gap_end;
         }
+        pthread_mutex_unlock(&mem_lock);
         x[0] = R_OK;
         break;
     }
     case 0x2D: {  // UnmapPhysicalMemory(addr, size): every physical mapping in the range (MapPhysicalMemory may have made several)
+        pthread_mutex_lock(&mem_lock);
         for (int i = 0; i < nregions;) {
             Region *r = &regions[i];
             if (r->type == 0x7 && r->addr >= x[0] && r->addr + r->size <= x[0] + x[1]) region_remove(r->addr);
             else i++;
         }
+        window_unmapped(x[0], x[1]);
+        pthread_mutex_unlock(&mem_lock);
         x[0] = R_OK;
         break;
     }
@@ -1315,6 +1374,10 @@ void kernel_reset(void) {
     memset(handles, 0, sizeof handles);
     nregions = 0;
     heap_size = 0;
+    // (main.c's reboot decommits the whole window next: a block marked committed would be imported as reserved pages)
+    memset(window_committed, 0, sizeof window_committed);
+    memset(window_kept, 0, sizeof window_kept);
+    window_whole = false;
     tls_used = 0;
     next_thread_id = 0x50;
     g_rt_unwind = 0;

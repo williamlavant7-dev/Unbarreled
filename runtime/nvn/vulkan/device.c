@@ -338,6 +338,9 @@ void vk_log_memory(const char *why) {
             (unsigned long long)(mp->memoryHeaps[i].size >> 20), (unsigned long long)(b[i].budget >> 20),
             (unsigned long long)(b[i].usage >> 20), (unsigned long long)(b[i].statistics.allocationBytes >> 20),
             b[i].statistics.allocationCount);
+    extern uint64_t kernel_window_decommitted(void);  // (kernel.c: blocks of the game's memory window it unmapped)
+    LOG("[vk] memory (%s) game memory given back to the system so far: %llu MB\n", why,
+        (unsigned long long)(kernel_window_decommitted() >> 20));
 }
 
 // ---- pipeline cache file

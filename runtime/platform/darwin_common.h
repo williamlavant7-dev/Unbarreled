@@ -45,6 +45,7 @@ static void system_info_cores_ram(PlatSysInfo *si) {
 }
 
 void plat_commit(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
+void plat_decommit(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
 
 int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, uint64_t *page) {  // (no write tracking)
     (void)addr; (void)size; (void)pages; (void)max; (void)page;

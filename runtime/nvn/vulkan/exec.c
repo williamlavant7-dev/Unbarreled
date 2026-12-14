@@ -3258,6 +3258,7 @@ static bool snap_on(void) {
             snap_state = 0;
             LOG("[vk] storage snapshots off: the game's heap fills the range\n");
         } else {
+            kernel_window_keep_all();  // (the ring's blocks are pinned past the game's mappings)
             plat_commit(HEAP_BASE + snap_base, SNAP_RING);  // (Windows: backed before the import pins it)
             LOG("[vk] storage buffers the CPU rewrites: copies at %llx (%llu MB ring after the game's heap)\n",
                 (unsigned long long)(HEAP_BASE + snap_base), (unsigned long long)(SNAP_RING >> 20));
@@ -4029,6 +4030,7 @@ static bool whole_import_probe_oom(void) {
 static bool gmem_import(uint64_t size) {
     VkBuffer buf;
     VkDeviceMemory mem;
+    kernel_window_keep_all();  // (the import pins the whole window: none of it may go back to the OS)
     if (!host_import(0, size, &buf, &mem, false)) return false;
     if (gmem_buf) vk_defer_buffer(gmem_buf, gmem_mem);  // the heap grew: the pending submission may still use the old import
     gmem_buf = buf;
@@ -4537,7 +4539,7 @@ static bool host_import(uint64_t off, uint64_t size, VkBuffer *buf, VkDeviceMemo
 // the chunk: from the title screen to the file select, ~30 frames of 25-80 ms (RTX 3060, Windows). The chunks a run
 // imports are scattered over the heap but the same each run, so each one is listed, in order, in
 // cache/gmem_prefetch.txt; the next run imports the listed chunks on the helper as soon as the game has mapped them
-// (kernel_window_committed), and gc_import takes a ready import over instead of making one. The shaders see a chunk
+// (kernel_window_keep), and gc_import takes a ready import over instead of making one. The shaders see a chunk
 // only once gc_import has taken it, as before (the chunk tables are unchanged): unlike LARECOMP_VK_GMEM_REMEMBER, which
 // put ~160 chunks in them at the start. LARECOMP_VK_GMEM_PREFETCH=0: off.
 static struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, refused; uint8_t state; } gc_pre[GC_MAX];  // (state below)
@@ -4574,10 +4576,10 @@ static void *gc_pre_thread(void *arg) {
             // start, all refused, and the menus' 16 MB font upload (Korean) failed next (RTX 3060, driver 616.92).
             // (refused: tried again once the game has mapped more; gc[k].buf only ever goes from unset to set off a
             // reset, so a stale read here costs one import at most)
-            if (gc_pre[k].state != PRE_NONE || gc_pre[k].refused == gen + 1 || off >= gmem_heap_size() || gc[k].buf ||
-                !kernel_window_committed(off, size))
+            if (gc_pre[k].state != PRE_NONE || gc_pre[k].refused == gen + 1 || off >= gmem_heap_size() || gc[k].buf)
                 continue;
             if (__atomic_load_n(&gc_imported_bytes, __ATOMIC_RELAXED) + gc_pre_bytes + size > gc_pre_budget) break;
+            if (!kernel_window_keep(off, size)) continue;  // (kept: the kernel no longer gives its memory back)
             gc_pre[k].state = PRE_BUSY;
             gc_pre[k].size = size;
             gc_pre_bytes += size;
@@ -4688,7 +4690,7 @@ static bool gc_import(int k) {
     // DKCR's window is sparse: a uniform buffer's stale pointer (gc_scan_pointers) points at reserved pages, which an
     // import refuses (and a refusal holds up the driver's other allocations: gc_pre_thread) - not asked for.
     // Other refusals are tried again only once the game has mapped memory since.
-    if (!kernel_window_committed(off, size)) return false;
+    if (!kernel_window_keep(off, size)) return false;
     uint64_t gen = kernel_window_gen() + 1;
     if (gc[k].refused == gen) return false;
     VkBuffer buf;
