@@ -60,7 +60,19 @@ HOOKS = {
     A.MAIN_UPDATE_SITE: (0xfc1a0fe8, (), 'str d8, [sp, #-0x60]!: dk3ds.Main.Update, the cheats once a frame'),
     A.CAMERA_PROJECTION_SITE: ((0xfc1b0fec, 0xd10143ff), (), 'str d12, [sp, #-0x50]! (1.1.0), sub sp, sp, #0x50 '
                                '(1.0.0): Camera::GetProjectionMatrix, the aspect after the picture changes shape'),
+    A.FMOD_IMA_DECODE_SITE: (0x34001342, (), 'cbz w2, <return 0>: FMOD\'s IMA ADPCM block decoder, replaced by '
+                             'runtime/hle/hooks.c'),
 }
+
+
+# Sound: FMOD's stream thread wakes every 10 ms. When a level starts loading, the game's main thread stops every
+# playing sound and waits (Sleep 2 ms at a time) until that thread has released each streamed one, one wake each:
+# a freeze of up to 140 ms in the fade on Windows, whose sleeps overshoot. Waking every 1 ms takes it to 40-60 ms.
+# Each wake runs every open stream's update, as before, only sooner.
+def _fmod_stream_period(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x52800148, hex(w)  # mov w8, #10 (ms; passed on the stack to the thread create)
+    return f'c->x[8] = 1;  /* {a:#x}: mov w8, #10 -> #1 (FMOD stream thread: wakes every 1 ms) */'
 
 
 # Frame rate (Video tab, runtime/hle/vi.c rt_frame_hz): the game draws a frame per vsync. In menus and levels
@@ -106,3 +118,4 @@ for _a in FRAME_STEP_SITES:
     PATCHES[_a + 4] = _frame_step_hi
 if FRAME_HZ_SITE:
     PATCHES[FRAME_HZ_SITE] = _frame_hz
+PATCHES[A.FMOD_STREAM_PERIOD_SITE] = _fmod_stream_period

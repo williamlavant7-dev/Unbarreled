@@ -169,6 +169,10 @@ GA_ADDR(MAIN_UPDATE_SITE,                 0x70024ea790)
 // DKCR: Unity's Camera::GetProjectionMatrix (native), its first instruction: a camera whose aspect is from an
 // earlier picture shape gets a new one first (tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
 GA_ADDR(CAMERA_PROJECTION_SITE,           0x7000965e1c)
+// DKCR: FMOD's stream thread, how often it wakes (mov w8, #10 ms, before it creates "FMOD stream thread") and its
+// IMA ADPCM block decoder's first instruction (tools/patches_dkcr.py, runtime/hle/hooks.c)
+GA_ADDR(FMOD_STREAM_PERIOD_SITE,          0x70000a5f18)
+GA_ADDR(FMOD_IMA_DECODE_SITE,             0x700009cdd0)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s, _14 and _15 1/30 s (the game's 30 Hz mode); 1.0.0 has no Turbo mode (_16.._26) and loads
 // _4 itself (no FRAME_HZ_SITE)
