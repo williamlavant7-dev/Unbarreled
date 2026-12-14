@@ -1346,7 +1346,10 @@ bool vk_frame_begin(const float clear[4]) {
     if (rq_stopping()) return false;  // quitting: no window image after the window closed (#40)
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
-    if (!w || !h) return false;  // minimised
+    // Minimised: nothing to draw into. Windows keeps reporting the restored size while its surface is 0x0, so the size
+    // alone missed it: every frame then rebuilt the swapchain, failed to acquire and logged it (106,476 lines in a
+    // player's log, 120 a second at 120 fps).
+    if (!w || !h || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return false;
     // The last present (the recorder's, record.c) must be done before the swapchain is used again - acquire and present
     // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain
     WAITING(rec_wait_presents(rec_presents_queued()));
