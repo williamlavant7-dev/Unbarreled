@@ -2316,8 +2316,11 @@ int ui_run(void) {
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        // The events there are now, then the polls below. The active controller's motion sensor (hle/motion.c) sends
+        // events hundreds of times a second: waiting for a quiet moment never ended with a DualSense in use, so a reboot
+        // the menu asked for (Restart game: version, language) never came, nor the menu's window changes (Fullscreen).
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
+        for (bool got = SDL_WaitEventTimeout(&e, 16); got; got = SDL_PollEvent(&e)) {
             input_rumble_poll();
             if (e.type == SDL_EVENT_QUIT) {
                 input_rumble_stop();
