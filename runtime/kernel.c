@@ -167,12 +167,23 @@ uint64_t kernel_heap_size(void) { return __atomic_load_n(&window_extent, __ATOMI
 // touches are committed whole.
 #define WINDOW_CHUNK (16ull << 20)
 static uint64_t window_gen;
+// The blocks committed so far (never decommitted, a reboot included): the rest of the window is reserved pages, which
+// a host pointer import can't pin.
+static uint8_t window_committed[HEAP_MAX / WINDOW_CHUNK];
 uint64_t kernel_window_gen(void) { return __atomic_load_n(&window_gen, __ATOMIC_ACQUIRE); }
+bool kernel_window_committed(uint64_t off, uint64_t size) {
+    if (!size || off >= HEAP_MAX || size > HEAP_MAX - off) return false;
+    for (uint64_t b = off / WINDOW_CHUNK; b <= (off + size - 1) / WINDOW_CHUNK; b++)
+        if (!__atomic_load_n(&window_committed[b], __ATOMIC_ACQUIRE)) return false;
+    return true;
+}
 static void window_mapped(uint64_t addr, uint64_t size) {
     if (addr < HEAP_BASE || addr + size > HEAP_BASE + HEAP_MAX) return;
     uint64_t lo = (addr - HEAP_BASE) & ~(WINDOW_CHUNK - 1), hi = (addr + size - HEAP_BASE + WINDOW_CHUNK - 1) & ~(WINDOW_CHUNK - 1);
     if (hi > HEAP_MAX) hi = HEAP_MAX;
     plat_commit(HEAP_BASE + lo, hi - lo);
+    for (uint64_t b = lo / WINDOW_CHUNK; b < hi / WINDOW_CHUNK; b++)
+        __atomic_store_n(&window_committed[b], 1, __ATOMIC_RELEASE);
     __atomic_fetch_add(&window_gen, 1, __ATOMIC_RELEASE);
     uint64_t end = addr + size - HEAP_BASE;
     if (end > window_extent) __atomic_store_n(&window_extent, end, __ATOMIC_RELEASE);
