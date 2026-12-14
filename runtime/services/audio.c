@@ -1087,6 +1087,11 @@ typedef struct AudioOut {
     pthread_mutex_t lock;
     pthread_t thread;
     volatile bool quit;  // reboot (audio_reset)
+    // Audio > Low latency on a device or PC too slow for it: audout_pull, audout_ran_dry
+    _Atomic uint64_t dry_at;  // the first request since the last buffer the stream couldn't fill (SDL_GetTicks + 1)
+    _Atomic bool fed;         // a buffer of the game's is in this stream (before that, an empty stream is no gap)
+    uint64_t dry_last;        // the last time it ran dry
+    bool normal;              // the normal queue from then on, this run
 } AudioOut;
 
 // Every renderer / audio out of this boot: a reboot stops their threads (they read guest memory and signal this
@@ -1198,6 +1203,18 @@ static void upmix_51(AudioOut *a, const int16_t *in, float *out, uint64_t frames
     }
 }
 
+// Audio > Low latency keeps one device period queued, and the game hands its sound over in blocks of 256 samples
+// (services/fs.c data_patch). Some devices and PCs can't keep up with that (a headset's own timing, or the game's
+// mixing late while the PC is busy): the device finds the stream empty and plays silence there, a crackle. A player
+// heard one with every ground pound on headphones, gone with the setting off. The device asks the stream for sound
+// here (SDL's device thread, under the stream's lock: no stream calls), so a request it can't fill is seen.
+static void SDLCALL audout_pull(void *ud, SDL_AudioStream *st, int additional, int total) {
+    AudioOut *a = ud;
+    uint64_t none = 0;
+    (void)st, (void)total;
+    if (additional > 0 && atomic_load(&a->fed)) atomic_compare_exchange_strong(&a->dry_at, &none, SDL_GetTicks() + 1);
+}
+
 // (the thread's, or audout_u's before the thread starts; under the track lock: audio_set_background walks the streams)
 static void audout_open_stream(AudioOut *a) {
     a->out_ch = audout_out_ch(a);
@@ -1207,13 +1224,29 @@ static void audout_open_stream(AudioOut *a) {
     if (g_settings.audio_low_latency) SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
     SDL_AudioSpec spec = {a->out_ch == (int)a->channels ? SDL_AUDIO_S16 : SDL_AUDIO_F32, a->out_ch, (int)a->rate};
-    a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+    SDL_AudioDeviceID dev = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    if (getenv("LARECOMP_AUDIO_DEVICE")) {  // (tests: a device other than the default, by a part of its name)
+        int n = 0;
+        SDL_AudioDeviceID *ids = SDL_GetAudioPlaybackDevices(&n);
+        for (int i = 0; ids && i < n; i++)
+            if (SDL_GetAudioDeviceName(ids[i]) && strstr(SDL_GetAudioDeviceName(ids[i]), getenv("LARECOMP_AUDIO_DEVICE")))
+                dev = ids[i];
+        SDL_free(ids);
+    }
+    a->stream = SDL_OpenAudioDeviceStream(dev, &spec, NULL, NULL);
     if (!a->stream) { LOG("[audout] SDL audio open failed: %s\n", SDL_GetError()); return; }
+    atomic_store(&a->fed, false), atomic_store(&a->dry_at, 0);  // (a new stream starts empty)
+    SDL_SetAudioStreamGetCallback(a->stream, audout_pull, a);
+    SDL_AudioSpec ds;
+    int dev_frames = 0;  // (not its name: a headset's can be its owner's, and logs are posted with issues)
+    if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a->stream), &ds, &dev_frames))
+        LOG("[audout] device: %d Hz, %d frames a period\n", ds.freq, dev_frames);
     if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
     if (!audio_paused()) SDL_ResumeAudioStreamDevice(a->stream);
 }
 
-// What the stream holds ahead of the device, in bytes of what it's given: 2 device periods (Audio > Low latency: 1).
+// What the stream holds ahead of the device, in bytes of what it's given: 2 device periods (Audio > Low latency: 1,
+// until it runs dry: then 2, and at least the 20 ms of a normal device's 2).
 static int audout_target(AudioOut *a) {
     if (!a->stream) return 0;
     SDL_AudioSpec dev;
@@ -1221,7 +1254,23 @@ static int audout_target(AudioOut *a) {
     if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a->stream), &dev, &dev_frames) || dev_frames <= 0)
         dev_frames = 1024;
     int frame_bytes = a->out_ch == (int)a->channels ? 2 * a->out_ch : 4 * a->out_ch;
-    return (g_settings.audio_low_latency ? 1 : 2) * dev_frames * frame_bytes;  // (at the source rate: close enough at 48 kHz)
+    int frames = g_settings.audio_low_latency && !a->normal ? dev_frames : 2 * dev_frames;
+    if (a->normal && frames < (int)a->rate / 50) frames = (int)a->rate / 50;  // (the device gave the small period asked for)
+    return frames * frame_bytes;  // (at the source rate: close enough at 48 kHz)
+}
+
+// After a buffer went in. The stream ran dry and the game's next buffer came soon after: the game was late, not
+// stopped (a movie's output once the movie ends, the game's Stop, a pause). The second time within 30 s, this
+// output goes back to the normal queue for the rest of the run (the game's blocks stay small: read at boot).
+static void audout_ran_dry(AudioOut *a, int *target) {
+    uint64_t at = atomic_exchange(&a->dry_at, 0), now = SDL_GetTicks() + 1;
+    if (!at || a->normal || !g_settings.audio_low_latency || now - at > 250) return;
+    bool again = a->dry_last && now - a->dry_last < 30000;
+    a->dry_last = now;
+    if (!again) return;
+    a->normal = true;
+    *target = audout_target(a);
+    LOG("[audout] Low latency: the sound ran dry twice, the normal buffer from now on (this run)\n");
 }
 
 // Buffers are copied into an SDL stream and released once the stream has drained below its target, so the
@@ -1258,6 +1307,7 @@ static void *audout_thread(void *arg) {
                     if (a->wav) { fwrite(up, 1, n * 6 * sizeof(float), a->wav); a->wav_bytes += (uint32_t)(n * 6 * sizeof(float)); }
                 }
             else if (data) SDL_PutAudioStreamData(a->stream, (const void *)(uintptr_t)data, (int)size);
+            if (data) atomic_store(&a->fed, true), audout_ran_dry(a, &target);
             while (SDL_GetAudioStreamQueued(a->stream) > target && !a->quit) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
         } else {
             uint64_t ns = frames * 1000000000ull / (a->rate ? a->rate : 48000);
