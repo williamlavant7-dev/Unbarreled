@@ -56,7 +56,7 @@ Settings g_settings = {
     .fullscreen = false,
     .vsync = true,
     .frame_rate = 60,
-    .rec_quality = REC_Q_NORMAL,
+    .rec_cq = 20, .rec_preset = REC_PRESET_BALANCED, .rec_audio = true, .rec_akbps = 192, .rec_arate = 48000,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
@@ -353,7 +353,21 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "frame_rate")) g_settings.frame_rate = atoi(val) == 120 ? 120 : 60;
         else if (!strcmp(key, "recording_size")) { int v = atoi(val); if (v >= 0 && v < N_REC_SIZES) g_settings.rec_size = v; }
-        else if (!strcmp(key, "recording_quality")) { int v = atoi(val); if (v >= 0 && v < N_REC_QS) g_settings.rec_quality = v; }
+        else if (!strncmp(key, "recording_", 10)) {  // (the Recording tab: out-of-range values keep the default)
+            int v = atoi(val);
+            const char *k = key + 10;
+            if (!strcmp(k, "codec") && v >= 0 && v < N_REC_CODECS) g_settings.rec_codec = v;
+            else if (!strcmp(k, "encoder") && v >= 0 && v < N_REC_ENCS) g_settings.rec_encoder = v;
+            else if (!strcmp(k, "rate_control") && v >= 0 && v < N_REC_RCS) g_settings.rec_rc = v;
+            else if (!strcmp(k, "cq") && v >= 1 && v <= 51) g_settings.rec_cq = v;
+            else if (!strcmp(k, "mbps") && v >= 0 && v <= 300) g_settings.rec_mbps = v;
+            else if (!strcmp(k, "preset") && v >= 0 && v < N_REC_PRESETS) g_settings.rec_preset = v;
+            else if (!strcmp(k, "format") && v >= 0 && v < N_REC_FMTS) g_settings.rec_format = v;
+            else if (!strcmp(k, "audio")) g_settings.rec_audio = v != 0;
+            else if (!strcmp(k, "audio_codec") && v >= 0 && v < N_REC_ACODECS) g_settings.rec_acodec = v;
+            else if (!strcmp(k, "audio_kbps") && (v == 128 || v == 192 || v == 256 || v == 320)) g_settings.rec_akbps = v;
+            else if (!strcmp(k, "audio_rate") && (v == 48000 || v == 44100)) g_settings.rec_arate = v;
+        }
         else if (!strcmp(key, "display")) g_settings.display = atoi(val) > 0 ? atoi(val) : 0;
         else if (!strcmp(key, "anisotropic")) g_settings.aniso = atoi(val) == 16 ? 4 : atoi(val) == 8 ? 3 : atoi(val) == 4 ? 2 :
                                                                  atoi(val) == 2 ? 1 : 0;
@@ -496,7 +510,12 @@ void settings_save(void) {
     fprintf(f, "pause_unfocused = %d\nremember_window = %d\n", g_settings.pause_unfocused, g_settings.remember_window);
     fprintf(f, "mute_unfocused = %d\n", g_settings.mute_unfocused);
     fprintf(f, "frame_rate = %d\n", g_settings.frame_rate);
-    fprintf(f, "recording_size = %d\nrecording_quality = %d\n", g_settings.rec_size, g_settings.rec_quality);
+    fprintf(f, "recording_size = %d\nrecording_codec = %d\nrecording_encoder = %d\nrecording_rate_control = %d\n",
+            g_settings.rec_size, g_settings.rec_codec, g_settings.rec_encoder, g_settings.rec_rc);
+    fprintf(f, "recording_cq = %d\nrecording_mbps = %d\nrecording_preset = %d\nrecording_format = %d\n", g_settings.rec_cq,
+            g_settings.rec_mbps, g_settings.rec_preset, g_settings.rec_format);
+    fprintf(f, "recording_audio = %d\nrecording_audio_codec = %d\nrecording_audio_kbps = %d\nrecording_audio_rate = %d\n",
+            g_settings.rec_audio, g_settings.rec_acodec, g_settings.rec_akbps, g_settings.rec_arate);
     fprintf(f, "vsync = %d\ndisplay = %d\nanisotropic = %d\n", g_settings.vsync, g_settings.display,
             g_settings.aniso > 0 ? 1 << g_settings.aniso : 0);
     if (g_settings.window_w > 0 && g_settings.window_h > 0)

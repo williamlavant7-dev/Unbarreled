@@ -1036,20 +1036,110 @@ static void tab_display(void) {
                "resolution, so their edges are sharper. Higher uses more graphics memory. 0.5x is faster with blockier "
                "edges. Off removes them.");
 
-    opt_section("Recording");  // (F12: runtime/record.h; both are read when a recording starts)
-    static const char *rec_sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K"};
-    opt_choice("Resolution", &g_settings.rec_size, rec_sizes, N_REC_SIZES, REC_SIZE_WINDOW,
-               "The size of the videos F12 records. Window records the picture at the size it has in the window.");
-    static const char *rec_qs[] = {LN("Low"), LN("Normal"), LN("High")};
-    opt_choice("Quality", &g_settings.rec_quality, rec_qs, N_REC_QS, REC_Q_NORMAL,
-               "Higher is sharper, with bigger files. Normal is about 30 Mbit/s at 1080p 60 fps.");
-
     if (FRAME_GENERATION_SHOWN) {  // (hidden for now: settings.h)
         opt_section("Experimental");  // (user 2026-11-12)
         opt_toggle("Frame Generation", &g_settings.frame_interp, false,
                    "Draws extra images between the game's frames for smoother motion, up to your display's refresh "
                    "rate. On a 120 Hz display the game shows 120 fps. Some visual glitches are possible.");
     }
+    opt_end();
+}
+
+// Recording (F12, runtime/record.h): every option is read when a recording starts, so they're greyed out while one runs
+static void tab_recording(void) {
+    opt_begin("##recording", ImGui::GetFontSize() / 34);
+    bool on = rec_running();
+    opt_section("Recording");
+    opt_button_next();
+    if (opt_action(on ? "Stop recording" : "Start recording", "",
+                   "Records every frame the game draws, with its sound and without the menu. F12 starts and stops it at "
+                   "any time.")) {
+        rec_toggle();
+        if (!on) set_open(false);  // (back to the game: the recording starts there)
+    }
+    char status[256];
+    if (on) {
+        int t = (int)rec_seconds();
+        snprintf(status, sizeof status, "%s %d:%02d", L("Recording"), t / 60, t % 60);
+    } else snprintf(status, sizeof status, "%s", rec_last_error()[0] ? L("Couldn't record") : L("Not recording"));
+    char sdesc[512];
+    snprintf(sdesc, sizeof sdesc, "%s%s%s%s%s", rec_last_error()[0] && !on ? rec_last_error() : "",
+             rec_last_error()[0] && !on ? "\n\n" : "", rec_encoder_used()[0] ? L("Encoder:") : "",
+             rec_encoder_used()[0] ? " " : "", rec_encoder_used());
+    if (rec_last_error()[0] && !on) opt_warn_next();
+    opt_shown_next();
+    opt_action("Status", status, sdesc[0] ? sdesc : L("Whether a recording is running, and for how long."));
+
+    opt_section("Video");
+    static const char *sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K"};
+    if (on) opt_disable_next();
+    opt_choice("Resolution", &g_settings.rec_size, sizes, N_REC_SIZES, REC_SIZE_WINDOW,
+               "The video's size. Window records the picture at the size it has in the window. The others keep the "
+               "window's shape at that height.");
+    static const char *codecs[] = {"H.264", "H.265 (HEVC)", "AV1"};
+    if (on) opt_disable_next();
+    opt_choice("Codec", &g_settings.rec_codec, codecs, N_REC_CODECS, REC_CODEC_H264,
+               "H.264 plays everywhere. H.265 and AV1 make smaller files at the same quality. AV1 needs a newer "
+               "graphics card (NVIDIA RTX 40, AMD RX 7000, Intel Arc).");
+    static const char *encs[] = {LN("Auto"), "NVIDIA NVENC", "AMD AMF", "Media Foundation"};
+    if (on) opt_disable_next();
+    opt_choice("Encoder", &g_settings.rec_encoder, encs, N_REC_ENCS, REC_ENC_AUTO,
+               "What compresses the video, on your graphics card. Auto picks the first that works. Media Foundation is "
+               "Windows' own and works with any graphics card, Intel's too.");
+    static const char *rcs[] = {LN("Constant quality"), LN("Variable bitrate"), LN("Constant bitrate")};
+    if (on) opt_disable_next();
+    opt_choice("Rate control", &g_settings.rec_rc, rcs, N_REC_RCS, REC_RC_CQ,
+               "Constant quality keeps the picture the same and lets the file size change. The bitrates keep the file "
+               "size steady: variable lets busy scenes take more.");
+    opt_child_begin(true);
+    if (on || g_settings.rec_rc != REC_RC_CQ) opt_disable_next();
+    opt_int("Quality level", &g_settings.rec_cq, 1, 51, 1, 20, "%d",
+            "Constant quality: lower is sharper with bigger files. 15 to 25 suits most videos.");
+    if (on || g_settings.rec_rc == REC_RC_CQ) opt_disable_next();
+    opt_int("Bitrate", &g_settings.rec_mbps, 0, 300, 5, 0, "%d Mbit/s",
+            "Variable and constant bitrate: the video's data rate. Auto is about 30 Mbit/s at 1080p 60 fps.", LN("Auto"));
+    opt_child_end();
+    static const char *presets[] = {LN("Fastest"), LN("Fast"), LN("Balanced"), LN("Quality"), LN("Best")};
+    if (on) opt_disable_next();
+    opt_choice("Preset", &g_settings.rec_preset, presets, N_REC_PRESETS, REC_PRESET_BALANCED,
+               "How hard the encoder works. Best looks better at the same size and is slower. Media Foundation has "
+               "no presets.");
+
+    opt_section("Audio");
+    if (on) opt_disable_next();
+    opt_toggle("Record sound", &g_settings.rec_audio, true, "The game's sound in the video.");
+    opt_child_begin(g_settings.rec_audio);
+    static const char *acodecs[] = {"AAC", "Opus", "FLAC", "PCM"};
+    if (on || !g_settings.rec_audio) opt_disable_next();
+    opt_choice("Audio codec", &g_settings.rec_acodec, acodecs, N_REC_ACODECS, REC_ACODEC_AAC,
+               "AAC plays everywhere. Opus is smaller at the same quality. FLAC and PCM keep the sound exactly as the "
+               "game made it, in bigger files.");
+    {
+        static const char *kb[] = {"128 kbps", "192 kbps", "256 kbps", "320 kbps"};
+        static const int kv[] = {128, 192, 256, 320};
+        int ki = 1;
+        for (int i = 0; i < 4; i++) if (kv[i] == g_settings.rec_akbps) ki = i;
+        bool lossy = g_settings.rec_acodec == REC_ACODEC_AAC || g_settings.rec_acodec == REC_ACODEC_OPUS;
+        if (on || !g_settings.rec_audio || !lossy) opt_disable_next();
+        if (opt_choice("Audio bitrate", &ki, kb, 4, 1, "AAC and Opus: higher sounds better, with bigger files.", false))
+            g_settings.rec_akbps = kv[ki];
+        static const char *rates[] = {"48 kHz", "44.1 kHz"};
+        int ri = g_settings.rec_arate == 44100 ? 1 : 0;
+        if (on || !g_settings.rec_audio || g_settings.rec_acodec == REC_ACODEC_OPUS) opt_disable_next();
+        if (opt_choice("Sample rate", &ri, rates, 2, 0, "48 kHz is the game's own. Opus is always 48 kHz."))
+            g_settings.rec_arate = ri ? 44100 : 48000;
+    }
+    opt_child_end();
+
+    opt_section("File");
+    static const char *fmts[] = {"MP4", "MKV", "MOV"};
+    bool fits = rec_combo_ok(g_settings.rec_format, g_settings.rec_codec, g_settings.rec_acodec, g_settings.rec_audio);
+    if (!fits) opt_warn_next();
+    if (on) opt_disable_next();
+    opt_choice("File type", &g_settings.rec_format, fmts, N_REC_FMTS, REC_FMT_MP4,
+               fits ? "MP4 plays everywhere. MKV keeps what was recorded if the game closes suddenly. MOV is for "
+                      "editing on a Mac."
+                    : "This file type can't hold the codecs chosen above. Choose another file type or codec.");
     opt_end();
 }
 
@@ -1718,15 +1808,15 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     if (prelaunch) tabs[ntabs++] = {LN("System"), -1, true};
     static const char *names[] = {LN("Video"), LN("Audio"), LN("Save Editor"), LN("Randomizer"), LN("Warp"),
                                   LN("Cheats"), LN("Gameplay"), LN("Cosmetics"), PLAT_TOUCH ? LN("Controller") : LN("Controls"), LN("Quit"),
-                                  LN("Touch"), LN("General"), "", LN("Mods")};
+                                  LN("Touch"), LN("General"), LN("Recording"), LN("Mods")};
     // General, Controls, Video, Audio, Cheats (ids stay: test hooks; General leads, after the start screen's System).
     // Quit is the in-game menu bar's own entry. LAS's Save Editor, Randomizer, Warp, Gameplay and Cosmetics went with
-    // its features (their ids stay unused), and 12 was Recording. Touch screens: Touch after General. Mods last.
+    // its features (their ids stay unused). 12 is Recording. Touch screens: Touch after General. Mods last.
     // Cheats only in game (greyed out on the start screen)
 #if PLAT_TOUCH
-    static const int order[] = {11, 10, 8, 0, 1, 5, 13};
+    static const int order[] = {11, 10, 8, 0, 1, 12, 5, 13};
 #else
-    static const int order[] = {11, 8, 0, 1, 5, 13};
+    static const int order[] = {11, 8, 0, 1, 12, 5, 13};
 #endif
     int keep_tab = g_tab;  // (one page alone: the Settings window's tab stays as it was)
     if (only != -1000) tabs[ntabs++] = {names[only], only, true}, g_tab = only;
@@ -1912,6 +2002,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         case -1: prelaunch(scale); break;
         case 0: tab_display(); break;
         case 1: tab_audio(); break;
+        case 12: tab_recording(); break;
         case 13: tab_mods(in_game); break;
         case 11: general_draw(scale); break;
         case 8: controls_tab_draw(scale); break;
@@ -2325,7 +2416,7 @@ static void status_draw(float scale) {
 }
 
 static bool render_needed(bool open, bool kbd, bool touch) {
-    return open || kbd || g_settings.show_fps || touch || g_status_done.load() >= 0 || rec_running();
+    return open || kbd || g_settings.show_fps || touch || g_status_done.load() >= 0 || rec_running() || rec_error_recent();
 }
 
 #ifdef __APPLE__
@@ -2382,7 +2473,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             int rw = 0, rh = 0;  // (Dynamic: the render size shown with the frame rate)
             if (g_settings.show_fps && g_settings.dyn_res && fsr_mode_share(g_settings.fsr_mode) <= 0) output_scale_render_size(&rw, &rh);
             if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d rec %d", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh, rec_running() ? (int)rec_seconds() : -1);
+                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh, rec_running() ? (int)rec_seconds() : rec_error_recent() ? -2 : -1);
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -2462,15 +2553,16 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         else fps_box(scale);
     }
 
-    if (rec_running()) {  // (F12, runtime/record.h; drawn over the window only, never in the video) - the opposite top
-        // corner to a top-right frame rate counter
+    if (rec_running() || rec_error_recent()) {  // (F12, runtime/record.h; drawn over the window only, never in the
+        // video) - the opposite top corner to a top-right frame rate counter. A recording that couldn't start says why.
         float m = 20 * scale, r = 9 * scale;
         bool left = g_settings.show_fps == FPS_TOP_RIGHT;
         ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
         float fs = 22 * scale;
         int t = (int)rec_seconds();
-        char label[32];
-        snprintf(label, sizeof label, "REC %d:%02d", t / 60, t % 60);
+        char label[256];
+        if (rec_running()) snprintf(label, sizeof label, "REC %d:%02d", t / 60, t % 60);
+        else snprintf(label, sizeof label, "%s %s", L("Couldn't record:"), rec_last_error());
         ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, label);
         float x = left ? m : io.DisplaySize.x - m - ts.x - 2.6f * r;
         ImDrawList *dl = ImGui::GetForegroundDrawList();

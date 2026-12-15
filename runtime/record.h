@@ -11,6 +11,10 @@
 #include <stdint.h>
 
 bool rec_available(void);  // (this platform has an encoder)
+const char *rec_encoder_used(void);  // the video encoder of the recording running or the last one ("NVIDIA NVENC, H.264")
+const char *rec_last_error(void);    // why the last recording couldn't start or finish ("" when it did)
+bool rec_error_recent(void);         // that happened in the last few seconds (the overlay says so)
+bool rec_combo_ok(int format, int codec, int acodec, bool audio);  // the file type takes those codecs (REC_FMT_*, ...)
 void rec_toggle(void);     // any thread: start, or stop, at the next game frame
 bool rec_wanted(void);
 bool rec_running(void);    // (the overlay's REC mark)
