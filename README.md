@@ -43,7 +43,8 @@ up and builds everything for you.
   (up to 16x), VSync, HDR, the screen to play on, and more.
 - Video recording: **F12** starts and stops it. Every frame goes in, with sound and without the menu. If your PC
   can't keep up, the game slows down while recording, and the video still plays smoothly. Videos go to the
-  `recordings` folder.
+  `recordings` folder. Settings > Recording has the size, codec (H.264, H.265, AV1), encoder (NVIDIA, AMD or
+  Windows' own), quality, file type (MP4, MKV, MOV) and sound options.
 
 Known issues:
 - Some objects can pop in for a moment the first time a level starts, while its shaders are prepared. It gets better

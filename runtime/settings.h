@@ -38,7 +38,12 @@ extern const char *const g_language_endonyms[N_LANGUAGES];  // each in its own l
 
 enum { AUDIO_OUT_STEREO, AUDIO_OUT_51, N_AUDIO_OUTS };
 enum { REC_SIZE_WINDOW, REC_SIZE_720, REC_SIZE_1080, REC_SIZE_1440, REC_SIZE_2160, N_REC_SIZES };
-enum { REC_Q_LOW, REC_Q_NORMAL, REC_Q_HIGH, N_REC_QS };
+enum { REC_CODEC_H264, REC_CODEC_HEVC, REC_CODEC_AV1, N_REC_CODECS };
+enum { REC_ENC_AUTO, REC_ENC_NVENC, REC_ENC_AMF, REC_ENC_MF, N_REC_ENCS };
+enum { REC_RC_CQ, REC_RC_VBR, REC_RC_CBR, N_REC_RCS };
+enum { REC_PRESET_FASTEST, REC_PRESET_FAST, REC_PRESET_BALANCED, REC_PRESET_QUALITY, REC_PRESET_BEST, N_REC_PRESETS };
+enum { REC_FMT_MP4, REC_FMT_MKV, REC_FMT_MOV, N_REC_FMTS };
+enum { REC_ACODEC_AAC, REC_ACODEC_OPUS, REC_ACODEC_FLAC, REC_ACODEC_PCM, N_REC_ACODECS };
 enum { FPS_OFF, FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT, N_FPS_CORNERS };
 
 typedef struct {
@@ -52,7 +57,18 @@ typedef struct {
     int hdr_paper_white;  // HDR: white in nits (the HUD, the menus, the game up to its own white); 0 Auto: the desktop's
     int frame_rate;      // 60 (the game's own) or 120: the game's vsync and frame step (runtime/hle/vi.c rt_frame_hz)
     int rec_size;        // video recording (F12, runtime/record.h): REC_SIZE_*, the video's height (Window: the picture's own)
-    int rec_quality;     // video recording: REC_Q_* - the bitrate, as bits a pixel
+    // video recording (the Recording tab; read when a recording starts)
+    int rec_codec;       // REC_CODEC_*
+    int rec_encoder;     // REC_ENC_*: Auto takes the first that opens of NVENC, AMF, Media Foundation
+    int rec_rc;          // REC_RC_*: constant quality (rec_cq) or a bitrate (rec_mbps)
+    int rec_cq;          // constant quality: 1..51, lower is sharper (NVENC's CQ, AMF's QP, MF's quality scaled)
+    int rec_mbps;        // VBR / CBR: Mbit/s, 0 Auto (0.25 bits a pixel: about 31 at 1080p60)
+    int rec_preset;      // REC_PRESET_*: speed against quality
+    int rec_format;      // REC_FMT_*: the file type
+    bool rec_audio;      // the game's sound in the video
+    int rec_acodec;      // REC_ACODEC_*
+    int rec_akbps;       // AAC / Opus: kbit/s
+    int rec_arate;       // the sound's sample rate: 48000 (the game's own) or 44100
     int display;         // the screen the window opens on (and goes fullscreen on): 0 the main one, N the Nth (1-based)
     int aniso;           // texture filtering: 0 the game's own, 1..4 at least 2x / 4x / 8x / 16x anisotropic
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display), RES_P720/1080/1440

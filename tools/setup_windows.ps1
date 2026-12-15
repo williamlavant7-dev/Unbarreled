@@ -19,6 +19,8 @@ $mp = if ($arm) { 'mingw-w64-clang-aarch64' } else { 'mingw-w64-ucrt-x86_64' }
 $pkgs = @('make', 'zip', 'unzip') + (@('clang', 'lld', 'sdl3', 'ffmpeg', 'vulkan-devel', 'shaderc', 'spirv-tools', 'pkgconf',
         'gdb', 'vulkan-memory-allocator', 'vulkan-validation-layers') | ForEach-Object { "$mp-$_" })
 if (-not $arm) { $pkgs += "$mp-nasm" }  # (make deps-windows: FFmpeg's VP9 assembly; ARM64 assembles with clang)
+# (make deps-windows: the recorder's NVIDIA and AMD encoders - headers only, MIT; the drivers bring the libraries)
+if (-not $arm) { $pkgs += "$mp-ffnvcodec-headers", "$mp-amf-headers" }
 & $bash -lc "pacman -S --needed --noconfirm $($pkgs -join ' ')"
 
 # Python for the tools: the python.org build (prebuilt unicorn / capstone wheels; MSYS2's Python can't build them)
