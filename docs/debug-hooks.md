@@ -44,6 +44,9 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_REC_AT` | `start,stop` | Video recording (runtime/hle/record.c) started and stopped at those game frames, as F12 does. |
 | `LARECOMP_REC_PAUSE_AT` | `pause,resume` | The recording paused and resumed at those game frames, as Shift+F12 does. |
 | `LARECOMP_REC_SPLIT` | frames | The recording starts a new file every so many frames, as Split every does. |
+| `LARECOMP_DET_AT` | `frame,frame,...` | Determinism tests (runtime/hle/det.c): a hash of every 64 KB of game memory and a screenshot at those frames, into `LARECOMP_DET_DIR`; logs the frames the game read its files. |
+| `LARECOMP_DET_CLOCK` | `1` | The game's clock moves one frame per frame drawn (not real time), and its random seed is fixed. |
+| `LARECOMP_DET_SYNC` | `1` | Each frame waits until the game's other threads are blocked, so loads end on (nearly) the same frame every run. |
 | `LARECOMP_REC_DIR` | folder | Where video recordings go, instead of the `recordings` folder next to the exe. Test runs should set it. |
 | `LARECOMP_REC_SLOW` | ms | Video recording: each frame takes that much longer to encode, as on a slow PC (the game should slow down, the video not drop frames). |
 | `LARECOMP_SAVE_DIR` | folder | Use this folder for save slots (`save_0/savedata0.bin` ...) instead of the normal save folder. Test runs should always set it to a scratch copy. |

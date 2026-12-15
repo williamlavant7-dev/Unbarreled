@@ -528,6 +528,8 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         }
         static uint64_t reads, bytes;
         reads++;
+        extern _Atomic uint64_t g_romfs_reads;  // (runtime/hle/det.c: the frames a load spans)
+        g_romfs_reads++;
         bytes += size;
         if ((reads & (reads - 1)) == 0) LOG("[fs] romfs reads: %llu (%llu KB)\n", reads, bytes >> 10);
         break;

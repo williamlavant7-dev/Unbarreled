@@ -1,4 +1,5 @@
 // A small Horizon kernel: handles, threads, synchronization, memory, and the SVC dispatcher.
+#include <stdatomic.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,8 +122,38 @@ void kernel_signal(KObject *o) {
 
 // ------------------------------------------------------------------ time
 
+// LARECOMP_DET_CLOCK=1 (determinism tests, runtime/hle/det.c): from the first frame on, the clock moves one frame per
+// frame the game presents (and a tick per read within it, so it never stands still), not with real time.
+static int det_boot;
+static uint64_t det_ticks(void) {
+    extern uint64_t renderer_present_count(void);
+    extern int rt_frame_hz(void);
+    static _Atomic uint64_t base, last;
+    uint64_t f = renderer_present_count();
+    if (!f) {  // (before the first frame: 1 ms a read from a fixed start, so boot's seeds are the same every time)
+        if (det_boot) return atomic_fetch_add(&last, 19200) + 19200 + 19200000ull;
+        return 0;
+    }
+    uint64_t b = atomic_load(&base);
+    if (!b) {
+        uint64_t real = det_boot ? atomic_load(&last) : (uint64_t)((__uint128_t)plat_now_ns() * 192 / 10000);
+        uint64_t want = real - f * (19200000ull / (uint64_t)rt_frame_hz());
+        if (!atomic_compare_exchange_strong(&base, &b, want)) {}
+        b = atomic_load(&base);
+    }
+    uint64_t t = b + f * (19200000ull / (uint64_t)rt_frame_hz());
+    // (a tick per read within a frame, counted per thread: what one thread reads doesn't depend on how often others
+    // read - a time budget measured within a frame comes out the same every run)
+    static __thread uint64_t t_frame, t_reads;
+    if (t_frame != f) t_frame = f, t_reads = 0;
+    return t + ++t_reads;
+}
+
 uint64_t rt_ticks(void) {
     // 19.2 MHz system tick
+    static int det = -1;
+    if (det < 0) det = getenv("LARECOMP_DET_CLOCK") ? atoi(getenv("LARECOMP_DET_CLOCK")) : 0, det_boot = det == 2;
+    if (det) { uint64_t t = det_ticks(); if (t) return t; }
     uint64_t ns = plat_now_ns();
     static double scale = -1;
     if (scale < 0) scale = getenv("LARECOMP_TICK_SCALE") ? atof(getenv("LARECOMP_TICK_SCALE")) : 1.0;
@@ -495,6 +526,40 @@ void kernel_run_main(KThread *t, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t
 }
 
 uint32_t kernel_current_thread_handle(void) { return t_cur ? t_cur->handle : 0; }
+// (determinism tests, runtime/hle/det.c LARECOMP_DET_SYNC) Waits until every other guest thread is blocked - in a wait,
+// a sleep, paused - or finished: the work they had (a load's reads) done before the caller's next frame. False after
+// max_ms with one still running (one that never blocks: then it's busy, not loading).
+bool kernel_others_idle_wait(int max_ms) {
+    uint64_t end = plat_now_ns() + (uint64_t)max_ms * 1000000;
+    for (;;) {
+        bool busy = false;
+        kernel_lock();
+        for (KThread *t = g_threads; t && !busy; t = t->anext) {
+            if (t == t_cur || !t->started || t->finished) continue;
+            if (t->wait_kind != WAIT_NONE || t->in_sync_wait || t->parked || __atomic_load_n(&t->sleeping, __ATOMIC_ACQUIRE)) continue;
+            busy = true;
+        }
+        kernel_unlock();
+        if (!busy) return true;
+        if (plat_now_ns() > end) {
+            static int told;
+            kernel_lock();
+            for (KThread *t = g_threads; t && told < 12; t = t->anext) {
+                if (t == t_cur || !t->started || t->finished) continue;
+                if (t->wait_kind != WAIT_NONE || t->in_sync_wait || t->parked || __atomic_load_n(&t->sleeping, __ATOMIC_ACQUIRE)) continue;
+                told++;
+                int svc = t->svc_pc ? (int)((*(const uint32_t *)(uintptr_t)t->svc_pc >> 5) & 0xffff) : -1;
+                LOG("[det] still running: thread %x prio %d pc %llx in_svc %d svc %#x x0 %llx x1 %llx\n", t->handle, t->prio,
+                    (unsigned long long)t->cpu.pc, (int)__atomic_load_n(&t->in_svc, __ATOMIC_RELAXED), svc,
+                    (unsigned long long)t->cpu.x[0], (unsigned long long)t->cpu.x[1]);
+            }
+            kernel_unlock();
+            return false;
+        }
+        struct timespec ts = {0, 100000};
+        nanosleep(&ts, NULL);
+    }
+}
 Cpu *kernel_current_cpu(void) { return t_cur ? &t_cur->cpu : NULL; }
 KThread *kernel_current_thread(void) { return t_cur; }
 uint64_t kernel_current_thread_id(void) { return t_cur ? t_cur->id : 0; }
@@ -938,12 +1003,14 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x0B: {  // SleepThread (in slices of at most 50 ms: a reboot doesn't wait out a long sleep)
         int64_t ns = (int64_t)x[0];
         if (ns <= 0) { sched_yield(); break; }
+        if (t_cur) __atomic_store_n(&t_cur->sleeping, true, __ATOMIC_RELEASE);
         for (uint64_t end = plat_now_ns() + (uint64_t)ns, now; !g_rt_unwind && (now = plat_now_ns()) < end;) {
             uint64_t d = end - now < 50000000 ? end - now : 50000000;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
             nanosleep(&ts, NULL);
             g_blocked_ns += plat_now_ns() - now;
         }
+        if (t_cur) __atomic_store_n(&t_cur->sleeping, false, __ATOMIC_RELEASE);
         break;
     }
     case 0x0C: {  // GetThreadPriority(_, handle)
@@ -1082,7 +1149,10 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 7: case 22: v = heap_size + 0x4000000; break;
         case 8: v = 0; break;
         case 9: v = 0; break;
-        case 11: v = ((uint64_t)arc4random() << 32) | arc4random(); break;
+        case 11:  // (random entropy: the SDK's random seeds. Fixed in determinism tests - runtime/hle/det.c)
+            if (getenv("LARECOMP_DET_CLOCK")) v = 0x9e3779b97f4a7c15ull * (x[3] + 1);
+            else v = ((uint64_t)arc4random() << 32) | arc4random();
+            break;
         case 12: v = GUEST_LO; break;
         case 13: v = GUEST_HI - GUEST_LO; break;
         case 14: v = STACK_BASE; break;
