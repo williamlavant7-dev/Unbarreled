@@ -9020,7 +9020,8 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
 // Video recording (capture.c): the game image as the window shows it (screen filter, HDR clipped to SDR), scaled to
 // the recording's size in dst (B8G8R8A8: what the encoder takes) and copied into out - all recorded into the pending
 // submission, which the caller reads once it completes. first: dst is new (its layout set first).
-void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t w, uint32_t h, VkBuffer out, bool first) {
+void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t w, uint32_t h, VkBuffer out, bool first,
+                     const float *hdr) {
     extern const float *vk_shot_crop(void);
     float crop[4];
     memcpy(crop, vk_shot_crop(), sizeof crop);
@@ -9029,7 +9030,8 @@ void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t 
     crop[0] *= fx; crop[1] *= fy; crop[2] *= fx; crop[3] *= fy;
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
-    VkPipeline p = present_pipeline(VK_FORMAT_B8G8R8A8_UNORM);  // (before the rendering begins)
+    // (before the rendering begins) hdr: {white, peak} nits, 1 for an image not linear - rec_pq.frag into an RGBA16 image, no screen filter
+    VkPipeline p = hdr ? present_pipeline_fs(VK_FORMAT_R16G16B16A16_UNORM, "rec_pq.frag") : present_pipeline(VK_FORMAT_B8G8R8A8_UNORM);
     vk_full_barrier(cb);
     if (first) vk_image_init_layout(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT);
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dst_view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -9051,6 +9053,7 @@ void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t 
     float pv[12] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
     screen_filter_params(pv + 8);
     if (b->hdr_window) pv[9] = 1;
+    if (hdr) pv[8] = hdr[0], pv[9] = hdr[1] / hdr[0], pv[10] = hdr[2], pv[11] = 0;
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pv);
     fullscreen_vertex_bind(cb);
     rec_CmdDraw(cb, 3, 1, 0, 0);

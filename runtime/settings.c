@@ -364,6 +364,7 @@ void settings_load(void) {
             else if (!strcmp(k, "preset") && v >= 0 && v < N_REC_PRESETS) g_settings.rec_preset = v;
             else if (!strcmp(k, "format") && v >= 0 && v < N_REC_FMTS) g_settings.rec_format = v;
             else if (!strcmp(k, "audio")) g_settings.rec_audio = v != 0;
+            else if (!strcmp(k, "hdr")) g_settings.rec_hdr = v != 0;
             else if (!strcmp(k, "audio_codec") && v >= 0 && v < N_REC_ACODECS) g_settings.rec_acodec = v;
             else if (!strcmp(k, "audio_kbps") && (v == 128 || v == 192 || v == 256 || v == 320)) g_settings.rec_akbps = v;
             else if (!strcmp(k, "audio_rate") && (v == 48000 || v == 44100)) g_settings.rec_arate = v;
@@ -523,7 +524,7 @@ void settings_save(void) {
             g_settings.rec_audio, g_settings.rec_acodec, g_settings.rec_akbps, g_settings.rec_arate);
     fprintf(f, "recording_folder = %s\nrecording_name = %s\nrecording_split_minutes = %d\nrecording_split_mb = %d\n",
             g_settings.rec_dir, g_settings.rec_name, g_settings.rec_split_min, g_settings.rec_split_mb);
-    fprintf(f, "recording_stop_after_minutes = %d\n", g_settings.rec_limit_min);
+    fprintf(f, "recording_stop_after_minutes = %d\nrecording_hdr = %d\n", g_settings.rec_limit_min, g_settings.rec_hdr);
     fprintf(f, "vsync = %d\ndisplay = %d\nanisotropic = %d\n", g_settings.vsync, g_settings.display,
             g_settings.aniso > 0 ? 1 << g_settings.aniso : 0);
     if (g_settings.window_w > 0 && g_settings.window_h > 0)

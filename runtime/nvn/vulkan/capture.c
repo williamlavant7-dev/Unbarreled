@@ -15,14 +15,16 @@
 #define CAP_MAX_W 3840
 #define CAP_MAX_H 2160
 
-void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t w, uint32_t h, VkBuffer out, bool first);
+void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t w, uint32_t h, VkBuffer out, bool first,
+                     const float *hdr);
 extern int rt_frame_hz(void);
 
 static struct { VkBuffer buf; VmaAllocation mem; void *ptr; uint64_t seq, idx; bool busy; } slot[CAP_SLOTS];
 static VkImage img;
 static VmaAllocation img_mem;
 static VkImageView img_view;
-static bool img_new, on;
+static bool img_new, on, hdr;  // (hdr: this recording is HDR - RGBA16, 8 bytes a pixel)
+static float hdr_nits[2];        // (white, peak)
 static uint32_t cw, ch;
 static int next_slot, oldest;
 
@@ -34,7 +36,7 @@ static bool hand_in(bool wait) {
         vk_wait_seq(slot[oldest].seq);
     }
     vmaInvalidateAllocation(g_vk.vma, slot[oldest].mem, 0, VK_WHOLE_SIZE);
-    rec_frame(slot[oldest].idx, slot[oldest].ptr, cw * 4);
+    rec_frame(slot[oldest].idx, slot[oldest].ptr, cw * (hdr ? 8 : 4));
     slot[oldest].busy = false;
     oldest = (oldest + 1) % CAP_SLOTS;
     return true;
@@ -51,18 +53,19 @@ static void cap_free(void) {
 }
 
 static bool cap_alloc(void) {
-    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_B8G8R8A8_UNORM,
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                            .format = hdr ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_B8G8R8A8_UNORM,
                             .extent = {cw, ch, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (vmaCreateImage(g_vk.vma, &ci, &ai, &img, &img_mem, NULL) != VK_SUCCESS) { img = VK_NULL_HANDLE; return false; }
     VkImageViewCreateInfo vci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = img, .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                                 .format = VK_FORMAT_B8G8R8A8_UNORM, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                                 .format = hdr ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_B8G8R8A8_UNORM, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
     if (vkCreateImageView(g_vk.dev, &vci, NULL, &img_view) != VK_SUCCESS) return false;
     img_new = true;
     for (int i = 0; i < CAP_SLOTS; i++) {
         // host-cached: the encoder reads every byte (write-combined memory crawls there, as exec.c vk_readback says)
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (uint64_t)cw * ch * 4,
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (uint64_t)cw * ch * (hdr ? 8 : 4),
                                  .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo bai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                        .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
@@ -107,8 +110,14 @@ void vk_capture_frame(TexBackend *b, double pw, double ph) {
         if (ph * s > CAP_MAX_H) s = CAP_MAX_H / ph;
         cw = (uint32_t)(pw * s) & ~1u, ch = (uint32_t)(ph * s) & ~1u;
         if (cw < 16 || ch < 16) return;
+        // HDR video: asked for, the game drawing in HDR (its image linear light past white), and a video file type.
+        // The video's white and peak: the HDR settings', else 203 nits (BT.2408's white) and 1000.
+        hdr = g_settings.rec_hdr && b->hdr_window && g_settings.rec_format != REC_FMT_PNG;
+        hdr_nits[0] = g_settings.hdr_paper_white > 0 ? (float)g_settings.hdr_paper_white : 203.0f;
+        hdr_nits[1] = g_settings.hdr_peak > 0 ? (float)g_settings.hdr_peak : 1000.0f;
+        if (hdr_nits[1] < hdr_nits[0]) hdr_nits[1] = hdr_nits[0];
         if (!cap_alloc()) { LOG("[rec] no GPU memory for a %ux%u recording\n", cw, ch); cap_free(); rec_toggle(); return; }
-        if (!rec_start(cw, ch, rt_frame_hz())) { cap_free(); return; }
+        if (!rec_start(cw, ch, rt_frame_hz(), hdr ? hdr_nits : NULL)) { cap_free(); return; }
         on = true;
     }
     while (hand_in(false)) {}
@@ -116,7 +125,8 @@ void vk_capture_frame(TexBackend *b, double pw, double ph) {
     if (slot[next_slot].busy) hand_in(true);  // (the GPU CAP_SLOTS frames behind: wait for the oldest)
     rec_video_wait();
     slot[next_slot].idx = rec_next_frame();
-    vk_capture_draw(b, img, img_view, cw, ch, slot[next_slot].buf, img_new);
+    float hp[3] = {hdr_nits[0], hdr_nits[1], b->hdr_window ? 0.0f : 1.0f};  // (an SDR image in an HDR recording: decoded)
+    vk_capture_draw(b, img, img_view, cw, ch, slot[next_slot].buf, img_new, hdr ? hp : NULL);
     img_new = false;
     slot[next_slot].seq = vk_pending_seq();
     slot[next_slot].busy = true;
