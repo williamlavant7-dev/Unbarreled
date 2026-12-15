@@ -11,6 +11,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include "../ipc.h"
+#include "../record.h"
 
 // ------------------------------------------------------------------ audren: a CPU mixer modelled on
 // Ryujinx's AudioRenderer (VoiceState / DataSourceHelper / StateUpdater; MIT, Ryujinx Team and Contributors,
@@ -1297,6 +1298,12 @@ static void *audout_thread(void *arg) {
         if (!size) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); continue; }
         uint64_t frames = size / (2 * ch);
         bool upmix = a->out_ch != (int)a->channels;
+        // Video recording (runtime/record.h): the sound waits for the frames recorded, then goes into the recording
+        // too. (DKCR plays all of its sound - movies included - through its one audout; audren isn't used.)
+        if (data) {
+            rec_audio_wait((uint32_t)frames, a->rate);
+            rec_audio((const int16_t *)(uintptr_t)data, (uint32_t)frames, ch, a->rate);
+        }
         if (a->stream) {
             apply_gain(a->stream);
             if (data && upmix)
