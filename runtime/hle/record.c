@@ -9,7 +9,7 @@
 //
 // When the game draws nothing for a second (a long load, or anything that waits for its sound thread) the sound would
 // wait for frames forever: the last frame is written again then, one per frame of sound, as the window shows it.
-//   LARECOMP_REC_DIR=<dir>  where recordings go (default: Videos\Unbarreled)
+//   LARECOMP_REC_DIR=<dir>  where recordings go (default: the recordings folder next to the exe)
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -169,8 +169,6 @@ void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate) {
 #define COBJMACROS
 #include <initguid.h>
 #include <windows.h>
-#include <knownfolders.h>
-#include <shlobj.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -373,13 +371,13 @@ static bool rec_make_path(void) {
     wchar_t dir[MAX_PATH];
     const char *env = getenv("LARECOMP_REC_DIR");
     if (env) MultiByteToWideChar(CP_UTF8, 0, env, -1, dir, MAX_PATH);
-    else {
-        PWSTR videos = NULL;
-        if (FAILED(SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_CREATE, NULL, &videos))) return false;
-        _snwprintf(dir, MAX_PATH, L"%ls\\Unbarreled", videos);
-        CoTaskMemFree(videos);
-        CreateDirectoryW(dir, NULL);
+    else {  // (the recordings folder next to the exe, with the saves and settings)
+        DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH);
+        wchar_t *slash = n && n < MAX_PATH ? wcsrchr(dir, L'\\') : NULL;
+        if (!slash) return false;
+        wcscpy(slash + 1, L"recordings");
     }
+    CreateDirectoryW(dir, NULL);
     SYSTEMTIME t;
     GetLocalTime(&t);
     _snwprintf(rec_path, MAX_PATH, L"%ls\\Unbarreled %04d-%02d-%02d %02d-%02d-%02d.mp4", dir, t.wYear, t.wMonth, t.wDay,
@@ -399,7 +397,7 @@ bool rec_start(uint32_t w, uint32_t h, int hz) {
     static bool exit_hook;
     if (!exit_hook) exit_hook = true, atexit(rec_at_exit);
     if (enc_started) pthread_join(enc, NULL), enc_started = false;  // (the last file finished first)
-    if (!rec_make_path()) { LOG("[rec] no Videos folder\n"); atomic_store(&want, false); return false; }
+    if (!rec_make_path()) { LOG("[rec] no recordings folder\n"); atomic_store(&want, false); return false; }
     vw = w, vh = h, rec_hz = hz;
     for (int b = 0; b < REC_QFRAMES; b++) { free(bufs[b]); bufs[b] = malloc((size_t)w * h * 4); buf_busy[b] = false; }
     if (!audio) audio = malloc((size_t)REC_AUDIO * 4);
