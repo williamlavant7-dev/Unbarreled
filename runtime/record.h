@@ -1,0 +1,28 @@
+// Video recording (F12): every frame the game draws and all of its sound, into an MP4 in Videos\Unbarreled
+// (runtime/hle/record.c; the frames from runtime/nvn/vulkan/capture.c, the sound from runtime/services/audio.c).
+//
+// Nothing is dropped: the recording runs on the game's own clock, one video frame per game frame. When the PC can't
+// keep up (encoding, a slow GPU) the game slows down while recording instead - DKCR steps its world a fixed amount per
+// frame, so the video still plays at full speed and smooth. Its sound is locked to the frames recorded (the audio
+// output waits for the video, and each frame for the sound before it), so the two stay in step however slow the game
+// ran.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+bool rec_available(void);  // (this platform has an encoder)
+void rec_toggle(void);     // any thread: start, or stop, at the next game frame
+bool rec_wanted(void);
+bool rec_running(void);    // (the overlay's REC mark)
+double rec_seconds(void);  // the recording's length so far
+
+// render thread (capture.c)
+bool rec_start(uint32_t w, uint32_t h, int hz);  // false: couldn't (logged; the toggle is off again)
+void rec_stop(void);                             // after the last frame: the file is finished on the encoder's thread
+void rec_video_wait(void);                        // before a capture: the sound so far has come in
+uint64_t rec_next_frame(void);                   // the index the next captured frame gets (the audio waits for these)
+void rec_frame(uint64_t index, const void *bgra, uint32_t stride);  // copied; blocks while the encoder is behind
+
+// audio output thread (audio.c): before a block of samples plays, then the block
+void rec_audio_wait(uint32_t frames, uint32_t rate);
+void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate);

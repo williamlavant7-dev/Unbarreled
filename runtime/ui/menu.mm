@@ -40,6 +40,7 @@ extern "C" float g_vk_scene_uv[4];
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
+#include "../record.h"
 #include "../nvn/output_scale.h"
 #include "../nvn/hud_stats.h"
 #include "../menu_sfx.h"
@@ -2316,7 +2317,7 @@ static void status_draw(float scale) {
 }
 
 static bool render_needed(bool open, bool kbd, bool touch) {
-    return open || kbd || g_settings.show_fps || touch || g_status_done.load() >= 0;
+    return open || kbd || g_settings.show_fps || touch || g_status_done.load() >= 0 || rec_running();
 }
 
 #ifdef __APPLE__
@@ -2372,8 +2373,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_unlock(&q_lock);
             int rw = 0, rh = 0;  // (Dynamic: the render size shown with the frame rate)
             if (g_settings.show_fps && g_settings.dyn_res && fsr_mode_share(g_settings.fsr_mode) <= 0) output_scale_render_size(&rw, &rh);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh);
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d rec %d", tw, th, (int)g_settings.show_fps,
+                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh, rec_running() ? (int)rec_seconds() : -1);
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -2451,6 +2452,24 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
                                 ImVec2(right ? 1.0f : 0.0f, bottom ? 1.0f : 0.0f));
         if (g_settings.fps_advanced) perf_overlay(scale);
         else fps_box(scale);
+    }
+
+    if (rec_running()) {  // (F12, runtime/record.h; drawn over the window only, never in the video) - the opposite top
+        // corner to a top-right frame rate counter
+        float m = 20 * scale, r = 9 * scale;
+        bool left = g_settings.show_fps == FPS_TOP_RIGHT;
+        ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
+        float fs = 22 * scale;
+        int t = (int)rec_seconds();
+        char label[32];
+        snprintf(label, sizeof label, "REC %d:%02d", t / 60, t % 60);
+        ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, label);
+        float x = left ? m : io.DisplaySize.x - m - ts.x - 2.6f * r;
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        dl->AddRectFilled(ImVec2(x - 0.6f * r, m - 0.5f * r), ImVec2(x + 2.6f * r + ts.x + 0.4f * r, m + 2.5f * r),
+                          IM_COL32(0, 0, 0, 140), r);
+        dl->AddCircleFilled(ImVec2(x + r, m + r), r, IM_COL32(230, 40, 40, 255));
+        dl->AddText(f, fs, ImVec2(x + 2.4f * r, m + r - ts.y * 0.5f), IM_COL32(255, 255, 255, 255), label);
     }
 
     if (g_status_done.load() >= 0) status_draw(scale);

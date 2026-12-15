@@ -1940,6 +1940,10 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             if (want != INTERP_OFF) interp_log_stats();
             if (want == INTERP_ON) ip_log();
             else ip_restart = true, ip_hz = ip_rate = 0;  // (off: the next on starts fresh)
+            // Video recording (F12, capture.c): the game's frame, at the picture's size in the window (the window's
+            // own before the first frame placed) - here, so a minimized window's frames are recorded too
+            extern void vk_capture_frame(TexBackend *b, double pw, double ph);
+            vk_capture_frame(b, ip_place.ok ? ip_place.vw : g_vk.sc_extent.width, ip_place.ok ? ip_place.vh : g_vk.sc_extent.height);
         }
     }
     static const float black[4] = {0, 0, 0, 1};
