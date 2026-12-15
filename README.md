@@ -34,7 +34,7 @@ up and builds everything for you.
 - Saves, the HUD and the menus.
 - Two players: a second controller is player 2.
 - Online play (Settings > Online, in game): play with a friend over the internet, as player 1 and player 2. You swap
-  codes; no router setup. Both of you need the same Unbarreled and the same game version.
+  codes; no router setup. Both of you need the same Unbarreled and game version 1.1.0.
 - Motion controls (Settings > Controls): shake a controller with motion sensors (DualSense, DualShock 4, Switch Pro
   Controller, Joy-Con) to roll and ground pound, as with Joy-Con on Switch.
 - Wide and ultrawide screens (21:9, 32:9): the view widens, the HUD stays in the middle.
