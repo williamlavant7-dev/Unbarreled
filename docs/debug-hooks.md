@@ -55,7 +55,8 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_NET_CODES` | folder | The folder the test codes go in (needed with `LARECOMP_NET_TEST`). |
 | `LARECOMP_NET_NO_STUN` | `1` | Online: don't ask the internet for this PC's address; the code has the local network address only. |
 | `LARECOMP_NET_PORT` | port | Online: the UDP port to use (any free port if not set). |
-| `LARECOMP_NET_DELAY` | frames | Online: the input delay the host picks (3 if not set). |
+| `LARECOMP_NET_DELAY` | frames | Online: a fixed input delay (the host's sets both). Not set, the host picks one at each scene from the ping, 3 frames at least. |
+| `LARECOMP_NET_LAG` | ms[,jitter ms[,loss %]] | Online: this game's packets are held back that long, plus a random part up to the jitter, and that share are dropped. Set it on both windows to test a friend far away on one PC. |
 | `LARECOMP_INPUT_LEVEL` | as `LARECOMP_INPUT` | Scripted input timed by the game's ticks from the start of scene `LARECOMP_INPUT_SCENE` (default 3: the first level after the title and world map), so runs whose loads end on different frames get the same presses. |
 | `LARECOMP_REC_DIR` | folder | Where video recordings go, instead of the `recordings` folder next to the exe. Test runs should set it. |
 | `LARECOMP_REC_SLOW` | ms | Video recording: each frame takes that much longer to encode, as on a slow PC (the game should slow down, the video not drop frames). |

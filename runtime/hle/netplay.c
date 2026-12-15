@@ -12,13 +12,15 @@
 // frame rate), then both games restart in place (rt_request_reboot) and play in step:
 // - Scenes (det.c: the title, the world map, a level - the game's object list from empty to empty) start with both
 //   games waiting for each other. Loads between them run free: their length differs PC to PC.
-// - In a scene, frame k's controllers are each player's own, read `delay` frames before (from the ping) and sent to
-//   the other; neither game runs frame k without both.
+// - In a scene, frame k's controllers are each player's own, read `delay` frames before and sent to the other;
+//   neither game runs frame k without both. The host picks the delay at each scene's start from the ping (a friend
+//   farther away: a longer one, so neither game waits on the other's controller mid-level).
 // - In the scene's first frames (the game's tick 0) the host's random number state goes to the joiner (det.c).
 // - Every second a fingerprint of the game is compared; a difference shows as out of sync.
 // Test hooks: LARECOMP_NET_TEST=host|join with LARECOMP_NET_CODES=<folder> (each writes its code there and reads the
 // other's: no menu), LARECOMP_NET_NO_STUN=1 (codes with the local address only), LARECOMP_NET_PORT=<port>,
-// LARECOMP_NET_DELAY=<frames>.
+// LARECOMP_NET_DELAY=<frames> (a fixed delay), LARECOMP_NET_LAG=<ms>[,<jitter ms>[,<loss %>]] (this PC's packets
+// held back that long, a random part more, some dropped: a friend far away, on one PC).
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -79,7 +81,7 @@ static bool g_have_peer, g_strict, g_out_of_sync;
 static _Atomic bool g_waiting;
 static uint32_t g_my_id, g_peer_id;
 static uint64_t g_last_recv, g_last_punch, g_last_ping, g_connect_at, g_start_at;
-static int g_rtt = -1, g_delay = 3;
+static int g_rtt = -1, g_jit, g_delay = 3, g_fixed_delay;
 
 // The session: set up before the restart, on from the next boot (net_session)
 static _Atomic int g_session;   // 0 none, 1 restart pending, 2 running
@@ -162,8 +164,42 @@ static bool parse_code(const char *s, struct sockaddr_in out[2]) {
 }
 
 // ------------------------------------------------------------------ the socket
-static void send_to(const struct sockaddr_in *to, const uint8_t *p, size_t n) {
+// LARECOMP_NET_LAG (test): packets wait here until their time (the net thread sends them: lag_flush)
+typedef struct { uint64_t due; struct sockaddr_in to; uint16_t n; uint8_t p[1400]; } Held;
+static Held *g_held;
+static int g_lag_ms = -1, g_lag_jit, g_lag_loss, g_nheld;
+static pthread_mutex_t g_held_lock = PTHREAD_MUTEX_INITIALIZER;
+static void send_now(const struct sockaddr_in *to, const uint8_t *p, size_t n) {
     if (g_sock != SOCK_BAD) sendto(g_sock, (const char *)p, (int)n, 0, (const struct sockaddr *)to, sizeof *to);
+}
+static void send_to(const struct sockaddr_in *to, const uint8_t *p, size_t n) {
+    if (g_lag_ms < 0) {
+        const char *e = getenv("LARECOMP_NET_LAG");
+        g_lag_ms = 0;
+        if (e) sscanf(e, "%d,%d,%d", &g_lag_ms, &g_lag_jit, &g_lag_loss);
+        if (g_lag_ms > 0 || g_lag_loss > 0) g_held = calloc(512, sizeof *g_held);
+    }
+    if (!g_held || n > sizeof g_held->p) { send_now(to, p, n); return; }
+    static uint32_t r = 12345;
+    r = r * 1103515245 + 12345;
+    if ((int)((r >> 16) % 100) < g_lag_loss) return;
+    pthread_mutex_lock(&g_held_lock);
+    if (g_nheld < 512) {
+        Held *h = &g_held[g_nheld++];
+        h->due = now_ns() + (uint64_t)(g_lag_ms + (g_lag_jit > 0 ? (int)((r >> 8) % (unsigned)(g_lag_jit + 1)) : 0)) * 1000000;
+        h->to = *to, h->n = (uint16_t)n;
+        memcpy(h->p, p, n);
+    }
+    pthread_mutex_unlock(&g_held_lock);
+}
+static void lag_flush(void) {
+    if (!g_held) return;
+    uint64_t t = now_ns();
+    pthread_mutex_lock(&g_held_lock);
+    for (int i = 0; i < g_nheld;)
+        if (g_held[i].due <= t) send_now(&g_held[i].to, g_held[i].p, g_held[i].n), g_held[i] = g_held[--g_nheld];
+        else i++;
+    pthread_mutex_unlock(&g_held_lock);
 }
 static size_t head(uint8_t *p, int type) { put32(p, NET_MAGIC), p[4] = (uint8_t)type; return 5; }
 static void send_peer(const uint8_t *p, size_t n) { if (g_have_peer) send_to(&g_peer, p, n); }
@@ -322,6 +358,7 @@ static void rel_piece(const uint8_t *p, int n) {  // (under g_lock)
 // ------------------------------------------------------------------ the session's state (game thread + g_lock)
 static uint64_t g_scene;                 // the scene this PC is in (or last was)
 static uint64_t g_peer_scene;            // the last the friend arrived in
+static int g_peer_delay;                 // (joiner) the delay the host picked for it
 static uint64_t g_peer_played;           // its sound clock then (services/audio.c audio_det_played)
 static uint32_t g_peer_end_scene = 0, g_peer_end_frames;  // the friend's scene that ended, after so many frames
 static NetPad g_local[RING], g_remote[RING];
@@ -465,9 +502,9 @@ static void on_message(const uint8_t *m, size_t len) {  // (net thread, under g_
         rt_request_reboot(RT_REBOOT_GAME);
         break;
     case M_SCENE:
-        if (len >= 21) {
+        if (len >= 22) {
             uint64_t s = get64(m + 1);
-            if (s > g_peer_scene) g_peer_scene = s, g_peer_played = get64(m + 13);
+            if (s > g_peer_scene) g_peer_scene = s, g_peer_played = get64(m + 13), g_peer_delay = m[21];
         }
         break;
     case M_END:
@@ -572,6 +609,7 @@ static void on_packet(const struct sockaddr_in *from, const uint8_t *p, int n) {
     case P_PONG:
         if (n >= 8) {
             int ms = (int)((now_ns() - get64(p)) / 1000000);
+            if (g_rtt >= 0) g_jit = (g_jit * 3 + abs(ms - g_rtt)) / 4;  // (how much it varies, as TCP keeps it)
             g_rtt = g_rtt < 0 ? ms : (g_rtt * 7 + ms) / 8;
         }
         break;
@@ -594,6 +632,7 @@ static void *net_thread(void *arg) {
         FD_SET(g_sock, &rd);
         struct timeval tv = {0, 5000};
         int r = select((int)g_sock + 1, &rd, NULL, NULL, &tv);
+        lag_flush();
         uint64_t t = now_ns();
         pthread_mutex_lock(&g_lock);
         if (r > 0) {
@@ -682,7 +721,9 @@ void net_open(bool host) {
     srand((unsigned)now_ns());
     g_my_id = (uint32_t)rand() << 16 ^ (uint32_t)rand() ^ (uint32_t)now_ns();
     for (int i = 0; i < 12; i++) g_stun_tx[i] = (uint8_t)(rand() ^ (now_ns() >> (i * 3)));
-    g_delay = getenv("LARECOMP_NET_DELAY") ? atoi(getenv("LARECOMP_NET_DELAY")) : 3;
+    g_fixed_delay = getenv("LARECOMP_NET_DELAY") ? atoi(getenv("LARECOMP_NET_DELAY")) : 0;
+    g_delay = g_fixed_delay > 0 ? g_fixed_delay : 3;
+    g_jit = 0;
     if (!open_socket()) {
         set_status("Couldn't open a network socket.");
         g_phase = NET_ENDED;
@@ -946,6 +987,16 @@ static bool wait_for(bool (*ready)(void), const char *what) {
     return true;
 }
 static bool peer_arrived(void) { return g_peer_scene >= g_scene; }
+// (host) A scene's input delay: frames enough for a controller reading to reach the friend (half the ping, a little more
+// for how much it varies, a frame for the two games' frames not starting together) before the frame that uses it, so
+// neither game waits on the other's. 3 at least (as near friends were tested), 250 ms at most: farther, a wait now and
+// then beats controls that answer that late.
+static int pick_delay(void) {
+    if (g_fixed_delay > 0) return g_fixed_delay;
+    double frame_ms = 1000.0 / (rt_frame_hz() > 0 ? rt_frame_hz() : 60);
+    int d = g_rtt < 0 ? 3 : 1 + (int)ceil((g_rtt / 2.0 + 2 * g_jit + 4) / frame_ms), most = (int)(250 / frame_ms);
+    return d < 3 ? 3 : d > most ? most : d;
+}
 extern void audio_det_align_to(uint64_t played);
 extern uint64_t audio_det_played(void);
 static bool remote_frame(void) {
@@ -980,12 +1031,16 @@ void net_frame(const NetScene *s) {
         g_scene = s->scene;
         reset_scene_state();
         memset(g_local, 0, sizeof g_local);  // (frames 0 .. delay - 1: nobody's controller yet)
-        uint8_t m[21] = {M_SCENE};
+        if (g_host) g_delay = pick_delay();
+        uint8_t m[22] = {M_SCENE};
         uint64_t played = audio_det_played();
-        put64(m + 1, g_scene), put32(m + 9, s->objs), put64(m + 13, played);
+        put64(m + 1, g_scene), put32(m + 9, s->objs), put64(m + 13, played), m[21] = (uint8_t)g_delay;
         rel_send(m, sizeof m);
         LOG("[net] scene %llu (%u objects): waiting for the friend\n", (unsigned long long)g_scene, s->objs);
         if (!wait_for(peer_arrived, "scene start")) { pthread_mutex_unlock(&g_lock); return; }
+        if (!g_host && g_peer_delay > 0) g_delay = g_peer_delay;  // (the host's pick: both must use the same)
+        static int told = -1;
+        if (told != g_delay) told = g_delay, LOG("[net] input delay %d frames (ping %d ms, varying %d)\n", g_delay, g_rtt, g_jit);
         // (both start the scene's sound at the later of the two clocks: services/audio.c audio_det_align_to)
         audio_det_align_to(g_peer_played > played ? g_peer_played : played);
     }
