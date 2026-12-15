@@ -47,6 +47,8 @@ int rt_romfs_files;
 uint64_t rt_romfs_bytes;
 int rt_romfs_missing;
 int rt_romfs_mods;
+_Atomic uint64_t g_romfs_reads;              // (runtime/hle/det.c)
+const char *net_save_dir(void) { return NULL; }  // (runtime/hle/netplay.c: not online)
 const char *rt_data_root(void) { return "."; }
 bool settings_mod_off(const char *name) { return false; }
 const char *rando_seed_dir(void) { return NULL; }
