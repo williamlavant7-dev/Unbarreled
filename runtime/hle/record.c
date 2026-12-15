@@ -196,12 +196,16 @@ static bool rec_open(void) {
     // for sound this one thread hasn't written yet)
     IMFAttributes_SetUINT32(at, &MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
     TRY(MFCreateSinkWriterFromURL(rec_path, NULL, at, &writer), "creating the file");
-    // video: H.264 High, about 0.25 bits a pixel (31 Mbit/s at 1080p60), from top-down BGRA
+    // video: H.264 High from top-down BGRA, at 0.12 / 0.25 / 0.5 bits a pixel by Settings > Video > Recording > Quality
+    // (Normal: 31 Mbit/s at 1080p60), within 200 Mbit/s (H.264 level 5.2's limit is 240)
     TRY(MFCreateMediaType(&t), "video type");
     IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
     IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, &MFVideoFormat_H264);
-    uint64_t bps = (uint64_t)vw * vh * (uint64_t)rec_hz / 4;
-    IMFMediaType_SetUINT32(t, &MF_MT_AVG_BITRATE, (UINT32)(bps > 150000000 ? 150000000 : bps));
+    static const double bpp[N_REC_QS] = {0.12, 0.25, 0.5};
+    int q = g_settings.rec_quality >= 0 && g_settings.rec_quality < N_REC_QS ? g_settings.rec_quality : REC_Q_NORMAL;
+    uint64_t bps = (uint64_t)((double)vw * vh * rec_hz * bpp[q]);
+    IMFMediaType_SetUINT32(t, &MF_MT_AVG_BITRATE, (UINT32)(bps > 200000000 ? 200000000 : bps));
+    LOG("[rec] %.0f Mbit/s\n", (bps > 200000000 ? 200000000 : bps) / 1e6);
     IMFMediaType_SetUINT32(t, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     IMFMediaType_SetUINT32(t, &MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
     IMFMediaType_SetUINT64(t, &MF_MT_FRAME_SIZE, (uint64_t)vw << 32 | vh);
