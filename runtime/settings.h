@@ -69,6 +69,11 @@ typedef struct {
     int rec_acodec;      // REC_ACODEC_*
     int rec_akbps;       // AAC / Opus: kbit/s
     int rec_arate;       // the sound's sample rate: 48000 (the game's own) or 44100
+    char rec_dir[1024];  // where videos go ("": the recordings folder next to the exe)
+    char rec_name[128];  // the file name: {date} {time} {codec} {res} {fps} filled in ("": the default)
+    int rec_split_min;   // a new file every so many minutes of video (0: never)
+    int rec_split_mb;    // a new file at that size (0: never)
+    int rec_limit_min;   // the recording stops after so many minutes of video (0: never)
     int display;         // the screen the window opens on (and goes fullscreen on): 0 the main one, N the Nth (1-based)
     int aniso;           // texture filtering: 0 the game's own, 1..4 at least 2x / 4x / 8x / 16x anisotropic
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display), RES_P720/1080/1440

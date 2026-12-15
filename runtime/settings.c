@@ -367,6 +367,11 @@ void settings_load(void) {
             else if (!strcmp(k, "audio_codec") && v >= 0 && v < N_REC_ACODECS) g_settings.rec_acodec = v;
             else if (!strcmp(k, "audio_kbps") && (v == 128 || v == 192 || v == 256 || v == 320)) g_settings.rec_akbps = v;
             else if (!strcmp(k, "audio_rate") && (v == 48000 || v == 44100)) g_settings.rec_arate = v;
+            else if (!strcmp(k, "folder")) snprintf(g_settings.rec_dir, sizeof g_settings.rec_dir, "%s", val);
+            else if (!strcmp(k, "name")) snprintf(g_settings.rec_name, sizeof g_settings.rec_name, "%s", val);
+            else if (!strcmp(k, "split_minutes") && v >= 0 && v <= 600) g_settings.rec_split_min = v;
+            else if (!strcmp(k, "split_mb") && v >= 0 && v <= 65536) g_settings.rec_split_mb = v;
+            else if (!strcmp(k, "stop_after_minutes") && v >= 0 && v <= 600) g_settings.rec_limit_min = v;
         }
         else if (!strcmp(key, "display")) g_settings.display = atoi(val) > 0 ? atoi(val) : 0;
         else if (!strcmp(key, "anisotropic")) g_settings.aniso = atoi(val) == 16 ? 4 : atoi(val) == 8 ? 3 : atoi(val) == 4 ? 2 :
@@ -516,6 +521,9 @@ void settings_save(void) {
             g_settings.rec_mbps, g_settings.rec_preset, g_settings.rec_format);
     fprintf(f, "recording_audio = %d\nrecording_audio_codec = %d\nrecording_audio_kbps = %d\nrecording_audio_rate = %d\n",
             g_settings.rec_audio, g_settings.rec_acodec, g_settings.rec_akbps, g_settings.rec_arate);
+    fprintf(f, "recording_folder = %s\nrecording_name = %s\nrecording_split_minutes = %d\nrecording_split_mb = %d\n",
+            g_settings.rec_dir, g_settings.rec_name, g_settings.rec_split_min, g_settings.rec_split_mb);
+    fprintf(f, "recording_stop_after_minutes = %d\n", g_settings.rec_limit_min);
     fprintf(f, "vsync = %d\ndisplay = %d\nanisotropic = %d\n", g_settings.vsync, g_settings.display,
             g_settings.aniso > 0 ? 1 << g_settings.aniso : 0);
     if (g_settings.window_w > 0 && g_settings.window_h > 0)
