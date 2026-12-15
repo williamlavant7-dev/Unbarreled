@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "../../rt.h"
+#include "../../settings.h"
 #include "../../record.h"
 #include "vk.h"
 
@@ -72,8 +73,9 @@ static bool cap_alloc(void) {
     return true;
 }
 
-// Each game frame (device.c backend_present_now, not for repeats): pw x ph is the picture's size in the window,
-// which a new recording takes as its own (within 4K, even).
+// Each game frame (device.c backend_present_now, not for repeats): pw x ph is the picture's size in the window. A new
+// recording takes its shape, at the height chosen in Settings > Video > Recording (Window: its size as it is), within
+// 4K and even.
 //   LARECOMP_REC_AT=<start>,<stop>  (tests) toggle the recording at those game frames, as F12 does
 void vk_capture_frame(TexBackend *b, double pw, double ph) {
     static long at[2] = {-1, -1};
@@ -94,7 +96,10 @@ void vk_capture_frame(TexBackend *b, double pw, double ph) {
         return;
     }
     if (!on) {
-        double s = 1;
+        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160};
+        int rs = g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : REC_SIZE_WINDOW;
+        double s = heights[rs] > 0 && ph > 0 ? heights[rs] / ph : 1;
+        pw *= s, ph *= s, s = 1;
         if (pw > CAP_MAX_W) s = CAP_MAX_W / pw;
         if (ph * s > CAP_MAX_H) s = CAP_MAX_H / ph;
         cw = (uint32_t)(pw * s) & ~1u, ch = (uint32_t)(ph * s) & ~1u;

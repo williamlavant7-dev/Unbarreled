@@ -37,6 +37,8 @@ extern const char *const g_language_endonyms[N_LANGUAGES];  // each in its own l
 
 
 enum { AUDIO_OUT_STEREO, AUDIO_OUT_51, N_AUDIO_OUTS };
+enum { REC_SIZE_WINDOW, REC_SIZE_720, REC_SIZE_1080, REC_SIZE_1440, REC_SIZE_2160, N_REC_SIZES };
+enum { REC_Q_LOW, REC_Q_NORMAL, REC_Q_HIGH, N_REC_QS };
 enum { FPS_OFF, FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT, N_FPS_CORNERS };
 
 typedef struct {
@@ -49,6 +51,8 @@ typedef struct {
     int hdr_peak;         // HDR: the display's peak brightness in nits (highlights roll off into it); 0 Auto: the display's
     int hdr_paper_white;  // HDR: white in nits (the HUD, the menus, the game up to its own white); 0 Auto: the desktop's
     int frame_rate;      // 60 (the game's own) or 120: the game's vsync and frame step (runtime/hle/vi.c rt_frame_hz)
+    int rec_size;        // video recording (F12, runtime/record.h): REC_SIZE_*, the video's height (Window: the picture's own)
+    int rec_quality;     // video recording: REC_Q_* - the bitrate, as bits a pixel
     int display;         // the screen the window opens on (and goes fullscreen on): 0 the main one, N the Nth (1-based)
     int aniso;           // texture filtering: 0 the game's own, 1..4 at least 2x / 4x / 8x / 16x anisotropic
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display), RES_P720/1080/1440

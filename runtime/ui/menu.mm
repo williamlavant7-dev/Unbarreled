@@ -1036,6 +1036,14 @@ static void tab_display(void) {
                "resolution, so their edges are sharper. Higher uses more graphics memory. 0.5x is faster with blockier "
                "edges. Off removes them.");
 
+    opt_section("Recording");  // (F12: runtime/record.h; both are read when a recording starts)
+    static const char *rec_sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K"};
+    opt_choice("Resolution", &g_settings.rec_size, rec_sizes, N_REC_SIZES, REC_SIZE_WINDOW,
+               "The size of the videos F12 records. Window records the picture at the size it has in the window.");
+    static const char *rec_qs[] = {LN("Low"), LN("Normal"), LN("High")};
+    opt_choice("Quality", &g_settings.rec_quality, rec_qs, N_REC_QS, REC_Q_NORMAL,
+               "Higher is sharper, with bigger files. Normal is about 30 Mbit/s at 1080p 60 fps.");
+
     if (FRAME_GENERATION_SHOWN) {  // (hidden for now: settings.h)
         opt_section("Experimental");  // (user 2026-11-12)
         opt_toggle("Frame Generation", &g_settings.frame_interp, false,
