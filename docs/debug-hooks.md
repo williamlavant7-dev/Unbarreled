@@ -45,8 +45,12 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_REC_PAUSE_AT` | `pause,resume` | The recording paused and resumed at those game frames, as Shift+F12 does. |
 | `LARECOMP_REC_SPLIT` | frames | The recording starts a new file every so many frames, as Split every does. |
 | `LARECOMP_DET_AT` | `frame,frame,...` | Determinism tests (runtime/hle/det.c): a hash of every 64 KB of game memory and a screenshot at those frames, into `LARECOMP_DET_DIR`; logs the frames the game read its files. |
-| `LARECOMP_DET_CLOCK` | `1` | The game's clock moves one frame per frame drawn (not real time), and its random seed is fixed. |
+| `LARECOMP_DET_CLOCK` | `1` | From the first frame, the game's clock and date move one frame per frame drawn (not real time), the system's random entropy is fixed, and with `LARECOMP_NO_AUDIO` the sound is rendered a frame's worth at each frame. |
 | `LARECOMP_DET_SYNC` | `1` | Each frame waits until the game's other threads are blocked, so loads end on (nearly) the same frame every run. |
+| `LARECOMP_DET_GAME` | `1` | Each frame, a line in `LARECOMP_DET_DIR/game.txt`: the scene, the game's tick since the scene started, a hash of every level object's position and state, DK's position and the random state. Two runs' files lined up by scene and tick show where the game itself drifts. |
+| `LARECOMP_DET_OBJS` | `scene:from-to` | Every level object (id, kind, active, position) at those ticks of that scene, into `LARECOMP_DET_DIR/objs.txt`. |
+| `LARECOMP_DET_RNG` | `save:file` / `load:file` | The game's random state while each scene loads: written by one run, put in place by another, as a netplay host would send its own. |
+| `LARECOMP_INPUT_LEVEL` | as `LARECOMP_INPUT` | Scripted input timed by the game's ticks from the start of scene `LARECOMP_INPUT_SCENE` (default 3: the first level after the title and world map), so runs whose loads end on different frames get the same presses. |
 | `LARECOMP_REC_DIR` | folder | Where video recordings go, instead of the `recordings` folder next to the exe. Test runs should set it. |
 | `LARECOMP_REC_SLOW` | ms | Video recording: each frame takes that much longer to encode, as on a slow PC (the game should slow down, the video not drop frames). |
 | `LARECOMP_SAVE_DIR` | folder | Use this folder for save slots (`save_0/savedata0.bin` ...) instead of the normal save folder. Test runs should always set it to a scratch copy. |

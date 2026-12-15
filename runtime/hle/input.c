@@ -922,12 +922,20 @@ void input_frame(uint64_t frame) {
     script_parse(getenv("LARECOMP_INPUT2"), frame, &script2_buttons, &script2_lx, &script2_ly, &script2_rx, &script2_ry);
 }
 // (touch_controls.mm, LARECOMP_TOUCH_SHOW_INPUT: the scripted presses drawn on the on-screen controls)
+// (determinism tests, runtime/hle/det.c) LARECOMP_INPUT_LEVEL: the same as LARECOMP_INPUT, its frames the game's ticks
+// from the start of a level (det.c), so two runs whose loads end on different frames get each press on the same tick
+// of the level. Added to LARECOMP_INPUT's.
+static _Atomic uint64_t level_buttons;
+static _Atomic int32_t level_lx, level_ly, level_rx, level_ry;
+void input_level_frame(uint64_t frame) {
+    script_parse(getenv("LARECOMP_INPUT_LEVEL"), frame, &level_buttons, &level_lx, &level_ly, &level_rx, &level_ry);
+}
 void input_script_state(uint64_t *buttons, int32_t *lx, int32_t *ly) { *buttons = script_buttons, *lx = script_lx, *ly = script_ly; }
 
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
 
 // Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
-uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | touch_buttons()) | script_buttons; }
+uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | touch_buttons()) | script_buttons | level_buttons; }
 
 static bool p2_connected(void) { return pad2 || script2_on; }
 static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry, uint32_t attributes);
@@ -971,7 +979,7 @@ static void fill_state(Cpu *c) {
             if (getenv("LARECOMP_INPUT")) LOG("[input] short press %#llx\n", (unsigned long long)t);
         } else if (f > tap_frame) tap = 0;
     }
-    uint64_t b = menu ? script_buttons : held | tap | script_buttons;
+    uint64_t b = (menu ? script_buttons : held | tap | script_buttons) | level_buttons;
     {   // injected Plus: held for ~10 presented frames (the game polls several times per frame)
         extern uint64_t renderer_present_count(void);
         static uint64_t until;
@@ -980,7 +988,7 @@ static void fill_state(Cpu *c) {
     }
     int32_t tlx, tly;
     touch_stick(&tlx, &tly);
-    int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx + tlx) + script_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly + tly) + script_ly);
+    int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx + tlx) + script_lx + level_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly + tly) + script_ly + level_ly);
     int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry) + script_ry);
     // (attributes: IsConnected; a Joy-Con pair also has each Joy-Con connected, bits 2 and 4)
     b = put_state(s, b, lx, ly, rx, ry, p1_style() == 4 ? 0x15 : 1);

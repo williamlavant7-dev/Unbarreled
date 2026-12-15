@@ -658,8 +658,32 @@ static int queue_target(Renderer *r, uint32_t N) {
     return target;
 }
 
+// (determinism tests, LARECOMP_DET_CLOCK with sound off - runtime/hle/det.c) The sound isn't rendered on the real
+// clock: the game thread renders each frame's share at its present (audio_det_frame), so the game's music, and what
+// it times by it, moves with the frames drawn as the rest of the game does.
+static int audio_det(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_DET_CLOCK") && getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0");
+    return on;
+}
+static void render_period(Renderer *r, float *out) {
+    pthread_mutex_lock(&r->lock);
+    if (r->state == 0) {
+        render_frame(r, out, r->out_ch);
+        r->elapsed_frames++;
+    }
+    pthread_mutex_unlock(&r->lock);
+    kernel_lock();
+    kernel_signal(r->event);
+    kernel_unlock();
+}
+
 static void *renderer_tick(void *arg) {
     Renderer *r = arg;
+    if (audio_det()) {  // (audio_det_frame renders)
+        while (!r->quit) { struct timespec ts = {0, 10000000}; nanosleep(&ts, NULL); }
+        return NULL;
+    }
     float out[6 * 4096];
     uint32_t N = r->sample_count > 4096 ? 4096 : r->sample_count;
     uint64_t next = 0;
@@ -1100,6 +1124,26 @@ typedef struct AudioOut {
 static Renderer *g_rens[8];
 static AudioOut *g_outs[8];
 static pthread_mutex_t g_track_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// (audio_det) On the game thread's present: each renderer's periods up to this frame's time, each one signalled and
+// the game's sound thread given the time to take it (kernel_others_idle_wait) before the next.
+void audio_det_frame(uint64_t frame, int hz) {
+    if (!audio_det()) return;
+    static float out[6 * 4096];
+    static uint64_t done[8];
+    extern bool kernel_others_idle_wait(int max_ms);
+    for (int i = 0; i < 8; i++) {
+        Renderer *r = g_rens[i];
+        if (!r || !r->sample_count) continue;
+        uint64_t want = frame * r->sample_rate / ((uint64_t)hz * r->sample_count);
+        if (done[i] + 64 < want) done[i] = want;  // (a renderer opened late starts from now)
+        while (done[i] < want) {
+            render_period(r, out);
+            done[i]++;
+            kernel_others_idle_wait(200);
+        }
+    }
+}
 static void audio_track(Renderer *r, AudioOut *a) {
     pthread_mutex_lock(&g_track_lock);
     for (int i = 0; i < 8; i++) {

@@ -123,36 +123,35 @@ void kernel_signal(KObject *o) {
 // ------------------------------------------------------------------ time
 
 // LARECOMP_DET_CLOCK=1 (determinism tests, runtime/hle/det.c): from the first frame on, the clock moves one frame per
-// frame the game presents (and a tick per read within it, so it never stands still), not with real time.
-static int det_boot;
+// frame the game presents, not with real time. At that first frame it jumps 10 s ahead: Unity's first frame time
+// (from its start, a boot's own length) is then its longest frame, the same every run.
 static uint64_t det_ticks(void) {
     extern uint64_t renderer_present_count(void);
     extern int rt_frame_hz(void);
-    static _Atomic uint64_t base, last;
+    static _Atomic uint64_t base;
     uint64_t f = renderer_present_count();
-    if (!f) {  // (before the first frame: 1 ms a read from a fixed start, so boot's seeds are the same every time)
-        if (det_boot) return atomic_fetch_add(&last, 19200) + 19200 + 19200000ull;
-        return 0;
-    }
+    if (!f) return 0;  // (the boot: real time. A clock of its own there hung it)
     uint64_t b = atomic_load(&base);
     if (!b) {
-        uint64_t real = det_boot ? atomic_load(&last) : (uint64_t)((__uint128_t)plat_now_ns() * 192 / 10000);
-        uint64_t want = real - f * (19200000ull / (uint64_t)rt_frame_hz());
+        uint64_t real = (uint64_t)((__uint128_t)plat_now_ns() * 192 / 10000);
+        uint64_t want = real + 10 * 19200000ull - f * (19200000ull / (uint64_t)rt_frame_hz());
         if (!atomic_compare_exchange_strong(&base, &b, want)) {}
         b = atomic_load(&base);
     }
     uint64_t t = b + f * (19200000ull / (uint64_t)rt_frame_hz());
-    // (a tick per read within a frame, counted per thread: what one thread reads doesn't depend on how often others
-    // read - a time budget measured within a frame comes out the same every run)
+    // Within a frame, the frame's own time for each thread's first 4096 reads: the game's fixed step measures the frame
+    // from it and must see exactly one frame's time (a tick per read made it skip a step now and then, and catch up
+    // with two). After those, 1 us a read, so a loop that waits for time to pass ends. Counted per thread: what one
+    // thread reads doesn't depend on how often others read.
     static __thread uint64_t t_frame, t_reads;
     if (t_frame != f) t_frame = f, t_reads = 0;
-    return t + ++t_reads;
+    return ++t_reads <= 4096 ? t : t + (t_reads - 4096) * 19;
 }
 
 uint64_t rt_ticks(void) {
     // 19.2 MHz system tick
     static int det = -1;
-    if (det < 0) det = getenv("LARECOMP_DET_CLOCK") ? atoi(getenv("LARECOMP_DET_CLOCK")) : 0, det_boot = det == 2;
+    if (det < 0) det = getenv("LARECOMP_DET_CLOCK") && atoi(getenv("LARECOMP_DET_CLOCK"));
     if (det) { uint64_t t = det_ticks(); if (t) return t; }
     uint64_t ns = plat_now_ns();
     static double scale = -1;
