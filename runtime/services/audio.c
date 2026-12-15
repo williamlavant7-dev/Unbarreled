@@ -658,8 +658,42 @@ static int queue_target(Renderer *r, uint32_t N) {
     return target;
 }
 
+// (determinism tests, LARECOMP_DET_CLOCK with sound off - runtime/hle/det.c) The sound isn't rendered on the real
+// clock: the game thread renders each frame's share at its present (audio_det_frame), so the game's music, and what
+// it times by it, moves with the frames drawn as the rest of the game does.
+// Online play (runtime/hle/netplay.c) the same, with the sound played: both games' sound moves with the frames.
+extern bool net_session(void);
+static int audio_det(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_DET_CLOCK") && getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0");
+    return on || net_session();
+}
+static void render_period(Renderer *r, float *out, bool play) {
+    pthread_mutex_lock(&r->lock);
+    bool on = r->state == 0;
+    if (on) {
+        render_frame(r, out, r->out_ch);
+        r->elapsed_frames++;
+    }
+    pthread_mutex_unlock(&r->lock);
+    if (play && r->stream) {  // (online play: heard - the queue kept short, a display a little faster than the sound
+        int bytes = (int)(r->sample_count * r->out_ch * sizeof(float));  // device drops a block now and then)
+        if (!on) memset(out, 0, (size_t)bytes);
+        apply_gain(r->stream);
+        if (SDL_GetAudioStreamQueued(r->stream) < 8 * bytes + 48000 / 10 * r->out_ch * (int)sizeof(float))
+            SDL_PutAudioStreamData(r->stream, out, bytes);
+    }
+    kernel_lock();
+    kernel_signal(r->event);
+    kernel_unlock();
+}
+
 static void *renderer_tick(void *arg) {
     Renderer *r = arg;
+    if (audio_det()) {  // (audio_det_frame renders)
+        while (!r->quit) { struct timespec ts = {0, 10000000}; nanosleep(&ts, NULL); }
+        return NULL;
+    }
     float out[6 * 4096];
     uint32_t N = r->sample_count > 4096 ? 4096 : r->sample_count;
     uint64_t next = 0;
@@ -1100,6 +1134,103 @@ typedef struct AudioOut {
 static Renderer *g_rens[8];
 static AudioOut *g_outs[8];
 static pthread_mutex_t g_track_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// (audio_det) At each of the game's frames: each renderer's periods up to this frame's time, each one signalled and
+// the game's sound thread given the time to take it (answer_wait) before the next.
+// The game's sound clock moves with the frames (audio_det): DKCR plays all its sound through one audout, whose
+// buffers go back to the game - the clock it times things by - as each frame's share of the sound is due, at the start
+// of each of the game's frames (det.c det_main_frame); each one's release given the game's sound thread the time to
+// answer (append the next) before the next. The share counts from each scene's start (det.c audio_det_scene_start):
+// released by the real clock, or counted from the boot, the clock stood a little differently at each tick of a scene PC to PC (the frames
+// the boot and the loads took), and the opening scene of the first level ended a tick apart - DK's whole path with it.
+// LARECOMP_DET_AUDIO_ALIGN=<samples> also takes the count on to a multiple of that at each scene start (unheard).
+static uint64_t g_det_done[8], g_det_f0[8], g_det_base[8];
+static Renderer *g_det_ren[8];
+static AudioOut *g_det_out[8];
+static uint64_t g_det_out_f0[8], g_det_out_base[8];
+static _Atomic bool g_det_align;
+static uint64_t audout_det_release(AudioOut *a, bool play);
+void audio_det_scene_start(void) { atomic_store(&g_det_align, true); }
+static _Atomic uint32_t g_det_dry;  // (det.c's log) the times the sound clock waited, nothing to give back
+// Online (runtime/hle/netplay.c): the sound clock both PCs start the scene at - the later of the two. Counted from each
+// one's boot, the two clocks stood a few buffers apart (the boot's frames), and the game's sound picked its random
+// sounds by it: its random numbers parted at once, and with them the moments a sound ends, which some objects wait for.
+static _Atomic uint64_t g_det_align_to;
+void audio_det_align_to(uint64_t played) { atomic_store(&g_det_align_to, played); }
+uint64_t audio_det_played(void) { return g_outs[0] ? g_outs[0]->played : 0; }
+// (det.c LARECOMP_DET_GAME's log) the first output's sound clock: samples given back, buffers queued, dry waits
+void audio_det_state(uint64_t *played, int *queued, uint32_t *dry) {
+    AudioOut *a = g_outs[0];
+    *played = a ? a->played : 0, *queued = a ? a->queued : 0, *dry = atomic_load(&g_det_dry);
+}
+// After a release, the game's sound threads answer (mix and append the next buffer) before the game's frame goes on:
+// every other thread of the game blocked, as at the present this used to run at - but Unity's render thread, still
+// drawing the frame before while the main thread starts the next one (det.c det_main_frame).
+static void answer_wait(void) {
+    extern bool kernel_others_idle_wait_but(uint32_t skip, int max_ms);
+    extern uint32_t det_present_thread(void);
+    extern bool det_in_scene(void);
+    // (not while a scene loads: its reads kept the frames waiting, the load seconds longer, and loads needn't match -
+    // online, each scene starts together, its random numbers and sound clock lined up: runtime/hle/netplay.c)
+    static int tests = -1;
+    if (tests < 0) tests = getenv("LARECOMP_DET_CLOCK") && atoi(getenv("LARECOMP_DET_CLOCK"));
+    if (!det_in_scene() && !tests) return;
+    static uint64_t late;
+    if (!kernel_others_idle_wait_but(det_present_thread(), 200) && (++late & (late - 1)) == 0)
+        LOG("[audio] a frame went on with a thread of the game still busy after 200 ms (%llu times)\n", (unsigned long long)late);
+}
+void audio_det_frame(uint64_t frame, int hz) {
+    if (!audio_det()) return;
+    // First, whatever the game's other threads were doing (a sound loading, a stream reading its file) is done: they
+    // run between the main thread's frames, not alongside, so the frame finds it the same on every PC. (Only after a
+    // buffer went back, the frames without one - one in five - found a sound loaded or not yet, and the game's sound
+    // picked its random sounds a tick apart, PC to PC.)
+    answer_wait();
+    static float out[6 * 4096];
+    static long align = -1;
+    if (align < 0) align = getenv("LARECOMP_DET_AUDIO_ALIGN") ? atol(getenv("LARECOMP_DET_AUDIO_ALIGN")) : 0;
+    bool scene_start = atomic_exchange(&g_det_align, false);
+    bool play = net_session() && !getenv("LARECOMP_NO_AUDIO");
+    for (int i = 0; i < 8; i++) {  // (audren: not DKCR's, kept in step all the same)
+        Renderer *r = g_rens[i];
+        if (!r || !r->sample_count) continue;
+        if (g_det_ren[i] != r || scene_start) g_det_ren[i] = r, g_det_base[i] = g_det_done[i], g_det_f0[i] = frame;
+        uint64_t want = g_det_base[i] + (frame - g_det_f0[i]) * r->sample_rate / ((uint64_t)hz * r->sample_count);
+        while (g_det_done[i] < want) {
+            render_period(r, out, play);
+            g_det_done[i]++;
+            answer_wait();
+        }
+    }
+    for (int i = 0; i < 8; i++) {
+        AudioOut *a = g_outs[i];
+        if (!a) continue;
+        uint64_t rate = a->rate ? a->rate : 48000;
+        if (g_det_out[i] != a || scene_start) {
+            uint64_t to = i == 0 && scene_start ? atomic_exchange(&g_det_align_to, 0) : 0;
+            for (int k = 0; k < 4096 && a->played < to; k++) {  // (online: the friend's clock, if it's further on)
+                if (!audout_det_release(a, false)) break;
+                answer_wait();
+            }
+            if (g_det_out[i] == a && align > 0) {  // (LARECOMP_DET_AUDIO_ALIGN)
+                uint64_t to = (a->played + (uint64_t)align - 1) / (uint64_t)align * (uint64_t)align;
+                for (int k = 0; k < 4096 && a->played < to; k++) {
+                    if (!audout_det_release(a, false)) break;
+                    answer_wait();
+                }
+            }
+            g_det_out[i] = a, g_det_out_base[i] = a->played, g_det_out_f0[i] = frame;
+        }
+        uint64_t want = g_det_out_base[i] + (frame - g_det_out_f0[i]) * rate / (uint64_t)hz;
+        bool dry = false;
+        for (int k = 0; k < 64 && a->played < want; k++) {
+            if (!audout_det_release(a, play)) { dry = true; break; }
+            answer_wait();
+        }
+        // nothing to give back (stopped, or the game has none queued): its clock waits with it, not running ahead
+        if (dry) g_det_out_base[i] = a->played, g_det_out_f0[i] = frame, atomic_fetch_add(&g_det_dry, 1);
+    }
+}
 static void audio_track(Renderer *r, AudioOut *a) {
     pthread_mutex_lock(&g_track_lock);
     for (int i = 0; i < 8; i++) {
@@ -1151,6 +1282,8 @@ static void audout_close(Service *s) {
 
 RT_ON_RESET(audio_reset) {
     int n = 0;
+    memset(g_det_ren, 0, sizeof g_det_ren), memset(g_det_out, 0, sizeof g_det_out);
+    atomic_store(&g_det_align, false);
     for (int i = 0; i < 8; i++) {
         Renderer *r = g_rens[i];
         if (r) {
@@ -1274,10 +1407,58 @@ static void audout_ran_dry(AudioOut *a, int *target) {
     LOG("[audout] Low latency: the sound ran dry twice, the normal buffer from now on (this run)\n");
 }
 
+// (audio_det) One buffer given back from the game thread: heard in online play (the queue kept short: a display a
+// little faster than the sound device drops a block now and then), recorded (F12) without waiting for the frames.
+// The samples it had (0: none queued).
+static uint64_t audout_det_release(AudioOut *a, bool play) {
+    pthread_mutex_lock(&a->lock);
+    uint64_t size = 0, tag = 0, data = 0;
+    if (a->state == 0 && a->queued) { size = a->sizes[0]; tag = a->tags[0]; data = a->datas[0]; }
+    pthread_mutex_unlock(&a->lock);
+    if (!size) return 0;
+    uint32_t ch = a->channels ? a->channels : 2;
+    uint64_t frames = size / (2 * ch);
+    static int told;
+    if (!told++) LOG("[audout] by frames: buffers of %llu samples\n", (unsigned long long)frames);
+    if (data) rec_audio((const int16_t *)(uintptr_t)data, (uint32_t)frames, ch, a->rate);
+    if (play && a->stream && data) {
+        apply_gain(a->stream);
+        int limit = (int)(a->rate / 8) * a->out_ch * (int)sizeof(float);
+        if (SDL_GetAudioStreamQueued(a->stream) < limit) {
+            if (a->out_ch != (int)a->channels) {
+                float up[6 * 1024];
+                for (uint64_t f = 0; f < frames; f += 1024) {
+                    uint64_t n = frames - f < 1024 ? frames - f : 1024;
+                    upmix_51(a, (const int16_t *)(uintptr_t)data + f * 2, up, n);
+                    SDL_PutAudioStreamData(a->stream, up, (int)(n * 6 * sizeof(float)));
+                }
+            } else SDL_PutAudioStreamData(a->stream, (const void *)(uintptr_t)data, (int)size);
+        }
+    }
+    pthread_mutex_lock(&a->lock);
+    if (a->queued && a->tags[0] == tag) {
+        if (a->released_n < 64) a->released[a->released_n++] = a->tags[0];
+        memmove(a->tags, a->tags + 1, (a->queued - 1) * 8);
+        memmove(a->sizes, a->sizes + 1, (a->queued - 1) * 8);
+        memmove(a->datas, a->datas + 1, (a->queued - 1) * 8);
+        a->queued--;
+        a->played += frames;
+    }
+    pthread_mutex_unlock(&a->lock);
+    kernel_lock();
+    kernel_signal(a->event);
+    kernel_unlock();
+    return frames;
+}
+
 // Buffers are copied into an SDL stream and released once the stream has drained below its target, so the
 // stream plays the role of the hardware queue. Without a device, buffers are released in real time.
 static void *audout_thread(void *arg) {
     AudioOut *a = arg;
+    if (audio_det()) {  // (audio_det_frame gives them back)
+        while (!a->quit) { struct timespec ts = {0, 10000000}; nanosleep(&ts, NULL); }
+        return NULL;
+    }
     uint32_t ch = a->channels ? a->channels : 2;
     int target = audout_target(a);
     float up[6 * 1024];

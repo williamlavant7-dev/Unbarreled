@@ -1985,8 +1985,11 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         }
         OutScale os;
         // (wider than 16:9 with Aspect ratio Unlocked: DKCR's cameras widen with it, tools/patches_dkcr.py. A taller
-        // window keeps the 16:9 picture: a narrower camera would cut the sides off a level)
-        output_scale(dw, dh, g_settings.aspect == ASPECT_UNLOCKED && dw * 9 > dh * 16, SDL_GetTicksNS() / 1e9, game_ms, win_ms, &os);
+        // window keeps the 16:9 picture: a narrower camera would cut the sides off a level. Online, 16:9 for both: what
+        // the cameras see is the game's too - what is on screen - and has to be the same on both PCs)
+        extern bool net_session(void);
+        output_scale(dw, dh, g_settings.aspect == ASPECT_UNLOCKED && dw * 9 > dh * 16 && !net_session(), SDL_GetTicksNS() / 1e9,
+                     game_ms, win_ms, &os);
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         output_scale_log((unsigned long long)frame, dw, dh, &os);  // (diagnostics: [scale] on a change)
         float crop[4] = {0, 0, 1, 1};  // uv origin and size: the whole game image
@@ -2115,6 +2118,8 @@ static void present_hooks(void) {
     pace_frame();  // (pace.c: the game's 30 fps mode when frames don't fit 60)
     extern void input_frame(uint64_t frame);
     input_frame(total_frames);
+    extern void det_frame(uint64_t frame);  // (runtime/hle/det.c: determinism tests)
+    det_frame(total_frames);
     static long slow_ms = -1;  // LARECOMP_SIM_SLOW_FRAME_MS=<ms>: sleep per presented frame (simulate a slow machine)
     if (slow_ms < 0) slow_ms = getenv("LARECOMP_SIM_SLOW_FRAME_MS") ? atol(getenv("LARECOMP_SIM_SLOW_FRAME_MS")) : 0;
     static long slow_until = -1;  // LARECOMP_SLOW_FRAME_UNTIL=<frame>: the stall ends there (frame pacing recovery tests)

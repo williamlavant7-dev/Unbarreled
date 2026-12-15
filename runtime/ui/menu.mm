@@ -39,6 +39,7 @@ extern "C" float g_vk_scene_uv[4];
 
 extern "C" {
 #include "../hle.h"
+#include "../hle/netplay.h"
 #include "../settings.h"
 #include "../record.h"
 #include "../nvn/output_scale.h"
@@ -112,6 +113,12 @@ static void push(const QEvent &e) {
 bool menu_is_open(void) { return g_open.load(); }
 static void set_open(bool open);
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (rt.h's RT_REBOOT_GAME / RT_REBOOT_TITLE)
+// A restart from the menu. Online, the game leaves the session first (the friend is told): restarted alone, the friend's
+// game would wait for it.
+static void game_restart(int kind) {
+    if (net_menu_locked()) net_leave();
+    rt_request_reboot(kind);
+}
 extern "C" int rt_frame_hz(void);             // runtime/hle/vi.c (the rate the game booted with)
 static bool g_tabs_in_game;  // (tabs_body's in_game: the pages drawn are the in-game menu's)
 // The menu in game: a bar drops down from the top over the game, its entries in a row (the one the cursor is on lit),
@@ -777,7 +784,7 @@ static void tab_display(void) {
                            "The game starts again at this frame rate. Progress since your last save is lost.")) {
                 LOG("[menu] frame rate %d chosen: the game boots again\n", g_settings.frame_rate);
                 settings_save();
-                rt_request_reboot(RT_REBOOT_GAME);
+                game_restart(RT_REBOOT_GAME);
                 set_open(false);
             }
         }
@@ -1353,7 +1360,7 @@ static void tab_mods(bool in_game) {
         if (opt_action("Restart game to apply", "", "Mods change when the game starts. Progress since your last save is lost.")) {
             LOG("[menu] mods changed: the game boots again\n");
             settings_save();
-            rt_request_reboot(RT_REBOOT_GAME);
+            game_restart(RT_REBOOT_GAME);
             set_open(false);
         }
     }
@@ -1457,16 +1464,17 @@ static void ask_popup(float scale) {
     else if (pick == ASK_RESET) {
         LOG("[menu] reset: the game boots again\n");
         settings_save();
-        rt_request_reboot(RT_REBOOT_GAME);
+        game_restart(RT_REBOOT_GAME);
         set_open(false);
     } else if (pick == ASK_LAUNCHER) {
         LOG("[menu] quit: back to the start screen\n");
         settings_save();
-        rt_request_reboot(RT_REBOOT_TITLE);
+        game_restart(RT_REBOOT_TITLE);
         set_open(false);
     } else if (pick == ASK_QUIT) {
         LOG("[menu] quit: to the desktop\n");
         settings_save();
+        if (net_menu_locked()) net_leave();  // (the friend is told at once)
         SDL_Event q = {};
         q.type = SDL_EVENT_QUIT;
         SDL_PushEvent(&q);
@@ -1755,7 +1763,7 @@ static void general_draw(float scale) {
                            "The game starts again in this language. Progress since your last save is lost.")) {
                 LOG("[menu] language %s chosen: the game boots again\n", settings_language());
                 settings_save();
-                rt_request_reboot(RT_REBOOT_GAME);
+                game_restart(RT_REBOOT_GAME);
                 set_open(false);
             }
         }
@@ -1782,7 +1790,7 @@ static void general_draw(float scale) {
                            "The game starts again with this version. Progress since your last save is lost.")) {
                 LOG("[menu] game version %s chosen: the game starts again\n", labels[cur]);
                 settings_save();
-                rt_request_reboot(RT_REBOOT_RELAUNCH);
+                game_restart(RT_REBOOT_RELAUNCH);
                 set_open(false);
             }
         }
@@ -1917,6 +1925,88 @@ extern "C" float menu_page_corner(int tab, float scale) {
 // false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
 // first tab, game files and fonts, drawn by launcher.mm). only: one page alone, without the tab bar (the in-game menu
 // bar's pages but Settings).
+// Online (runtime/hle/netplay.c): play with a friend on their own PC. Each picks Host or Join, sends their code and
+// enters the other's; the host's save and settings are used, and both games restart for it.
+static void tab_online(void) {
+    opt_begin("##online", ImGui::GetFontSize() / 34);
+    NetInfo in;
+    net_info(&in);
+    static char friend_code[64];
+    opt_section("Online");
+    if (in.phase == NET_IDLE || in.phase == NET_ENDED) {
+        if (in.phase == NET_ENDED && in.status[0]) {
+            opt_warn_next();
+            opt_shown_next();
+            opt_action("Status", in.status, "What happened last.");
+        }
+        opt_button_next();
+        if (opt_action("Host a game", "", "You're player 1. Your save and settings are used. The game restarts when your "
+                       "friend joins."))
+            friend_code[0] = 0, net_open(true);
+        opt_button_next();
+        if (opt_action("Join a game", "", "You're player 2, on your friend's save. Your own saves aren't touched. The "
+                       "game restarts when you connect."))
+            friend_code[0] = 0, net_open(false);
+        opt_end();
+        return;
+    }
+    opt_shown_next();
+    opt_action("Status", in.status, in.host ? "You're player 1." : "You're player 2.");
+    if (in.phase == NET_LOOKUP || in.phase == NET_CODE) {
+        opt_shown_next();
+        opt_action("Your code", in.code[0] ? in.code : "...",
+                   "Send it to your friend (a message, a chat). It holds your internet address: share it with friends only.");
+        if (!in.code[0]) opt_disable_next();
+        opt_button_next();
+        if (opt_action("Copy your code", "", "Copies your code, to paste in a message to your friend.")) SDL_SetClipboardText(in.code);
+        if (in.strict_router) {
+            opt_warn_next();
+            opt_shown_next();
+            opt_action("Router", "Strict", "Your router may not let your friend's game in. If connecting fails, try another "
+                       "network, or a virtual network app both of you run.");
+        }
+        if (in.phase != NET_CODE) opt_disable_next();
+        opt_text("Friend's code", friend_code, sizeof friend_code, "Paste your friend's code", "The code your friend sent you.");
+        if (in.phase != NET_CODE) opt_disable_next();
+        opt_button_next();
+        if (opt_action("Paste friend's code", "", "Pastes a code you copied.")) {
+            char *t = SDL_GetClipboardText();
+            if (t) snprintf(friend_code, sizeof friend_code, "%s", t), SDL_free(t);
+        }
+        static char why[200];
+        if (in.phase != NET_CODE || !friend_code[0]) opt_disable_next();
+        opt_button_next();
+        if (opt_action("Connect", "", "Both of you press Connect, in any order.")) {
+            why[0] = 0;
+            net_connect(friend_code, why, sizeof why);
+        }
+        if (why[0]) {
+            opt_warn_next();
+            opt_shown_next();
+            opt_action("Code", why, "Check the code and try again.");
+        }
+    }
+    if (in.phase == NET_PLAYING) {
+        char ping[32], delay[32];
+        snprintf(ping, sizeof ping, in.ping_ms < 0 ? "-" : "%d ms", in.ping_ms);
+        snprintf(delay, sizeof delay, "%d %s", in.delay, L("frames"));
+        opt_shown_next();
+        opt_action("Ping", ping, "How long a message takes to your friend's game and back.");
+        opt_shown_next();
+        opt_action("Input delay", delay, "Both games use each controller this many frames after it's pressed, so neither "
+                   "waits for the other.");
+        if (in.out_of_sync) opt_warn_next();
+        opt_shown_next();
+        opt_action("Games", in.out_of_sync ? "Out of sync" : "In sync",
+                   in.out_of_sync ? "Your games no longer match. Leave and connect again." : "Both games are the same.");
+    }
+    opt_button_next();
+    if (opt_action(in.phase == NET_PLAYING ? "Leave" : "Cancel", "",
+                   in.phase == NET_PLAYING ? "Stops playing online. The game restarts on your own save." : "Stops connecting."))
+        net_leave(), friend_code[0] = 0;
+    opt_end();
+}
+
 // The Settings windows on the desktop: a Back button at the foot (B / Esc too) - g_page_foot is its room under the
 // page (0: none), g_back_pressed its click
 static float g_page_foot;
@@ -1927,25 +2017,25 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     g_tabs_in_game = in_game;
     // (id: the page; -1 = Prelaunch)
     struct Tab { const char *name; int id; bool on; };
-    Tab tabs[14];
+    Tab tabs[16];
     int ntabs = 0;
     if (prelaunch) tabs[ntabs++] = {LN("System"), -1, true};
     static const char *names[] = {LN("Video"), LN("Audio"), LN("Save Editor"), LN("Randomizer"), LN("Warp"),
                                   LN("Cheats"), LN("Gameplay"), LN("Cosmetics"), PLAT_TOUCH ? LN("Controller") : LN("Controls"), LN("Quit"),
-                                  LN("Touch"), LN("General"), LN("Recording"), LN("Mods")};
+                                  LN("Touch"), LN("General"), LN("Recording"), LN("Mods"), LN("Online")};
     // General, Controls, Video, Audio, Cheats (ids stay: test hooks; General leads, after the start screen's System).
     // Quit is the in-game menu bar's own entry. LAS's Save Editor, Randomizer, Warp, Gameplay and Cosmetics went with
-    // its features (their ids stay unused). 12 is Recording. Touch screens: Touch after General. Mods last.
-    // Cheats only in game (greyed out on the start screen)
+    // its features (their ids stay unused). 12 is Recording, 14 Online. Touch screens: Touch after General. Mods last.
+    // Cheats and Online only in game (greyed out on the start screen); Cheats not while playing online (the host's)
 #if PLAT_TOUCH
-    static const int order[] = {11, 10, 8, 0, 1, 12, 5, 13};
+    static const int order[] = {11, 10, 8, 0, 1, 12, 5, 14, 13};
 #else
-    static const int order[] = {11, 8, 0, 1, 12, 5, 13};
+    static const int order[] = {11, 8, 0, 1, 12, 5, 14, 13};
 #endif
     int keep_tab = g_tab;  // (one page alone: the Settings window's tab stays as it was)
     if (only != -1000) tabs[ntabs++] = {names[only], only, true}, g_tab = only;
     else
-        for (int i : order) tabs[ntabs++] = {names[i], i, in_game || i != 5};
+        for (int i : order) tabs[ntabs++] = {names[i], i, (in_game || (i != 5 && i != 14)) && !(i == 5 && net_menu_locked())};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
     if (!tabs[cur].on) cur = 0;
@@ -2127,6 +2217,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         case 0: tab_display(); break;
         case 1: tab_audio(); break;
         case 12: tab_recording(); break;
+        case 14: tab_online(); break;
         case 13: tab_mods(in_game); break;
         case 11: general_draw(scale); break;
         case 8: controls_tab_draw(scale); break;
@@ -2705,6 +2796,27 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             dl->AddRectFilled(ImVec2(x + 1.2f * r, m + 0.1f * r), ImVec2(x + 1.8f * r, m + 1.9f * r), IM_COL32(255, 255, 255, 255));
         } else dl->AddCircleFilled(ImVec2(x + r, m + r), r, IM_COL32(230, 40, 40, 255));
         dl->AddText(f, fs, ImVec2(x + 2.4f * r, m + r - ts.y * 0.5f), IM_COL32(255, 255, 255, 255), label);
+    }
+
+    {   // online play (runtime/hle/netplay.c): waiting for the friend's game, out of sync, or the session ended
+        NetInfo ni;
+        net_info(&ni);
+        static double ended_at = -1;
+        static NetPhase last = NET_IDLE;
+        if (ni.phase == NET_ENDED && last == NET_PLAYING) ended_at = ImGui::GetTime();
+        last = ni.phase;
+        const char *msg = ni.phase == NET_PLAYING && ni.waiting ? L("Waiting for your friend...")
+                        : ni.phase == NET_PLAYING && ni.out_of_sync ? L("Out of sync with your friend")
+                        : ended_at >= 0 && ImGui::GetTime() - ended_at < 8 ? ni.status : NULL;
+        if (msg && msg[0]) {
+            ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
+            float fs = 22 * scale, m = 20 * scale, pad = 10 * scale;
+            ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, msg);
+            float x = (io.DisplaySize.x - ts.x) * 0.5f;
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            dl->AddRectFilled(ImVec2(x - pad, m - pad * 0.6f), ImVec2(x + ts.x + pad, m + ts.y + pad * 0.6f), IM_COL32(0, 0, 0, 160), pad);
+            dl->AddText(f, fs, ImVec2(x, m), IM_COL32(255, 255, 255, 255), msg);
+        }
     }
 
     if (g_status_done.load() >= 0) status_draw(scale);
