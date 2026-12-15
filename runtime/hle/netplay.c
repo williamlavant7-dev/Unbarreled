@@ -724,6 +724,14 @@ void net_open(bool host) {
     g_fixed_delay = getenv("LARECOMP_NET_DELAY") ? atoi(getenv("LARECOMP_NET_DELAY")) : 0;
     g_delay = g_fixed_delay > 0 ? g_fixed_delay : 3;
     g_jit = 0;
+    // 1.1.0 only for now: on 1.0.0 the two games fell out of step in the first level (its opening scene ended a frame
+    // apart on the two PCs: the game's sound threads, which it waits on there, sleep in real time).
+    if (game_version() && strcmp(game_version()->key, "dkcr")) {
+        set_status("Online play needs game version 1.1.0 (General > Game version)");
+        g_phase = NET_ENDED;
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
     if (!open_socket()) {
         set_status("Couldn't open a network socket.");
         g_phase = NET_ENDED;
