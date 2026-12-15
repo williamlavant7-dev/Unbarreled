@@ -8,12 +8,26 @@
 // ran.
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 bool rec_available(void);  // (this platform has an encoder)
 const char *rec_encoder_used(void);  // the video encoder of the recording running or the last one ("NVIDIA NVENC, H.264")
 const char *rec_last_error(void);    // why the last recording couldn't start or finish ("" when it did)
-bool rec_error_recent(void);         // that happened in the last few seconds (the overlay says so)
+bool rec_error_recent(void);
+void rec_pause_toggle(void);  // (Shift+F12) the recording leaves frames and sound out until it's toggled again
+bool rec_paused(void);
+typedef struct {
+    bool running, paused;
+    double seconds;        // the video's length so far
+    uint64_t frames, repeats;  // frames written (repeats: the last frame again, while the game drew nothing)
+    uint64_t bytes;        // written so far, all parts
+    int part;              // the file being written (1 without splitting)
+    double mbps;           // the average so far (not running: the last recording's)
+} RecStats;
+void rec_stats(RecStats *st);
+// the folder videos go to (Settings > Recording, or the recordings folder next to the exe)
+void rec_folder(char *buf, size_t cap);         // that happened in the last few seconds (the overlay says so)
 bool rec_combo_ok(int format, int codec, int acodec, bool audio);  // the file type takes those codecs (REC_FMT_*, ...)
 void rec_toggle(void);     // any thread: start, or stop, at the next game frame
 bool rec_wanted(void);

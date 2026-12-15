@@ -1046,9 +1046,31 @@ static void tab_display(void) {
 }
 
 // Recording (F12, runtime/record.h): every option is read when a recording starts, so they're greyed out while one runs
+static void rec_size_text(char *out, size_t cap, double bytes) {  // "245 MB", "1.4 GB"
+    if (bytes >= 1e9) snprintf(out, cap, "%.1f GB", bytes / 1e9);
+    else snprintf(out, cap, "%.0f MB", bytes / 1e6);
+}
+
+// A choice of values (minutes, MB: 0 Off) as a row
+static void rec_value_choice(const char *label, int *v, const int *vals, const char *const *names, int n, const char *desc,
+                             bool off) {
+    int i = 0;
+    for (int k = 0; k < n; k++) if (vals[k] == *v) i = k;
+    if (off) opt_disable_next();
+    if (opt_choice(label, &i, (const char **)names, n, 0, desc)) *v = vals[i];
+}
+
+static void SDLCALL rec_folder_picked(void *, const char *const *files, int) {
+    if (!files || !files[0]) return;  // (cancelled)
+    snprintf(g_settings.rec_dir, sizeof g_settings.rec_dir, "%s", files[0]);
+    settings_save();
+}
+
 static void tab_recording(void) {
     opt_begin("##recording", ImGui::GetFontSize() / 34);
-    bool on = rec_running();
+    RecStats st;
+    rec_stats(&st);
+    bool on = st.running;
     opt_section("Recording");
     opt_button_next();
     if (opt_action(on ? "Stop recording" : "Start recording", "",
@@ -1057,18 +1079,57 @@ static void tab_recording(void) {
         rec_toggle();
         if (!on) set_open(false);  // (back to the game: the recording starts there)
     }
-    char status[256];
+    if (!on) opt_disable_next();
+    opt_button_next();
+    if (opt_action(st.paused ? "Resume recording" : "Pause recording", "",
+                   "Leaves everything out of the video until you resume, so the video goes on from where it stopped. "
+                   "Shift+F12 pauses and resumes at any time."))
+        rec_pause_toggle();
+    char status[256], size[32];
+    rec_size_text(size, sizeof size, (double)st.bytes);
     if (on) {
-        int t = (int)rec_seconds();
-        snprintf(status, sizeof status, "%s %d:%02d", L("Recording"), t / 60, t % 60);
+        int t = (int)st.seconds;
+        snprintf(status, sizeof status, "%s %d:%02d, %s", st.paused ? L("Paused") : L("Recording"), t / 60, t % 60, size);
     } else snprintf(status, sizeof status, "%s", rec_last_error()[0] ? L("Couldn't record") : L("Not recording"));
-    char sdesc[512];
-    snprintf(sdesc, sizeof sdesc, "%s%s%s%s%s", rec_last_error()[0] && !on ? rec_last_error() : "",
-             rec_last_error()[0] && !on ? "\n\n" : "", rec_encoder_used()[0] ? L("Encoder:") : "",
-             rec_encoder_used()[0] ? " " : "", rec_encoder_used());
+    char sdesc[768] = "";
+    size_t o = 0;
+    if (rec_last_error()[0] && !on) o += snprintf(sdesc + o, sizeof sdesc - o, "%s\n\n", rec_last_error());
+    if (on || st.frames) {  // (stopped: the last recording's)
+        o += snprintf(sdesc + o, sizeof sdesc - o, "%s %llu", L("Frames:"), (unsigned long long)st.frames);
+        if (st.repeats) o += snprintf(sdesc + o, sizeof sdesc - o, " (%llu %s)", (unsigned long long)st.repeats, L("repeated while loading"));
+        o += snprintf(sdesc + o, sizeof sdesc - o, "\n%s %s", L("Size:"), size);
+        if (st.part > 1) o += snprintf(sdesc + o, sizeof sdesc - o, ", %d %s", st.part, L("files"));
+        if (st.mbps > 0) o += snprintf(sdesc + o, sizeof sdesc - o, "\n%s %.0f Mbit/s", L("Average:"), st.mbps);
+        o += snprintf(sdesc + o, sizeof sdesc - o, "\n");
+    }
+    if (rec_encoder_used()[0]) snprintf(sdesc + o, sizeof sdesc - o, "%s %s", L("Encoder:"), rec_encoder_used());
     if (rec_last_error()[0] && !on) opt_warn_next();
     opt_shown_next();
-    opt_action("Status", status, sdesc[0] ? sdesc : L("Whether a recording is running, and for how long."));
+    opt_action("Status", status, sdesc[0] ? sdesc : L("Whether a recording is running, how long it is and its size so far."));
+    {  // the size a minute of video takes: the bitrate, or the last recording's average with constant quality
+        ImGuiIO &io = ImGui::GetIO();
+        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160};
+        double h = heights[g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : 0];
+        double w = h ? h * 16 / 9 : io.DisplaySize.x * io.DisplayFramebufferScale.x;
+        if (!h) h = io.DisplaySize.y * io.DisplayFramebufferScale.y;
+        double hz = g_settings.frame_rate == 120 ? 120 : 60;
+        double v = on ? st.mbps : g_settings.rec_rc != REC_RC_CQ ? (g_settings.rec_mbps ? g_settings.rec_mbps : w * h * hz * 0.25 / 1e6) : st.mbps;
+        if (!on && v > 0 && g_settings.rec_audio) {
+            static const double lossless[N_REC_ACODECS] = {0, 0, 0.9, 1.5};
+            int a = g_settings.rec_acodec >= 0 && g_settings.rec_acodec < N_REC_ACODECS ? g_settings.rec_acodec : 0;
+            v += lossless[a] ? lossless[a] : g_settings.rec_akbps / 1000.0;
+        }
+        char est[64];
+        if (v > 0) {
+            char m[32];
+            rec_size_text(m, sizeof m, v * 1e6 / 8 * 60);
+            snprintf(est, sizeof est, "%s %s %s", L("about"), m, L("a minute"));
+        } else snprintf(est, sizeof est, "%s", L("After a recording"));
+        opt_shown_next();
+        opt_action("Size", est,
+                   "How much space a minute of video takes. With constant quality it depends on the picture: this is "
+                   "the last recording's average.");
+    }
 
     opt_section("Video");
     static const char *sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K"};
@@ -1131,7 +1192,7 @@ static void tab_recording(void) {
     }
     opt_child_end();
 
-    opt_section("File");
+    opt_section("Files");
     static const char *fmts[] = {"MP4", "MKV", "MOV"};
     bool fits = rec_combo_ok(g_settings.rec_format, g_settings.rec_codec, g_settings.rec_acodec, g_settings.rec_audio);
     if (!fits) opt_warn_next();
@@ -1140,6 +1201,49 @@ static void tab_recording(void) {
                fits ? "MP4 plays everywhere. MKV keeps what was recorded if the game closes suddenly. MOV is for "
                       "editing on a Mac."
                     : "This file type can't hold the codecs chosen above. Choose another file type or codec.");
+    if (on) opt_disable_next();
+    opt_text("File name", g_settings.rec_name, sizeof g_settings.rec_name, "Unbarreled {date} {time}",
+             "The videos' names. {date}, {time}, {res}, {fps} and {codec} are filled in.");
+    char where[1100];
+    rec_folder(where, sizeof where);
+#ifdef _WIN32
+    for (char *p = where; *p; p++) if (*p == '/') *p = '\\';
+#endif
+    opt_shown_next();
+    opt_action("Folder", where, "Where videos are saved.");
+    if (on) opt_disable_next();
+    opt_button_next();
+    if (opt_action("Choose folder", "", "Pick any folder for your videos."))
+        SDL_ShowOpenFolderDialog(rec_folder_picked, NULL, SDL_GetKeyboardFocus(), g_settings.rec_dir[0] ? g_settings.rec_dir : NULL, false);
+    if (g_settings.rec_dir[0]) {
+        if (on) opt_disable_next();
+        opt_button_next();
+        if (opt_action("Use the default folder", "", "Saves videos in the recordings folder next to the game again."))
+            g_settings.rec_dir[0] = 0, settings_save();
+    }
+    opt_button_next();
+    if (opt_action("Open folder", "", "Shows your videos in the file browser.")) {
+        char dir[1100], url[1200];
+        rec_folder(dir, sizeof dir);
+        SDL_CreateDirectory(dir);
+        snprintf(url, sizeof url, "file:///%s", dir);
+        for (char *p = url; *p; p++) if (*p == '\\') *p = '/';
+        SDL_OpenURL(url);
+    }
+
+    opt_section("Length");
+    static const int split_mins[] = {0, 5, 10, 15, 30, 60};
+    static const char *split_min_names[] = {LN("Off"), "5 min", "10 min", "15 min", "30 min", "1 h"};
+    rec_value_choice("Split every", &g_settings.rec_split_min, split_mins, split_min_names, 6,
+                     "Starts a new file after this much video. Each file plays on its own.", on);
+    static const int split_mbs[] = {0, 1024, 2048, 4096, 8192};
+    static const char *split_mb_names[] = {LN("Off"), "1 GB", "2 GB", "4 GB", "8 GB"};
+    rec_value_choice("Split at size", &g_settings.rec_split_mb, split_mbs, split_mb_names, 5,
+                     "Starts a new file when one reaches this size.", on);
+    static const int limits[] = {0, 1, 5, 10, 15, 30, 60, 120};
+    static const char *limit_names[] = {LN("Off"), "1 min", "5 min", "10 min", "15 min", "30 min", "1 h", "2 h"};
+    rec_value_choice("Stop after", &g_settings.rec_limit_min, limits, limit_names, 8,
+                     "Stops the recording after this much video.", on);
     opt_end();
 }
 
@@ -2472,8 +2576,12 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_unlock(&q_lock);
             int rw = 0, rh = 0;  // (Dynamic: the render size shown with the frame rate)
             if (g_settings.show_fps && g_settings.dyn_res && fsr_mode_share(g_settings.fsr_mode) <= 0) output_scale_render_size(&rw, &rh);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d rec %d", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh, rec_running() ? (int)rec_seconds() : rec_error_recent() ? -2 : -1);
+            RecStats rs;  // (the REC mark: its time, pause and size)
+            rec_stats(&rs);
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d rec %d %d %llu", tw, th, (int)g_settings.show_fps,
+                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh,
+                                  rs.running ? (int)rs.seconds : rec_error_recent() ? -2 : -1, (int)rs.paused,
+                                  (unsigned long long)(rs.bytes / 1000000));
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -2561,14 +2669,21 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         float fs = 22 * scale;
         int t = (int)rec_seconds();
         char label[256];
-        if (rec_running()) snprintf(label, sizeof label, "REC %d:%02d", t / 60, t % 60);
+        RecStats st;
+        rec_stats(&st);
+        char size[32];
+        rec_size_text(size, sizeof size, (double)st.bytes);
+        if (rec_running()) snprintf(label, sizeof label, "%s %d:%02d  %s", st.paused ? L("PAUSED") : "REC", t / 60, t % 60, size);
         else snprintf(label, sizeof label, "%s %s", L("Couldn't record:"), rec_last_error());
         ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, label);
         float x = left ? m : io.DisplaySize.x - m - ts.x - 2.6f * r;
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         dl->AddRectFilled(ImVec2(x - 0.6f * r, m - 0.5f * r), ImVec2(x + 2.6f * r + ts.x + 0.4f * r, m + 2.5f * r),
                           IM_COL32(0, 0, 0, 140), r);
-        dl->AddCircleFilled(ImVec2(x + r, m + r), r, IM_COL32(230, 40, 40, 255));
+        if (rec_paused()) {  // (two bars: paused)
+            dl->AddRectFilled(ImVec2(x + 0.2f * r, m + 0.1f * r), ImVec2(x + 0.8f * r, m + 1.9f * r), IM_COL32(255, 255, 255, 255));
+            dl->AddRectFilled(ImVec2(x + 1.2f * r, m + 0.1f * r), ImVec2(x + 1.8f * r, m + 1.9f * r), IM_COL32(255, 255, 255, 255));
+        } else dl->AddCircleFilled(ImVec2(x + r, m + r), r, IM_COL32(230, 40, 40, 255));
         dl->AddText(f, fs, ImVec2(x + 2.4f * r, m + r - ts.y * 0.5f), IM_COL32(255, 255, 255, 255), label);
     }
 

@@ -77,16 +77,19 @@ static bool cap_alloc(void) {
 // recording takes its shape, at the height chosen in Settings > Video > Recording (Window: its size as it is), within
 // 4K and even.
 //   LARECOMP_REC_AT=<start>,<stop>  (tests) toggle the recording at those game frames, as F12 does
+//   LARECOMP_REC_PAUSE_AT=<a>,<b>   (tests) pause and resume it at those game frames, as Shift+F12 does
 void vk_capture_frame(TexBackend *b, double pw, double ph) {
-    static long at[2] = {-1, -1};
+    static long at[2] = {-1, -1}, pause_at[2];
     static uint64_t frame;
     if (at[0] < 0) {
         const char *e = getenv("LARECOMP_REC_AT");
         at[0] = at[1] = 0;
         if (e) sscanf(e, "%ld,%ld", &at[0], &at[1]);
+        if ((e = getenv("LARECOMP_REC_PAUSE_AT"))) sscanf(e, "%ld,%ld", &pause_at[0], &pause_at[1]);
     }
     frame++;
     if ((at[0] && (long)frame == at[0]) || (at[1] && (long)frame == at[1])) rec_toggle();
+    if ((pause_at[0] && (long)frame == pause_at[0]) || (pause_at[1] && (long)frame == pause_at[1])) rec_pause_toggle();
     if (!on && !rec_wanted()) return;
     if (on && !rec_wanted()) {  // stop: every frame copied out goes in first
         while (hand_in(true)) {}
@@ -109,6 +112,7 @@ void vk_capture_frame(TexBackend *b, double pw, double ph) {
         on = true;
     }
     while (hand_in(false)) {}
+    if (rec_paused()) return;  // (Shift+F12: no frames until it's resumed)
     if (slot[next_slot].busy) hand_in(true);  // (the GPU CAP_SLOTS frames behind: wait for the oldest)
     rec_video_wait();
     slot[next_slot].idx = rec_next_frame();

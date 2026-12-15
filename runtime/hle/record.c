@@ -26,7 +26,11 @@
 #define REC_LEAD 3              // frames of sound allowed ahead of the frames captured
 #define REC_STALL_NS 1000000000ull
 
-static _Atomic bool want, running;
+static _Atomic bool want, running, paused;
+static _Atomic uint64_t st_written, st_repeats, st_bytes;  // (rec_stats: frames in the file(s), repeats, bytes)
+static _Atomic int st_part;
+static uint64_t limit_frames;  // (Stop after: the frames a recording stops at, 0 none)
+static double last_mbps;       // (the last recording's average: the menu's estimate)
 static _Atomic uint64_t v_next;           // the index the next frame gets (captured or repeated)
 static _Atomic uint64_t last_capture_ns;  // (the stall rule above)
 static _Atomic uint64_t last_audio_ns;    // (rec_video_wait: whether there is sound to wait for)
@@ -54,6 +58,24 @@ static uint64_t now_ns(void) {
 bool rec_wanted(void) { return atomic_load(&want); }
 bool rec_running(void) { return atomic_load(&running); }
 double rec_seconds(void) { return rec_running() && rec_hz ? (double)atomic_load(&v_next) / rec_hz : 0; }
+bool rec_paused(void) { return atomic_load(&running) && atomic_load(&paused); }
+// Pausing leaves the frames and the sound out together: the file goes on from where it stopped, in step.
+void rec_pause_toggle(void) {
+    if (!atomic_load(&running)) return;
+    bool p = !atomic_load(&paused);
+    if (!p) atomic_store(&last_capture_ns, now_ns());  // (the pause isn't a stall)
+    atomic_store(&paused, p);
+    LOG("[rec] %s at %.1f s\n", p ? "paused" : "resumed", rec_seconds());
+}
+void rec_stats(RecStats *st) {
+    memset(st, 0, sizeof *st);
+    st->running = rec_running(), st->paused = rec_paused();
+    st->seconds = rec_seconds();
+    st->frames = atomic_load(&st_written), st->repeats = atomic_load(&st_repeats);
+    st->bytes = atomic_load(&st_bytes), st->part = atomic_load(&st_part);
+    double sec = rec_hz ? (double)st->frames / rec_hz : 0;
+    st->mbps = st->running ? (sec > 1 ? (double)st->bytes * 8 / sec / 1e6 : 0) : last_mbps;
+}
 void rec_toggle(void) {
     if (!rec_available()) { LOG("[rec] video recording isn't available on this platform\n"); return; }
     bool on = !atomic_load(&want);
@@ -65,7 +87,7 @@ void rec_toggle(void) {
 // sleeps, fell 250 ms behind every 5 s): so the frames wait for the sound too, and it never has to be padded. Not
 // while there's no sound coming (no output open, or none for a moment): then the frames go on alone.
 void rec_video_wait(void) {
-    if (!atomic_load(&running) || !with_audio) return;
+    if (!atomic_load(&running) || !with_audio || atomic_load(&paused)) return;
     for (int i = 0; i < 1000; i++) {  // (a second at most)
         uint64_t v = atomic_load(&v_next);
         if (v < REC_LEAD || now_ns() - atomic_load(&last_audio_ns) > 250000000ull) return;
@@ -80,7 +102,12 @@ void rec_video_wait(void) {
 
 uint64_t rec_next_frame(void) {
     atomic_store(&last_capture_ns, now_ns());
-    return atomic_fetch_add(&v_next, 1);
+    uint64_t i = atomic_fetch_add(&v_next, 1);
+    if (limit_frames && i + 1 == limit_frames) {  // (Stop after: this frame is the last)
+        LOG("[rec] the length limit (%d min) stops it\n", g_settings.rec_limit_min);
+        atomic_store(&want, false);
+    }
+    return i;
 }
 
 static bool item_add(uint64_t idx, uint8_t *data) {  // (lock held) false: no room
@@ -115,10 +142,10 @@ static uint64_t audio_pos(uint64_t frames_done) {
 }
 
 void rec_audio_wait(uint32_t frames, uint32_t rate) {
-    if (!atomic_load(&running) || !with_audio) return;
+    if (!atomic_load(&running) || !with_audio || atomic_load(&paused)) return;
     uint64_t n = rate == REC_RATE ? frames : (uint64_t)frames * REC_RATE / (rate ? rate : REC_RATE);
     for (;;) {
-        if (!atomic_load(&running)) return;
+        if (!atomic_load(&running) || atomic_load(&paused)) return;
         uint64_t v = atomic_load(&v_next);
         pthread_mutex_lock(&lock);
         uint64_t pos = audio_pos(v);
@@ -140,7 +167,7 @@ void rec_audio_wait(uint32_t frames, uint32_t rate) {
 }
 
 void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate) {
-    if (!atomic_load(&running) || !with_audio || !s || !frames) return;
+    if (!atomic_load(&running) || !with_audio || atomic_load(&paused) || !s || !frames) return;
     if (!rate) rate = REC_RATE;
     uint64_t n = rate == REC_RATE ? frames : (uint64_t)frames * REC_RATE / rate;
     pthread_mutex_lock(&lock);
@@ -205,6 +232,11 @@ static AVFrame *vf, *af;
 static AVPacket *pkt;
 static int64_t a_pts;  // sound samples encoded, at ac->sample_rate
 static bool have_frame;
+// Splitting (Settings > Recording): each part is a file of its own, its video from frame v_base and its sound from
+// sample a_base - the frames and sound in step at that cut, as in one file.
+static uint64_t v_base, a_base;
+static char rec_base[1024];   // the path without the part number and extension
+static uint64_t parts_bytes;  // (the parts finished)
 
 static const char *const fmt_names[N_REC_FMTS] = {"mp4", "matroska", "mov"};
 static const char *const fmt_ext[N_REC_FMTS] = {"mp4", "mkv", "mov"};
@@ -359,31 +391,38 @@ static bool rec_open(void) {
     }
     if (avio_open(&oc->pb, rec_path, AVIO_FLAG_WRITE) < 0) { snprintf(last_error, sizeof last_error, "Couldn't create the file"); return false; }
     if (avformat_write_header(oc, NULL) < 0) { snprintf(last_error, sizeof last_error, "Couldn't start the file"); return false; }
+    pkt = av_packet_alloc();
+    if (!pkt) return false;
+    if (vf) return true;  // (a new part: the picture goes on)
     sws = sws_getContext((int)vw, (int)vh, AV_PIX_FMT_BGRA, (int)vw, (int)vh, AV_PIX_FMT_NV12, SWS_BILINEAR, NULL, NULL, NULL);
     if (!sws) return false;
     // BGRA (full range) to BT.709 limited range, as the stream says
     sws_setColorspaceDetails(sws, sws_getCoefficients(SWS_CS_ITU709), 1, sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
     vf = av_frame_alloc();
-    pkt = av_packet_alloc();
+    if (!vf) return false;
     vf->format = AV_PIX_FMT_NV12, vf->width = (int)vw, vf->height = (int)vh;
-    vf->color_primaries = vc->color_primaries, vf->color_trc = vc->color_trc, vf->colorspace = vc->colorspace;
-    vf->color_range = vc->color_range;
+    vf->color_primaries = AVCOL_PRI_BT709, vf->color_trc = AVCOL_TRC_BT709, vf->colorspace = AVCOL_SPC_BT709;
+    vf->color_range = AVCOL_RANGE_MPEG;
     have_frame = false;
-    return vf && pkt && av_frame_get_buffer(vf, 0) >= 0;
+    return av_frame_get_buffer(vf, 0) >= 0;
 }
 
-static void rec_close(void) {  // (also after a failed open: whatever was made)
+static void close_file(void) {  // (also after a failed open: whatever was made)
     if (oc && oc->pb) avio_closep(&oc->pb);
     avformat_free_context(oc), oc = NULL;
     avcodec_free_context(&vc);
     avcodec_free_context(&ac);
-    sws_freeContext(sws), sws = NULL;
     swr_free(&swr);
     if (fifo) av_audio_fifo_free(fifo), fifo = NULL;
-    av_frame_free(&vf);
     av_frame_free(&af);
     av_packet_free(&pkt);
     vst = ast = NULL;
+}
+
+static void rec_close(void) {
+    close_file();
+    sws_freeContext(sws), sws = NULL;
+    av_frame_free(&vf);
 }
 
 static bool rec_write_video(uint64_t i, const uint8_t *data) {
@@ -401,7 +440,7 @@ static bool rec_write_video(uint64_t i, const uint8_t *data) {
         struct timespec ts = {slow / 1000, (long)(slow % 1000) * 1000000};
         nanosleep(&ts, NULL);
     }
-    vf->pts = (int64_t)i;
+    vf->pts = (int64_t)(i - v_base);
     if (avcodec_send_frame(vc, vf) < 0) return false;
     write_packets(vc, vst);
     return true;
@@ -427,6 +466,10 @@ static bool encode_fifo(bool flush) {  // whole frames from the FIFO (flush: the
 }
 
 static bool rec_write_audio(uint64_t from, uint64_t n) {  // (lock not held: the ring's [from, from + n) is ours)
+    if (from < a_base) {  // (sound for a part already closed, come in late - there was none to wait for at the cut)
+        if (from + n <= a_base) return true;
+        n -= a_base - from, from = a_base;
+    }
     static int16_t in[4800 * 2];
     for (uint64_t i = 0; i < n; i++) memcpy(in + i * 2, audio + ((from + i) % REC_AUDIO) * 2, 4);
     int cap = swr_get_out_samples(swr, (int)n);
@@ -441,7 +484,7 @@ static bool rec_write_audio(uint64_t from, uint64_t n) {  // (lock not held: the
 }
 
 static void rec_finish(void) {
-    if (have_frame) avcodec_send_frame(vc, NULL), write_packets(vc, vst);
+    if (vc) avcodec_send_frame(vc, NULL), write_packets(vc, vst);
     if (ac) {
         int cap = swr_get_out_samples(swr, 0);  // (the resampler's last samples)
         if (cap > 0) {
@@ -457,6 +500,57 @@ static void rec_finish(void) {
         avcodec_send_frame(ac, NULL), write_packets(ac, ast);
     }
     av_write_trailer(oc);
+}
+
+static void bytes_now(void) { atomic_store(&st_bytes, parts_bytes + (oc && oc->pb ? (uint64_t)avio_tell(oc->pb) : 0)); }
+
+static void part_path(int part) {  // (0: not split)
+    const char *ext = fmt_ext[clampi(g_settings.rec_format, 0, N_REC_FMTS - 1)];
+    if (part) snprintf(rec_path, sizeof rec_path, "%s part %d.%s", rec_base, part, ext);
+    else snprintf(rec_path, sizeof rec_path, "%s.%s", rec_base, ext);
+}
+
+static bool file_exists(const char *path) {  // (UTF-8: the folder may have any name)
+#ifdef _WIN32
+    wchar_t w[1024];
+    return MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) && GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES;
+#else
+    struct stat sb;
+    return stat(path, &sb) == 0;
+#endif
+}
+
+static uint64_t finish_file(void) {  // the file closed whole; its size
+    rec_finish();
+    uint64_t size = oc && oc->pb ? (uint64_t)avio_size(oc->pb) : 0;
+    close_file();
+    return size;
+}
+
+// A new file from frame `next` (the lock not held): the finished part is closed as a whole file, the next one opened
+// with the same settings.
+static bool split_at(uint64_t next) {
+    parts_bytes += finish_file();
+    int part = atomic_load(&st_part) + 1;
+    part_path(part);
+    v_base = next, a_base = next * REC_RATE / (uint64_t)rec_hz;
+    if (!rec_open()) {
+        LOG("[rec] part %d didn't open: %s\n", part, last_error);
+        close_file();
+        return false;
+    }
+    atomic_store(&st_part, part);
+    LOG("[rec] part %d from %.1f s\n", part, (double)next / rec_hz);
+    return true;
+}
+
+//   LARECOMP_REC_SPLIT=<frames>  (tests) a new file every so many frames, as Split every does in minutes
+static bool split_due(uint64_t next) {
+    static long test = -1;
+    if (test < 0) test = getenv("LARECOMP_REC_SPLIT") ? atol(getenv("LARECOMP_REC_SPLIT")) : 0;
+    uint64_t frames = test > 0 ? (uint64_t)test : (uint64_t)g_settings.rec_split_min * 60 * (uint64_t)rec_hz;
+    if (frames && next - v_base >= frames) return true;
+    return g_settings.rec_split_mb && atomic_load(&st_bytes) - parts_bytes >= (uint64_t)g_settings.rec_split_mb << 20;
 }
 
 static void *enc_thread(void *arg) {
@@ -476,30 +570,55 @@ static void *enc_thread(void *arg) {
     if (!ok) return NULL;
     uint64_t next = 0, written = 0;
     bool failed = false;
+    int split_waits = 0;
     pthread_mutex_lock(&lock);
     for (;;) {
         int it = -1;
         for (int i = 0; i < REC_ITEMS; i++) if (items[i].used && items[i].idx == next) { it = i; break; }
-        // the sound up to the next frame's time first (or all of it, with no frame waiting / at the end)
-        uint64_t upto = it >= 0 && !stopping ? next * REC_RATE / (uint64_t)rec_hz + REC_RATE / 60 : a_in;
+        bool split = it >= 0 && !stopping && !failed && next > v_base && split_due(next);
+        // the sound up to the end of the next frame first (or all of it, with no frame waiting / at the end; at a
+        // split, up to the cut)
+        uint64_t upto = split ? next * REC_RATE / (uint64_t)rec_hz
+                        : it >= 0 && !stopping ? (next + 1) * REC_RATE / (uint64_t)rec_hz : a_in;
+        if (split && a_out < upto && a_in < upto && with_audio && split_waits < 50 &&
+            now_ns() - atomic_load(&last_audio_ns) < 250000000ull) {  // (the sound up to the cut is still coming)
+            split_waits++;
+            pthread_mutex_unlock(&lock);
+            struct timespec ts = {0, 10000000};
+            nanosleep(&ts, NULL);
+            pthread_mutex_lock(&lock);
+            continue;
+        }
         if (a_out < a_in && a_out < upto) {
             uint64_t from = a_out, n = (upto < a_in ? upto : a_in) - from;
             if (n > 4800) n = 4800;
             pthread_mutex_unlock(&lock);
             if (!failed && ac && !rec_write_audio(from, n)) failed = true;
+            bytes_now();
             pthread_mutex_lock(&lock);
             a_out = from + n;
             pthread_cond_broadcast(&cond);
+            continue;
+        }
+        if (split) {
+            pthread_mutex_unlock(&lock);
+            if (!split_at(next)) failed = true, atomic_store(&want, false);  // (the recording stops: last_error says why)
+            bytes_now();
+            pthread_mutex_lock(&lock);
+            split_waits = 0;
             continue;
         }
         if (it >= 0) {
             uint8_t *data = items[it].data;
             pthread_mutex_unlock(&lock);
             if (!failed && !rec_write_video(next, data)) failed = true;
+            bytes_now();
             pthread_mutex_lock(&lock);
             items[it].used = false;
             for (int b = 0; b < REC_QFRAMES; b++) if (data && bufs[b] == data) buf_busy[b] = false;
             next++, written++;
+            atomic_store(&st_written, written);
+            if (!data) atomic_fetch_add(&st_repeats, 1);
             pthread_cond_broadcast(&cond);
             continue;
         }
@@ -513,42 +632,41 @@ static void *enc_thread(void *arg) {
         pthread_cond_wait(&cond, &lock);
     }
     pthread_mutex_unlock(&lock);
-    rec_finish();
+    uint64_t total = parts_bytes + (oc ? finish_file() : 0);
     rec_close();
+    atomic_store(&st_bytes, total);
+    if (written > (uint64_t)rec_hz) last_mbps = (double)total * 8 / ((double)written / rec_hz) / 1e6;
     // (the file's name only: the user's name is in the path, and logs are posted with issues)
     const char *name = strrchr(rec_path, '/');
     const char *name2 = strrchr(rec_path, '\\');
     if (name2 > name) name = name2;
-    LOG("[rec] finished %s: %llu frames (%.1f s), sound %.1f s, %s%s\n", name ? name + 1 : rec_path, (unsigned long long)written,
-        (double)written / rec_hz, (double)a_out / REC_RATE, enc_used, failed ? " - writing failed part way" : "");
+    LOG("[rec] finished %s: %llu frames (%.1f s, %llu repeated), sound %.1f s, %.1f MB in %d file%s, %s%s\n",
+        name ? name + 1 : rec_path, (unsigned long long)written, (double)written / rec_hz,
+        (unsigned long long)atomic_load(&st_repeats), (double)a_out / REC_RATE, (double)total / 1e6,
+        atomic_load(&st_part) ? atomic_load(&st_part) : 1, atomic_load(&st_part) > 1 ? "s" : "", enc_used,
+        failed ? " - writing failed part way" : "");
     if (failed) snprintf(last_error, sizeof last_error, "Writing the video failed part way"), atomic_store(&error_ns, now_ns());
     return NULL;
 }
 
-static bool rec_make_path(void) {
-    char dir[900];
+void rec_folder(char *dir, size_t cap) {
     const char *env = getenv("LARECOMP_REC_DIR");
-    if (env) snprintf(dir, sizeof dir, "%s", env);
-    else {  // (the recordings folder next to the exe, with the saves and settings)
+    if (env || g_settings.rec_dir[0]) { snprintf(dir, cap, "%s", env ? env : g_settings.rec_dir); return; }
+    // (the recordings folder next to the exe, with the saves and settings)
 #ifdef _WIN32
-        wchar_t w[MAX_PATH];
-        DWORD n = GetModuleFileNameW(NULL, w, MAX_PATH);
-        wchar_t *slash = n && n < MAX_PATH ? wcsrchr(w, L'\\') : NULL;
-        if (!slash) return false;
-        slash[1] = 0;
-        if (!WideCharToMultiByte(CP_UTF8, 0, w, -1, dir, sizeof dir - 16, NULL, NULL)) return false;
-        strcat(dir, "recordings");
+    wchar_t w[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, w, MAX_PATH);
+    wchar_t *slash = n && n < MAX_PATH ? wcsrchr(w, L'\\') : NULL;
+    if (slash) slash[1] = 0;
+    if (!slash || !WideCharToMultiByte(CP_UTF8, 0, w, -1, dir, (int)cap - 16, NULL, NULL)) { snprintf(dir, cap, "recordings"); return; }
+    strcat(dir, "recordings");
 #else
-        snprintf(dir, sizeof dir, "recordings");
+    snprintf(dir, cap, "recordings");
 #endif
-    }
-#ifdef _WIN32
-    wchar_t wd[MAX_PATH];
-    MultiByteToWideChar(CP_UTF8, 0, dir, -1, wd, MAX_PATH);
-    CreateDirectoryW(wd, NULL);
-#else
-    mkdir(dir, 0755);
-#endif
+}
+
+// The file name from Settings > Recording's, its {fields} filled in and what a file name can't hold taken out
+static void make_name(char *out, size_t cap) {
     time_t now = time(NULL);
     struct tm t;
 #ifdef _WIN32
@@ -556,8 +674,55 @@ static bool rec_make_path(void) {
 #else
     localtime_r(&now, &t);
 #endif
-    snprintf(rec_path, sizeof rec_path, "%s/Unbarreled %04d-%02d-%02d %02d-%02d-%02d.%s", dir, t.tm_year + 1900, t.tm_mon + 1,
-             t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, fmt_ext[clampi(g_settings.rec_format, 0, N_REC_FMTS - 1)]);
+    static const char *const codecs[N_REC_CODECS] = {"H264", "HEVC", "AV1"};
+    char date[16], tm_[16], res[24], fps[8];
+    snprintf(date, sizeof date, "%04d-%02d-%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    snprintf(tm_, sizeof tm_, "%02d-%02d-%02d", t.tm_hour, t.tm_min, t.tm_sec);
+    snprintf(res, sizeof res, "%ux%u", vw, vh);
+    snprintf(fps, sizeof fps, "%d", rec_hz);
+    const char *tpl = g_settings.rec_name[0] ? g_settings.rec_name : "Unbarreled {date} {time}";
+    size_t o = 0;
+    for (const char *p = tpl; *p && o + 1 < cap;) {
+        const char *put = NULL;
+        size_t skip = 0;
+        if (*p == '{') {
+            static const char *const keys[] = {"{date}", "{time}", "{res}", "{fps}", "{codec}"};
+            const char *vals[] = {date, tm_, res, fps, codecs[clampi(g_settings.rec_codec, 0, N_REC_CODECS - 1)]};
+            for (int k = 0; k < 5 && !put; k++)
+                if (!strncmp(p, keys[k], strlen(keys[k]))) put = vals[k], skip = strlen(keys[k]);
+        }
+        if (put) {
+            for (; *put && o + 1 < cap; put++) out[o++] = *put;
+            p += skip;
+            continue;
+        }
+        char c = *p++;
+        out[o++] = strchr("\\/:*?\"<>|", c) || (unsigned char)c < 0x20 ? '-' : c;
+    }
+    out[o] = 0;
+    while (o && (out[o - 1] == ' ' || out[o - 1] == '.')) out[--o] = 0;  // (Windows drops them: the name would change)
+    if (!o) snprintf(out, cap, "Unbarreled %s %s", date, tm_);
+}
+
+static bool rec_make_path(void) {
+    char dir[900], name[256];
+    rec_folder(dir, sizeof dir);
+#ifdef _WIN32
+    wchar_t wd[MAX_PATH];
+    MultiByteToWideChar(CP_UTF8, 0, dir, -1, wd, MAX_PATH);
+    CreateDirectoryW(wd, NULL);
+#else
+    mkdir(dir, 0755);
+#endif
+    make_name(name, sizeof name);
+    bool split = g_settings.rec_split_min || g_settings.rec_split_mb || getenv("LARECOMP_REC_SPLIT");
+    for (int n = 1; n < 1000; n++) {  // (a name already there - the same template within a second: " (2)" ...)
+        if (n == 1) snprintf(rec_base, sizeof rec_base, "%s/%s", dir, name);
+        else snprintf(rec_base, sizeof rec_base, "%s/%s (%d)", dir, name, n);
+        part_path(split ? 1 : 0);
+        if (!file_exists(rec_path)) break;
+    }
+    atomic_store(&st_part, split ? 1 : 0);
     return true;
 }
 
@@ -573,13 +738,17 @@ bool rec_start(uint32_t w, uint32_t h, int hz) {
     static bool exit_hook;
     if (!exit_hook) exit_hook = true, atexit(rec_at_exit);
     if (enc_started) pthread_join(enc, NULL), enc_started = false;  // (the last file finished first)
+    vw = w, vh = h, rec_hz = hz;
+    with_audio = g_settings.rec_audio;
     if (!rec_make_path()) {
         snprintf(last_error, sizeof last_error, "No recordings folder");
         atomic_store(&error_ns, now_ns()), atomic_store(&want, false);
         return false;
     }
-    vw = w, vh = h, rec_hz = hz;
-    with_audio = g_settings.rec_audio;
+    v_base = a_base = parts_bytes = 0;
+    atomic_store(&st_written, 0), atomic_store(&st_repeats, 0), atomic_store(&st_bytes, 0);
+    atomic_store(&paused, false);
+    limit_frames = (uint64_t)g_settings.rec_limit_min * 60 * (uint64_t)hz;
     for (int b = 0; b < REC_QFRAMES; b++) { free(bufs[b]); bufs[b] = malloc((size_t)w * h * 4); buf_busy[b] = false; }
     if (!audio) audio = malloc((size_t)REC_AUDIO * 4);
     memset(items, 0, sizeof items);
@@ -604,6 +773,7 @@ bool rec_start(uint32_t w, uint32_t h, int hz) {
 void rec_stop(void) {
     pthread_mutex_lock(&lock);
     atomic_store(&running, false);
+    atomic_store(&paused, false);
     stopping = true;
     pthread_cond_broadcast(&cond);
     pthread_mutex_unlock(&lock);
