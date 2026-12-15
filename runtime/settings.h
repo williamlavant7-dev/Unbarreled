@@ -42,7 +42,7 @@ enum { REC_CODEC_H264, REC_CODEC_HEVC, REC_CODEC_AV1, N_REC_CODECS };
 enum { REC_ENC_AUTO, REC_ENC_NVENC, REC_ENC_AMF, REC_ENC_MF, N_REC_ENCS };
 enum { REC_RC_CQ, REC_RC_VBR, REC_RC_CBR, N_REC_RCS };
 enum { REC_PRESET_FASTEST, REC_PRESET_FAST, REC_PRESET_BALANCED, REC_PRESET_QUALITY, REC_PRESET_BEST, N_REC_PRESETS };
-enum { REC_FMT_MP4, REC_FMT_MKV, REC_FMT_MOV, N_REC_FMTS };
+enum { REC_FMT_MP4, REC_FMT_MKV, REC_FMT_MOV, REC_FMT_PNG, N_REC_FMTS };
 enum { REC_ACODEC_AAC, REC_ACODEC_OPUS, REC_ACODEC_FLAC, REC_ACODEC_PCM, N_REC_ACODECS };
 enum { FPS_OFF, FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT, N_FPS_CORNERS };
 
@@ -64,7 +64,8 @@ typedef struct {
     int rec_cq;          // constant quality: 1..51, lower is sharper (NVENC's CQ, AMF's QP, MF's quality scaled)
     int rec_mbps;        // VBR / CBR: Mbit/s, 0 Auto (0.25 bits a pixel: about 31 at 1080p60)
     int rec_preset;      // REC_PRESET_*: speed against quality
-    int rec_format;      // REC_FMT_*: the file type
+    int rec_format;      // REC_FMT_*: the file type (PNG: a folder of pictures and the sound as a WAV)
+    bool rec_hdr;        // HDR video (10-bit, BT.2020 PQ) while the game draws in HDR (Settings > Video > HDR)
     bool rec_audio;      // the game's sound in the video
     int rec_acodec;      // REC_ACODEC_*
     int rec_akbps;       // AAC / Opus: kbit/s

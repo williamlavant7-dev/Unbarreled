@@ -35,7 +35,8 @@ static _Atomic uint64_t v_next;           // the index the next frame gets (capt
 static _Atomic uint64_t last_capture_ns;  // (the stall rule above)
 static _Atomic uint64_t last_audio_ns;    // (rec_video_wait: whether there is sound to wait for)
 static int rec_hz;
-static uint32_t vw, vh;
+static uint32_t vw, vh, bpp = 4;  // (bpp: 8 for HDR's RGBA16)
+static float hdr_nits[2];          // (HDR: white and peak; 0 SDR)
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
@@ -116,7 +117,7 @@ static bool item_add(uint64_t idx, uint8_t *data) {  // (lock held) false: no ro
     return false;
 }
 
-void rec_frame(uint64_t index, const void *bgra, uint32_t stride) {
+void rec_frame(uint64_t index, const void *pixels, uint32_t stride) {
     pthread_mutex_lock(&lock);
     int b = -1;
     for (;;) {  // (the game waits here while the encoder is behind: that's what keeps every frame)
@@ -127,7 +128,7 @@ void rec_frame(uint64_t index, const void *bgra, uint32_t stride) {
     }
     buf_busy[b] = true;
     pthread_mutex_unlock(&lock);
-    for (uint32_t y = 0; y < vh; y++) memcpy(bufs[b] + (size_t)y * vw * 4, (const uint8_t *)bgra + (size_t)y * stride, (size_t)vw * 4);
+    for (uint32_t y = 0; y < vh; y++) memcpy(bufs[b] + (size_t)y * vw * bpp, (const uint8_t *)pixels + (size_t)y * stride, (size_t)vw * bpp);
     pthread_mutex_lock(&lock);
     while (!item_add(index, bufs[b]) && atomic_load(&running)) pthread_cond_wait(&cond, &lock);
     pthread_cond_broadcast(&cond);
@@ -202,6 +203,7 @@ void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate) {
 #include <libavformat/avformat.h>
 #include <libavutil/audio_fifo.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
@@ -237,9 +239,12 @@ static bool have_frame;
 static uint64_t v_base, a_base;
 static char rec_base[1024];   // the path without the part number and extension
 static uint64_t parts_bytes;  // (the parts finished)
+// Image sequence (File type PNG): the folder rec_base, a picture a frame (seq_frames written) and the sound as audio.wav
+static bool seq;
+static uint64_t seq_bytes;
 
-static const char *const fmt_names[N_REC_FMTS] = {"mp4", "matroska", "mov"};
-static const char *const fmt_ext[N_REC_FMTS] = {"mp4", "mkv", "mov"};
+static const char *const fmt_names[N_REC_FMTS] = {"mp4", "matroska", "mov", "wav"};
+static const char *const fmt_ext[N_REC_FMTS] = {"mp4", "mkv", "mov", "png"};
 static const enum AVCodecID vcodec_ids[N_REC_CODECS] = {AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1};
 static const enum AVCodecID acodec_ids[N_REC_ACODECS] = {AV_CODEC_ID_AAC, AV_CODEC_ID_OPUS, AV_CODEC_ID_FLAC, AV_CODEC_ID_PCM_S16LE};
 static const char *const acodec_names[N_REC_ACODECS] = {"aac", "opus", "flac", "pcm_s16le"};
@@ -255,6 +260,7 @@ static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v;
 
 // Whether the file type takes that codec (the menu greys out what it doesn't: AV1 in MOV, PCM in MP4, ...)
 bool rec_combo_ok(int format, int codec, int acodec, bool audio) {
+    if (format == REC_FMT_PNG) return true;  // (pictures, and the sound as PCM)
     const AVOutputFormat *f = av_guess_format(fmt_names[clampi(format, 0, N_REC_FMTS - 1)], NULL, NULL);
     if (!f) return false;
     if (avformat_query_codec(f, vcodec_ids[clampi(codec, 0, N_REC_CODECS - 1)], FF_COMPLIANCE_NORMAL) != 1) return false;
@@ -268,9 +274,10 @@ static bool open_video(int which, int codec) {
     vc->width = (int)vw, vc->height = (int)vh;
     vc->time_base = (AVRational){1, rec_hz};
     vc->framerate = (AVRational){rec_hz, 1};
-    vc->pix_fmt = AV_PIX_FMT_NV12;
+    vc->pix_fmt = hdr_nits[0] ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12;
     vc->gop_size = rec_hz * 2;  // (a keyframe every 2 s: editors and players seek well)
-    vc->color_primaries = AVCOL_PRI_BT709, vc->color_trc = AVCOL_TRC_BT709, vc->colorspace = AVCOL_SPC_BT709;
+    if (hdr_nits[0]) vc->color_primaries = AVCOL_PRI_BT2020, vc->color_trc = AVCOL_TRC_SMPTE2084, vc->colorspace = AVCOL_SPC_BT2020_NCL;
+    else vc->color_primaries = AVCOL_PRI_BT709, vc->color_trc = AVCOL_TRC_BT709, vc->colorspace = AVCOL_SPC_BT709;
     vc->color_range = AVCOL_RANGE_MPEG;
     if (oc->oformat->flags & AVFMT_GLOBALHEADER) vc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     int rc = clampi(g_settings.rec_rc, 0, N_REC_RCS - 1), cq = clampi(g_settings.rec_cq, 1, 51);
@@ -283,6 +290,7 @@ static bool open_video(int which, int codec) {
     }
     AVDictionary *o = NULL;
     char v[16];
+    if (hdr_nits[0] && codec == REC_CODEC_HEVC) av_dict_set(&o, "profile", "main10", 0);
     if (which == 0) {  // NVENC: presets p1 (fastest) .. p7 (best); CQ is its VBR with a target quality and no bitrate
         static const char *const p[N_REC_PRESETS] = {"p1", "p3", "p4", "p6", "p7"};
         av_dict_set(&o, "preset", p[preset], 0);
@@ -317,12 +325,12 @@ static bool open_video(int which, int codec) {
         avcodec_free_context(&vc);
         return false;
     }
-    snprintf(enc_used, sizeof enc_used, "%s, %s", venc_titles[which], codec_titles[codec]);
+    snprintf(enc_used, sizeof enc_used, "%s, %s%s", venc_titles[which], codec_titles[codec], hdr_nits[0] ? " HDR" : "");
     return true;
 }
 
 static bool open_audio(void) {
-    int acodec = clampi(g_settings.rec_acodec, 0, N_REC_ACODECS - 1);
+    int acodec = seq ? REC_ACODEC_PCM : clampi(g_settings.rec_acodec, 0, N_REC_ACODECS - 1);  // (a WAV next to pictures)
     const AVCodec *c = avcodec_find_encoder_by_name(acodec_names[acodec]);
     if (!c) { snprintf(last_error, sizeof last_error, "No %s encoder", acodec_titles[acodec]); return false; }
     ac = avcodec_alloc_context3(c);
@@ -353,8 +361,24 @@ static bool open_audio(void) {
     return fifo && af;
 }
 
+static void write_picture(void) {  // (an image sequence's frame: pkt holds its PNG)
+    char path[1100];
+    snprintf(path, sizeof path, "%s/%06lld.png", rec_base, (long long)pkt->pts);
+    FILE *f = NULL;
+#ifdef _WIN32
+    wchar_t w[1100];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1100)) f = _wfopen(w, L"wb");
+#else
+    f = fopen(path, "wb");
+#endif
+    if (f) fwrite(pkt->data, 1, (size_t)pkt->size, f), fclose(f);
+    seq_bytes += (uint64_t)pkt->size;
+    av_packet_unref(pkt);
+}
+
 static void write_packets(AVCodecContext *ctx, AVStream *st) {
     while (avcodec_receive_packet(ctx, pkt) == 0) {
+        if (!st) { write_picture(); continue; }
         av_packet_rescale_ts(pkt, ctx->time_base, st->time_base);
         pkt->stream_index = st->index;
         av_interleaved_write_frame(oc, pkt);
@@ -369,40 +393,84 @@ static bool rec_open(void) {
                  g_settings.rec_audio ? " with " : "", g_settings.rec_audio ? acodec_titles[clampi(g_settings.rec_acodec, 0, N_REC_ACODECS - 1)] : "");
         return false;
     }
-    if (avformat_alloc_output_context2(&oc, NULL, fmt_names[format], rec_path) < 0 || !oc) return false;
-    int enc = clampi(g_settings.rec_encoder, 0, N_REC_ENCS - 1);
-    bool ok = false;
-    for (int i = 0; i < 3 && !ok; i++)
-        if (enc == REC_ENC_AUTO || enc == i + 1) ok = open_video(i, codec);
-    if (!ok) {
-        snprintf(last_error, sizeof last_error, "No %s encoder works on this PC%s", codec_titles[codec],
-                 enc == REC_ENC_AUTO ? "" : " with that encoder");
+    if (hdr_nits[0] && codec == REC_CODEC_H264) {
+        snprintf(last_error, sizeof last_error, "HDR needs H.265 or AV1");
         return false;
     }
-    vst = avformat_new_stream(oc, NULL);
-    avcodec_parameters_from_context(vst->codecpar, vc);
-    vst->time_base = vc->time_base;
-    vst->avg_frame_rate = vc->framerate;
+    if (seq) {  // pictures: FFmpeg's PNG encoder (frame threads: a core a picture), each packet a file
+        const AVCodec *c = avcodec_find_encoder(AV_CODEC_ID_PNG);
+        if (!c) { snprintf(last_error, sizeof last_error, "No PNG encoder"); return false; }
+        vc = avcodec_alloc_context3(c);
+        vc->width = (int)vw, vc->height = (int)vh, vc->pix_fmt = AV_PIX_FMT_RGB24;
+        vc->time_base = (AVRational){1, rec_hz};
+        vc->thread_count = 0;
+        vc->compression_level = 3;  // (zlib's: fast, a little bigger)
+        if (avcodec_open2(vc, c, NULL) < 0) { snprintf(last_error, sizeof last_error, "The PNG encoder didn't open"); return false; }
+        snprintf(enc_used, sizeof enc_used, "PNG pictures");
+    }
+    if ((!seq || with_audio) && (avformat_alloc_output_context2(&oc, NULL, fmt_names[format], rec_path) < 0 || !oc)) return false;
+    int enc = clampi(g_settings.rec_encoder, 0, N_REC_ENCS - 1);
+    bool ok = seq;
+    for (int i = 0; i < (hdr_nits[0] ? 2 : 3) && !ok; i++)  // (HDR: FFmpeg's Media Foundation encoders take no 10-bit)
+        if (enc == REC_ENC_AUTO || enc == i + 1) ok = open_video(i, codec);
+    if (!ok) {
+        if (hdr_nits[0] && enc == REC_ENC_MF) snprintf(last_error, sizeof last_error, "HDR needs the NVIDIA or AMD encoder");
+        else snprintf(last_error, sizeof last_error, "No %s%s encoder works on this PC%s", codec_titles[codec], hdr_nits[0] ? " HDR" : "",
+                      enc == REC_ENC_AUTO ? "" : " with that encoder");
+        return false;
+    }
+    if (!seq) {
+        vst = avformat_new_stream(oc, NULL);
+        avcodec_parameters_from_context(vst->codecpar, vc);
+        vst->time_base = vc->time_base;
+        vst->avg_frame_rate = vc->framerate;
+        if (hdr_nits[0]) {  // the display the video was made for (BT.2020, D65, the peak) and its light levels: players
+            // and YouTube read them from the file
+            size_t sz;
+            AVMasteringDisplayMetadata *md = av_mastering_display_metadata_alloc_size(&sz);
+            if (md) {
+                static const double prim[3][2] = {{0.708, 0.292}, {0.170, 0.797}, {0.131, 0.046}};
+                for (int i = 0; i < 3; i++) md->display_primaries[i][0] = av_d2q(prim[i][0], 50000), md->display_primaries[i][1] = av_d2q(prim[i][1], 50000);
+                md->white_point[0] = av_d2q(0.3127, 50000), md->white_point[1] = av_d2q(0.3290, 50000);
+                md->max_luminance = av_d2q(hdr_nits[1], 10000), md->min_luminance = av_d2q(0.0001, 10000);
+                md->has_primaries = md->has_luminance = 1;
+                if (!av_packet_side_data_add(&vst->codecpar->coded_side_data, &vst->codecpar->nb_coded_side_data,
+                                             AV_PKT_DATA_MASTERING_DISPLAY_METADATA, md, sz, 0))
+                    av_free(md);
+            }
+            AVContentLightMetadata *cl = av_content_light_metadata_alloc(&sz);
+            if (cl) {
+                cl->MaxCLL = (unsigned)hdr_nits[1], cl->MaxFALL = (unsigned)hdr_nits[0];
+                if (!av_packet_side_data_add(&vst->codecpar->coded_side_data, &vst->codecpar->nb_coded_side_data,
+                                             AV_PKT_DATA_CONTENT_LIGHT_LEVEL, cl, sz, 0))
+                    av_free(cl);
+            }
+        }
+    }
     if (with_audio) {
         if (!open_audio()) { if (!last_error[0]) snprintf(last_error, sizeof last_error, "The sound encoder didn't open"); return false; }
         ast = avformat_new_stream(oc, NULL);
         avcodec_parameters_from_context(ast->codecpar, ac);
         ast->time_base = ac->time_base;
     }
-    if (avio_open(&oc->pb, rec_path, AVIO_FLAG_WRITE) < 0) { snprintf(last_error, sizeof last_error, "Couldn't create the file"); return false; }
-    if (avformat_write_header(oc, NULL) < 0) { snprintf(last_error, sizeof last_error, "Couldn't start the file"); return false; }
+    if (oc) {
+        if (avio_open(&oc->pb, rec_path, AVIO_FLAG_WRITE) < 0) { snprintf(last_error, sizeof last_error, "Couldn't create the file"); return false; }
+        if (avformat_write_header(oc, NULL) < 0) { snprintf(last_error, sizeof last_error, "Couldn't start the file"); return false; }
+    }
     pkt = av_packet_alloc();
     if (!pkt) return false;
     if (vf) return true;  // (a new part: the picture goes on)
-    sws = sws_getContext((int)vw, (int)vh, AV_PIX_FMT_BGRA, (int)vw, (int)vh, AV_PIX_FMT_NV12, SWS_BILINEAR, NULL, NULL, NULL);
+    sws = sws_getContext((int)vw, (int)vh, hdr_nits[0] ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA, (int)vw, (int)vh, vc->pix_fmt,
+                         SWS_BILINEAR, NULL, NULL, NULL);
     if (!sws) return false;
-    // BGRA (full range) to BT.709 limited range, as the stream says
-    sws_setColorspaceDetails(sws, sws_getCoefficients(SWS_CS_ITU709), 1, sws_getCoefficients(SWS_CS_ITU709), 0, 0, 1 << 16, 1 << 16);
+    // RGB (full range) to BT.709 (HDR: BT.2020) limited range, as the stream says
+    int cs = hdr_nits[0] ? SWS_CS_BT2020 : SWS_CS_ITU709;
+    if (!seq) sws_setColorspaceDetails(sws, sws_getCoefficients(cs), 1, sws_getCoefficients(cs), 0, 0, 1 << 16, 1 << 16);
     vf = av_frame_alloc();
     if (!vf) return false;
-    vf->format = AV_PIX_FMT_NV12, vf->width = (int)vw, vf->height = (int)vh;
-    vf->color_primaries = AVCOL_PRI_BT709, vf->color_trc = AVCOL_TRC_BT709, vf->colorspace = AVCOL_SPC_BT709;
-    vf->color_range = AVCOL_RANGE_MPEG;
+    vf->format = vc->pix_fmt, vf->width = (int)vw, vf->height = (int)vh;
+    vf->color_primaries = vc->color_primaries, vf->color_trc = vc->color_trc, vf->colorspace = vc->colorspace;
+    vf->color_range = vc->color_range;
     have_frame = false;
     return av_frame_get_buffer(vf, 0) >= 0;
 }
@@ -429,7 +497,7 @@ static bool rec_write_video(uint64_t i, const uint8_t *data) {
     if (data) {
         if (av_frame_make_writable(vf) < 0) return false;
         const uint8_t *src[1] = {data};
-        int stride[1] = {(int)vw * 4};
+        int stride[1] = {(int)(vw * bpp)};
         sws_scale(sws, src, stride, 0, (int)vh, vf->data, vf->linesize);
         have_frame = true;
     } else if (!have_frame) return true;  // (a repeat before the first frame: nothing to show yet)
@@ -499,10 +567,10 @@ static void rec_finish(void) {
         encode_fifo(true);
         avcodec_send_frame(ac, NULL), write_packets(ac, ast);
     }
-    av_write_trailer(oc);
+    if (oc) av_write_trailer(oc);
 }
 
-static void bytes_now(void) { atomic_store(&st_bytes, parts_bytes + (oc && oc->pb ? (uint64_t)avio_tell(oc->pb) : 0)); }
+static void bytes_now(void) { atomic_store(&st_bytes, parts_bytes + seq_bytes + (oc && oc->pb ? (uint64_t)avio_tell(oc->pb) : 0)); }
 
 static void part_path(int part) {  // (0: not split)
     const char *ext = fmt_ext[clampi(g_settings.rec_format, 0, N_REC_FMTS - 1)];
@@ -546,6 +614,7 @@ static bool split_at(uint64_t next) {
 
 //   LARECOMP_REC_SPLIT=<frames>  (tests) a new file every so many frames, as Split every does in minutes
 static bool split_due(uint64_t next) {
+    if (seq) return false;  // (pictures: one folder)
     static long test = -1;
     if (test < 0) test = getenv("LARECOMP_REC_SPLIT") ? atol(getenv("LARECOMP_REC_SPLIT")) : 0;
     uint64_t frames = test > 0 ? (uint64_t)test : (uint64_t)g_settings.rec_split_min * 60 * (uint64_t)rec_hz;
@@ -632,16 +701,17 @@ static void *enc_thread(void *arg) {
         pthread_cond_wait(&cond, &lock);
     }
     pthread_mutex_unlock(&lock);
-    uint64_t total = parts_bytes + (oc ? finish_file() : 0);
+    uint64_t total = parts_bytes + finish_file() + seq_bytes;
     rec_close();
     atomic_store(&st_bytes, total);
     if (written > (uint64_t)rec_hz) last_mbps = (double)total * 8 / ((double)written / rec_hz) / 1e6;
     // (the file's name only: the user's name is in the path, and logs are posted with issues)
-    const char *name = strrchr(rec_path, '/');
-    const char *name2 = strrchr(rec_path, '\\');
+    const char *shown = seq ? rec_base : rec_path;  // (pictures: the folder)
+    const char *name = strrchr(shown, '/');
+    const char *name2 = strrchr(shown, '\\');
     if (name2 > name) name = name2;
     LOG("[rec] finished %s: %llu frames (%.1f s, %llu repeated), sound %.1f s, %.1f MB in %d file%s, %s%s\n",
-        name ? name + 1 : rec_path, (unsigned long long)written, (double)written / rec_hz,
+        name ? name + 1 : shown, (unsigned long long)written, (double)written / rec_hz,
         (unsigned long long)atomic_load(&st_repeats), (double)a_out / REC_RATE, (double)total / 1e6,
         atomic_load(&st_part) ? atomic_load(&st_part) : 1, atomic_load(&st_part) > 1 ? "s" : "", enc_used,
         failed ? " - writing failed part way" : "");
@@ -715,14 +785,23 @@ static bool rec_make_path(void) {
     mkdir(dir, 0755);
 #endif
     make_name(name, sizeof name);
-    bool split = g_settings.rec_split_min || g_settings.rec_split_mb || getenv("LARECOMP_REC_SPLIT");
+    bool split = !seq && (g_settings.rec_split_min || g_settings.rec_split_mb || getenv("LARECOMP_REC_SPLIT"));
     for (int n = 1; n < 1000; n++) {  // (a name already there - the same template within a second: " (2)" ...)
         if (n == 1) snprintf(rec_base, sizeof rec_base, "%s/%s", dir, name);
         else snprintf(rec_base, sizeof rec_base, "%s/%s (%d)", dir, name, n);
         part_path(split ? 1 : 0);
-        if (!file_exists(rec_path)) break;
+        if (!file_exists(seq ? rec_base : rec_path)) break;
     }
     atomic_store(&st_part, split ? 1 : 0);
+    if (seq) {  // (a folder of pictures, the sound in it as audio.wav)
+#ifdef _WIN32
+        wchar_t wb[1024];
+        if (!MultiByteToWideChar(CP_UTF8, 0, rec_base, -1, wb, 1024) || !CreateDirectoryW(wb, NULL)) return false;
+#else
+        if (mkdir(rec_base, 0755) != 0) return false;
+#endif
+        snprintf(rec_path, sizeof rec_path, "%s/audio.wav", rec_base);
+    }
     return true;
 }
 
@@ -734,12 +813,15 @@ static void rec_at_exit(void) {
     pthread_join(enc, NULL), enc_started = false;
 }
 
-bool rec_start(uint32_t w, uint32_t h, int hz) {
+bool rec_start(uint32_t w, uint32_t h, int hz, const float *hdr) {
     static bool exit_hook;
     if (!exit_hook) exit_hook = true, atexit(rec_at_exit);
     if (enc_started) pthread_join(enc, NULL), enc_started = false;  // (the last file finished first)
     vw = w, vh = h, rec_hz = hz;
     with_audio = g_settings.rec_audio;
+    seq = g_settings.rec_format == REC_FMT_PNG, seq_bytes = 0;
+    bpp = hdr ? 8 : 4;
+    hdr_nits[0] = hdr ? hdr[0] : 0, hdr_nits[1] = hdr ? hdr[1] : 0;
     if (!rec_make_path()) {
         snprintf(last_error, sizeof last_error, "No recordings folder");
         atomic_store(&error_ns, now_ns()), atomic_store(&want, false);
@@ -749,13 +831,12 @@ bool rec_start(uint32_t w, uint32_t h, int hz) {
     atomic_store(&st_written, 0), atomic_store(&st_repeats, 0), atomic_store(&st_bytes, 0);
     atomic_store(&paused, false);
     limit_frames = (uint64_t)g_settings.rec_limit_min * 60 * (uint64_t)hz;
-    for (int b = 0; b < REC_QFRAMES; b++) { free(bufs[b]); bufs[b] = malloc((size_t)w * h * 4); buf_busy[b] = false; }
+    for (int b = 0; b < REC_QFRAMES; b++) { free(bufs[b]); bufs[b] = malloc((size_t)w * h * bpp); buf_busy[b] = false; }
     if (!audio) audio = malloc((size_t)REC_AUDIO * 4);
     memset(items, 0, sizeof items);
     a_in = a_out = 0;
     stopping = false;
     atomic_store(&v_next, 0);
-    atomic_store(&last_capture_ns, now_ns());
     atomic_store(&last_audio_ns, 0);
     open_result = 0;
     pthread_create(&enc, NULL, enc_thread, NULL);
@@ -763,7 +844,8 @@ bool rec_start(uint32_t w, uint32_t h, int hz) {
     pthread_mutex_lock(&lock);
     while (!open_result) pthread_cond_wait(&cond, &lock);
     bool ok = open_result > 0;
-    if (ok) atomic_store(&running, true);
+    // (the stall rule counts from now: opening the encoder can take over a second - NVENC's 10-bit HEVC does)
+    if (ok) atomic_store(&last_capture_ns, now_ns()), atomic_store(&running, true);
     pthread_mutex_unlock(&lock);
     if (!ok) { pthread_join(enc, NULL); enc_started = false; atomic_store(&want, false); return false; }
     LOG("[rec] recording %ux%u at %d fps: %s\n", w, h, hz, enc_used);

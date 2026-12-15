@@ -41,10 +41,11 @@ up and builds everything for you.
   time, game speed, all extras, all levels, Mirror Mode and the Rare Orbs.
 - Graphics options: resolution, AMD FSR 1 (Ultra Quality to Performance, with a sharpness setting), texture filtering
   (up to 16x), VSync, HDR, the screen to play on, and more.
-- Video recording: **F12** starts and stops it, **Shift+F12** pauses it. Every frame goes in, with sound and without the menu. If your PC
-  can't keep up, the game slows down while recording, and the video still plays smoothly. Videos go to the
-  `recordings` folder. Settings > Recording has the size, codec (H.264, H.265, AV1), encoder (NVIDIA, AMD or
-  Windows' own), quality, file type (MP4, MKV, MOV), sound, folder, file name and splitting options.
+- Video recording: **F12** starts and stops it, **Shift+F12** pauses it. Every frame goes in, with sound and
+  without the menu. If your PC can't keep up, the game slows down while recording, and the video still plays
+  smoothly. Videos go to the `recordings` folder. Settings > Recording has the size, codec (H.264, H.265, AV1),
+  encoder (NVIDIA, AMD or Windows' own), quality, HDR, file type (MP4, MKV, MOV or PNG pictures), sound, folder,
+  file name and splitting options.
 
 Known issues:
 - Some objects can pop in for a moment the first time a level starts, while its shaders are prepared. It gets better

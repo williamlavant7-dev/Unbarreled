@@ -35,11 +35,12 @@ bool rec_running(void);    // (the overlay's REC mark)
 double rec_seconds(void);  // the recording's length so far
 
 // render thread (capture.c)
-bool rec_start(uint32_t w, uint32_t h, int hz);  // false: couldn't (logged; the toggle is off again)
+// hdr: {white, peak} nits - frames come as RGBA16 PQ BT.2020 (else BGRA8)
+bool rec_start(uint32_t w, uint32_t h, int hz, const float *hdr);  // false: couldn't (logged; the toggle is off again)
 void rec_stop(void);                             // after the last frame: the file is finished on the encoder's thread
 void rec_video_wait(void);                        // before a capture: the sound so far has come in
 uint64_t rec_next_frame(void);                   // the index the next captured frame gets (the audio waits for these)
-void rec_frame(uint64_t index, const void *bgra, uint32_t stride);  // copied; blocks while the encoder is behind
+void rec_frame(uint64_t index, const void *pixels, uint32_t stride);  // copied; blocks while the encoder is behind
 
 // audio output thread (audio.c): before a block of samples plays, then the block
 void rec_audio_wait(uint32_t frames, uint32_t rate);

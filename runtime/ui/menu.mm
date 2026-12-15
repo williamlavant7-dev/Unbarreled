@@ -1132,46 +1132,65 @@ static void tab_recording(void) {
     }
 
     opt_section("Video");
+    bool pics = g_settings.rec_format == REC_FMT_PNG;  // (pictures: no video codec, the sound as PCM)
     static const char *sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K"};
     if (on) opt_disable_next();
     opt_choice("Resolution", &g_settings.rec_size, sizes, N_REC_SIZES, REC_SIZE_WINDOW,
                "The video's size. Window records the picture at the size it has in the window. The others keep the "
                "window's shape at that height.");
     static const char *codecs[] = {"H.264", "H.265 (HEVC)", "AV1"};
-    if (on) opt_disable_next();
+    if (on || pics) opt_disable_next();
     opt_choice("Codec", &g_settings.rec_codec, codecs, N_REC_CODECS, REC_CODEC_H264,
                "H.264 plays everywhere. H.265 and AV1 make smaller files at the same quality. AV1 needs a newer "
                "graphics card (NVIDIA RTX 40, AMD RX 7000, Intel Arc).");
     static const char *encs[] = {LN("Auto"), "NVIDIA NVENC", "AMD AMF", "Media Foundation"};
-    if (on) opt_disable_next();
+    if (on || pics) opt_disable_next();
     opt_choice("Encoder", &g_settings.rec_encoder, encs, N_REC_ENCS, REC_ENC_AUTO,
                "What compresses the video, on your graphics card. Auto picks the first that works. Media Foundation is "
                "Windows' own and works with any graphics card, Intel's too.");
     static const char *rcs[] = {LN("Constant quality"), LN("Variable bitrate"), LN("Constant bitrate")};
-    if (on) opt_disable_next();
+    if (on || pics) opt_disable_next();
     opt_choice("Rate control", &g_settings.rec_rc, rcs, N_REC_RCS, REC_RC_CQ,
                "Constant quality keeps the picture the same and lets the file size change. The bitrates keep the file "
                "size steady: variable lets busy scenes take more.");
     opt_child_begin(true);
-    if (on || g_settings.rec_rc != REC_RC_CQ) opt_disable_next();
+    if (on || pics || g_settings.rec_rc != REC_RC_CQ) opt_disable_next();
     opt_int("Quality level", &g_settings.rec_cq, 1, 51, 1, 20, "%d",
             "Constant quality: lower is sharper with bigger files. 15 to 25 suits most videos.");
-    if (on || g_settings.rec_rc == REC_RC_CQ) opt_disable_next();
+    if (on || pics || g_settings.rec_rc == REC_RC_CQ) opt_disable_next();
     opt_int("Bitrate", &g_settings.rec_mbps, 0, 300, 5, 0, "%d Mbit/s",
             "Variable and constant bitrate: the video's data rate. Auto is about 30 Mbit/s at 1080p 60 fps.", LN("Auto"));
     opt_child_end();
     static const char *presets[] = {LN("Fastest"), LN("Fast"), LN("Balanced"), LN("Quality"), LN("Best")};
-    if (on) opt_disable_next();
+    if (on || pics) opt_disable_next();
     opt_choice("Preset", &g_settings.rec_preset, presets, N_REC_PRESETS, REC_PRESET_BALANCED,
                "How hard the encoder works. Best looks better at the same size and is slower. Media Foundation has "
                "no presets.");
+    {  // HDR video: the game's own HDR picture (Settings > Video > HDR), 10-bit BT.2020 PQ (record.c)
+        int hs = vk_hdr_status();
+        bool game_hdr = hs == 1 || hs == 2;
+        const char *why = !game_hdr ? L("Turn on HDR in Settings > Video first.")
+                        : g_settings.rec_hdr && pics ? L("Pictures are recorded in SDR.")
+                        : g_settings.rec_hdr && g_settings.rec_codec == REC_CODEC_H264 ? L("HDR needs H.265 or AV1: choose one in Codec.")
+                        : g_settings.rec_hdr && g_settings.rec_encoder == REC_ENC_MF ? L("HDR needs the NVIDIA or AMD encoder.")
+                                                                                       : "";
+        char d[768];
+        snprintf(d, sizeof d, "%s%s%s",
+                 L("10-bit video with the game's HDR highlights, for HDR displays and YouTube. Uses the white and peak "
+                   "brightness from Settings > Video."),
+                 why[0] ? "\n\n" : "", why);
+        if (g_settings.rec_hdr && game_hdr && why[0]) opt_warn_next();
+        if (on || !game_hdr) opt_disable_next();
+        opt_shown_next();
+        opt_toggle(L("HDR"), &g_settings.rec_hdr, false, d);
+    }
 
     opt_section("Audio");
     if (on) opt_disable_next();
     opt_toggle("Record sound", &g_settings.rec_audio, true, "The game's sound in the video.");
     opt_child_begin(g_settings.rec_audio);
     static const char *acodecs[] = {"AAC", "Opus", "FLAC", "PCM"};
-    if (on || !g_settings.rec_audio) opt_disable_next();
+    if (on || pics || !g_settings.rec_audio) opt_disable_next();
     opt_choice("Audio codec", &g_settings.rec_acodec, acodecs, N_REC_ACODECS, REC_ACODEC_AAC,
                "AAC plays everywhere. Opus is smaller at the same quality. FLAC and PCM keep the sound exactly as the "
                "game made it, in bigger files.");
@@ -1181,7 +1200,7 @@ static void tab_recording(void) {
         int ki = 1;
         for (int i = 0; i < 4; i++) if (kv[i] == g_settings.rec_akbps) ki = i;
         bool lossy = g_settings.rec_acodec == REC_ACODEC_AAC || g_settings.rec_acodec == REC_ACODEC_OPUS;
-        if (on || !g_settings.rec_audio || !lossy) opt_disable_next();
+        if (on || pics || !g_settings.rec_audio || !lossy) opt_disable_next();
         if (opt_choice("Audio bitrate", &ki, kb, 4, 1, "AAC and Opus: higher sounds better, with bigger files.", false))
             g_settings.rec_akbps = kv[ki];
         static const char *rates[] = {"48 kHz", "44.1 kHz"};
@@ -1193,13 +1212,14 @@ static void tab_recording(void) {
     opt_child_end();
 
     opt_section("Files");
-    static const char *fmts[] = {"MP4", "MKV", "MOV"};
+    static const char *fmts[] = {"MP4", "MKV", "MOV", LN("PNG pictures")};
     bool fits = rec_combo_ok(g_settings.rec_format, g_settings.rec_codec, g_settings.rec_acodec, g_settings.rec_audio);
     if (!fits) opt_warn_next();
     if (on) opt_disable_next();
     opt_choice("File type", &g_settings.rec_format, fmts, N_REC_FMTS, REC_FMT_MP4,
                fits ? "MP4 plays everywhere. MKV keeps what was recorded if the game closes suddenly. MOV is for "
-                      "editing on a Mac."
+                      "editing on a Mac. PNG pictures saves every frame as a picture in a folder, with the sound as a "
+                      "WAV: the most exact, and very big."
                     : "This file type can't hold the codecs chosen above. Choose another file type or codec.");
     if (on) opt_disable_next();
     opt_text("File name", g_settings.rec_name, sizeof g_settings.rec_name, "Unbarreled {date} {time}",

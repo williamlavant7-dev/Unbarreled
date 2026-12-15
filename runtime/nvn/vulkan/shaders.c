@@ -469,6 +469,28 @@ static const char *builtin_src(const char *name, int *stage) {
                "  o = vec4(c * h.y, 1.0);\n"
                "}\n";
     }
+    // HDR video recording (exec.c vk_capture_draw): the game image's linear light as hdr_out.frag shows it (the SDR look
+    // up to white, the game's own light past it, rolled off into the peak), in nits (h.x: white; h.y: peak / white),
+    // BT.2020 primaries, PQ-encoded. Into an RGBA16 UNORM image: runtime/hle/record.c makes it 10-bit video.
+    if (!strcmp(name, "rec_pq.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform F { layout(offset = 32) vec4 h; };\n"
+               "layout(location = 0) in vec2 uv;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  vec3 c = min(max(texture(t, uv).rgb, vec3(0.0)), vec3(1000.0));\n"
+               "  if (h.z > 0.5) c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));\n"  // (an SDR image)
+               "  vec3 e = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));\n"
+               "  c = mix(pow(min(e, vec3(1.0)), vec3(2.2)), c, step(vec3(1.0), c));\n"
+               "  float m = max(c.r, max(c.g, c.b)), k = h.y - 1.0;\n"
+               "  if (m > 1.0) c *= (k > 0.0 ? 1.0 + k * (1.0 - exp((1.0 - m) / k)) : 1.0) / m;\n"
+               "  c = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956) * c;\n"
+               "  vec3 y = pow(max(c * h.x / 10000.0, vec3(0.0)), vec3(0.1593017578125));\n"
+               "  o = vec4(pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), vec3(78.84375)), 1.0);\n"
+               "}\n";
+    }
     // ---- decoded video, NV12 -> RGBA (exec.c vk_convert_nv12): limited range BT.601, as swscale did (the movies
     // declare no matrix). Fullscreen triangle; Vulkan NDC y points down, so uv = p.
     if (!strcmp(name, "nv12.vert")) {
