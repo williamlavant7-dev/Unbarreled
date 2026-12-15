@@ -42,7 +42,7 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_KBD_AUTO` | text | Answer the game's keyboard dialog (name entry) with this text at once. |
 | `LARECOMP_PAD_TYPE` | `xbox`, `playstation` (or `ps`), other = Nintendo | Pretend the controller is of this family (button labels and confirm/back layout). |
 | `LARECOMP_REC_AT` | `start,stop` | Video recording (runtime/hle/record.c) started and stopped at those game frames, as F12 does. |
-| `LARECOMP_REC_DIR` | folder | Where video recordings go, instead of `Videos\Unbarreled`. Test runs should set it. |
+| `LARECOMP_REC_DIR` | folder | Where video recordings go, instead of the `recordings` folder next to the exe. Test runs should set it. |
 | `LARECOMP_REC_SLOW` | ms | Video recording: each frame takes that much longer to encode, as on a slow PC (the game should slow down, the video not drop frames). |
 | `LARECOMP_SAVE_DIR` | folder | Use this folder for save slots (`save_0/savedata0.bin` ...) instead of the normal save folder. Test runs should always set it to a scratch copy. |
 | `LARECOMP_SETTINGS` | file path | Use this settings file instead of `unbarreled.ini`, so test runs never change the player's settings. |

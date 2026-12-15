@@ -1,4 +1,4 @@
-// Video recording (F12): every frame the game draws and all of its sound, into an MP4 in Videos\Unbarreled
+// Video recording (F12): every frame the game draws and all of its sound, into an MP4 in the recordings folder
 // (runtime/hle/record.c; the frames from runtime/nvn/vulkan/capture.c, the sound from runtime/services/audio.c).
 //
 // Nothing is dropped: the recording runs on the game's own clock, one video frame per game frame. When the PC can't
