@@ -52,7 +52,8 @@ static void *vsync_thread(void *arg) {
         extern bool ui_window_focused(void);
         static int test_run = -1;
         if (test_run < 0) test_run = getenv("LARECOMP_HIDDEN") || getenv("LARECOMP_WINDOW_SHOT");
-        if (g_settings.pause_unfocused && !test_run && !ui_window_focused()) continue;
+        extern bool net_session(void);  // (online play: the friend's game would wait with it)
+        if (g_settings.pause_unfocused && !test_run && !ui_window_focused() && !net_session()) continue;
         __atomic_add_fetch(&g_vsync_count, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&g_vsync_ns, now, __ATOMIC_RELEASE);
         kernel_lock();

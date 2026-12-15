@@ -135,6 +135,16 @@ GA_ADDR(SCRIPT_OBJECT_DATA,               0x38)
 GA_ADDR(SCRIPT_OBJECT_TARGETS,            0x58)
 GA_ADDR(SCRIPT_OBJECT_ACTIVE,             0xa8)
 GA_ADDR(SCRIPT_OBJECTS_CLASS_SLOT,        0x700695e678)
+// Online play and the determinism tests (runtime/hle/det.c): Globals g_tick (the game's tick: it stops while a scene
+// loads), g_random_info and seeds (its random numbers: generators and their seeds), g_all_player_list (the players'
+// List<IScriptObject>, as ScriptGetPlayer reads it), and an IScriptObject's m_frame (its matrix: the position in
+// floats 9-11) and m_editor_id
+GA_ADDR(GLOBALS_TICK,                     0x4a0)
+GA_ADDR(GLOBALS_RANDOM_INFO,              0x548)
+GA_ADDR(GLOBALS_SEEDS,                    0x550)
+GA_ADDR(GLOBALS_PLAYERS,                  0xd70)
+GA_ADDR(SCRIPT_OBJECT_FRAME,              0x68)
+GA_ADDR(SCRIPT_OBJECT_EDITOR_ID,          0x128)
 // Picking a world (finish_world_switch): CMapManager mPath (the paths DK is to walk), mTokenAreaNodeId (the level
 // IScriptObject DK stands on), mLastZoomedAreaId (the world shown), mIslandState and mZoomRequest, a level's
 // mCompleted, and the two functions the map puts DK on a level with: SetCurrentAreaNode, SetTokenAreaNodeId

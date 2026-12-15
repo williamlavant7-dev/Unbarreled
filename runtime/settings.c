@@ -440,6 +440,11 @@ void settings_mod_set(const char *name, bool on) {
 }
 
 void settings_save(void) {
+    // (online, as the friend who joined: the host's frame rate, cheats and sound buffers are only borrowed for the
+    // session; the file keeps this player's own - runtime/hle/netplay.c)
+    extern void net_settings_for_save(Settings *s);
+    Settings s = g_settings;
+    net_settings_for_save(&s);
 #if PLAT_TOUCH
     // Written to unbarreled.ini.tmp, then put in its place: a phone ends apps in the background at any moment (the app
     // saves then too: vulkan/device.c), and a file cut short there lost every setting. One writer at a time. (From
@@ -455,96 +460,96 @@ void settings_save(void) {
     if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
 #endif
     fprintf(f, "# Unbarreled settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
-    fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
-    fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
-    fprintf(f, "volume = %.2f\n", g_settings.volume);
-    fprintf(f, "audio_output = %s\n", k_audio_out_keys[g_settings.audio_out == AUDIO_OUT_51]);
-    fprintf(f, "reverb = %d\n", g_settings.reverb);
-    fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);
-    fprintf(f, "audio_low_latency = %d\n", g_settings.audio_low_latency);
-    fprintf(f, "mods_off = %s\n", g_settings.mods_off);
-    if (g_settings.game_version[0]) fprintf(f, "game_version = %s\n", g_settings.game_version);
+    fprintf(f, "aspect = %s\n", s.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
+    fprintf(f, "fullscreen = %d\n", s.fullscreen);
+    fprintf(f, "volume = %.2f\n", s.volume);
+    fprintf(f, "audio_output = %s\n", k_audio_out_keys[s.audio_out == AUDIO_OUT_51]);
+    fprintf(f, "reverb = %d\n", s.reverb);
+    fprintf(f, "movie_audio = %d\n", s.movie_audio);
+    fprintf(f, "audio_low_latency = %d\n", s.audio_low_latency);
+    fprintf(f, "mods_off = %s\n", s.mods_off);
+    if (s.game_version[0]) fprintf(f, "game_version = %s\n", s.game_version);
     {
         static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
-        int c = g_settings.show_fps;
+        int c = s.show_fps;
         fprintf(f, "show_fps = %s\n", corners[c >= 0 && c < N_FPS_CORNERS ? c : 0]);
-        c = g_settings.fps_corner;
+        c = s.fps_corner;
         fprintf(f, "fps_corner = %s\n", corners[c > 0 && c < N_FPS_CORNERS ? c : FPS_TOP_LEFT]);
-        fprintf(f, "fps_advanced = %d\n", g_settings.fps_advanced);
+        fprintf(f, "fps_advanced = %d\n", s.fps_advanced);
     }
-    fprintf(f, "frame_interp = %d\n", g_settings.frame_interp);
+    fprintf(f, "frame_interp = %d\n", s.frame_interp);
 #ifdef __APPLE__
-    fprintf(f, "metal_hud = %d\n", g_settings.metal_hud);
+    fprintf(f, "metal_hud = %d\n", s.metal_hud);
 #endif
-    fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :
-                                   g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "bilinear");
-    fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
+    fprintf(f, "upscaler = %s\n", s.upscaler_auto ? "auto" : s.upscaler == UPSCALE_METALFX ? "metalfx" :
+                                   s.upscaler == UPSCALE_FSR1 ? "fsr1" : "bilinear");
+    fprintf(f, "antialias = %s\n", s.antialias == AA_SMAA ? "smaa" : "off");
     {
         static const char *const m[] = {"off", "ultra_quality", "quality", "balanced", "performance"};
-        int q = g_settings.fsr_mode;
+        int q = s.fsr_mode;
         fprintf(f, "fsr = %s\n", m[q >= 0 && q < N_FSR_MODES ? q : FSR_OFF]);
-        fprintf(f, "fsr_sharpness = %d\n", g_settings.fsr_sharpness);
+        fprintf(f, "fsr_sharpness = %d\n", s.fsr_sharpness);
     }
     {
         static const char *sh[] = {"off", "0.5x", "default", "2x", "3x", "4x"};
-        int q = g_settings.shadow_quality;
+        int q = s.shadow_quality;
         fprintf(f, "shadows = %s\n", sh[q >= SHADOW_OFF && q <= SHADOW_4X ? q : SHADOW_DEFAULT]);
     }
-    fprintf(f, "ambient_occlusion = %s\n", g_settings.ao_quality == AO_HIGH ? "high" : g_settings.ao_quality == AO_OFF ? "off" : "switch");
-    fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
-    fprintf(f, "dynamic_resolution = %d\n", g_settings.dyn_res);
-    fprintf(f, "dynamic_min = %d\n", g_settings.dyn_min);
-    fprintf(f, "fps_target = %s\n", g_settings.fps_target == FPS_TARGET_30 ? "30" : "60");
-    fprintf(f, "touch_controls = %s\n", g_settings.touch_mode == 1 ? "always" : g_settings.touch_mode == 2 ? "off" : "auto");
-    fprintf(f, "touch_opacity = %.2f\n", g_settings.touch_opacity);
-    fprintf(f, "touch_stick_fixed = %d\ntouch_hide_xy_hud = %d\ntouch_edit_button = %d\n", g_settings.touch_stick_fixed,
-            g_settings.touch_hide_xy_hud, g_settings.touch_edit_button);
-    fprintf(f, "touch_size = %.2f\n", g_settings.touch_size);
-    fprintf(f, "touch_dpad = %d\n", g_settings.touch_dpad);
+    fprintf(f, "ambient_occlusion = %s\n", s.ao_quality == AO_HIGH ? "high" : s.ao_quality == AO_OFF ? "off" : "switch");
+    fprintf(f, "resolution = %s\n", s.res_auto ? "auto" : res_name(s.res_mode));
+    fprintf(f, "dynamic_resolution = %d\n", s.dyn_res);
+    fprintf(f, "dynamic_min = %d\n", s.dyn_min);
+    fprintf(f, "fps_target = %s\n", s.fps_target == FPS_TARGET_30 ? "30" : "60");
+    fprintf(f, "touch_controls = %s\n", s.touch_mode == 1 ? "always" : s.touch_mode == 2 ? "off" : "auto");
+    fprintf(f, "touch_opacity = %.2f\n", s.touch_opacity);
+    fprintf(f, "touch_stick_fixed = %d\ntouch_hide_xy_hud = %d\ntouch_edit_button = %d\n", s.touch_stick_fixed,
+            s.touch_hide_xy_hud, s.touch_edit_button);
+    fprintf(f, "touch_size = %.2f\n", s.touch_size);
+    fprintf(f, "touch_dpad = %d\n", s.touch_dpad);
     {
         for (int i = 0; i < TOUCH_NCTL; i++)
-            if (g_settings.touch_moved[i] || g_settings.touch_hidden[i] || (g_settings.touch_scale[i] > 0.1f && fabsf(g_settings.touch_scale[i] - 1) > 0.01f))
-                fprintf(f, "touch_ctl_%s = %.4f, %.4f, %.2f, %d\n", touch_control_name(i), g_settings.touch_moved[i] ? g_settings.touch_pos[i][0] : -1,
-                        g_settings.touch_moved[i] ? g_settings.touch_pos[i][1] : -1, g_settings.touch_scale[i] > 0.1f ? g_settings.touch_scale[i] : 1,
-                        g_settings.touch_hidden[i]);
+            if (s.touch_moved[i] || s.touch_hidden[i] || (s.touch_scale[i] > 0.1f && fabsf(s.touch_scale[i] - 1) > 0.01f))
+                fprintf(f, "touch_ctl_%s = %.4f, %.4f, %.2f, %d\n", touch_control_name(i), s.touch_moved[i] ? s.touch_pos[i][0] : -1,
+                        s.touch_moved[i] ? s.touch_pos[i][1] : -1, s.touch_scale[i] > 0.1f ? s.touch_scale[i] : 1,
+                        s.touch_hidden[i]);
     }
-    fprintf(f, "rumble = %d\n", g_settings.rumble);
-    fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
-    fprintf(f, "controller_light = %d\n", g_settings.controller_light);
-    fprintf(f, "background_input = %d\n", g_settings.bg_input);
-    fprintf(f, "motion_controls = %d\n", g_settings.motion);
-    fprintf(f, "pause_unfocused = %d\nremember_window = %d\n", g_settings.pause_unfocused, g_settings.remember_window);
-    fprintf(f, "mute_unfocused = %d\n", g_settings.mute_unfocused);
-    fprintf(f, "frame_rate = %d\n", g_settings.frame_rate);
+    fprintf(f, "rumble = %d\n", s.rumble);
+    fprintf(f, "rumble_strength = %d\n", s.rumble_strength);
+    fprintf(f, "controller_light = %d\n", s.controller_light);
+    fprintf(f, "background_input = %d\n", s.bg_input);
+    fprintf(f, "motion_controls = %d\n", s.motion);
+    fprintf(f, "pause_unfocused = %d\nremember_window = %d\n", s.pause_unfocused, s.remember_window);
+    fprintf(f, "mute_unfocused = %d\n", s.mute_unfocused);
+    fprintf(f, "frame_rate = %d\n", s.frame_rate);
     fprintf(f, "recording_size = %d\nrecording_codec = %d\nrecording_encoder = %d\nrecording_rate_control = %d\n",
-            g_settings.rec_size, g_settings.rec_codec, g_settings.rec_encoder, g_settings.rec_rc);
-    fprintf(f, "recording_cq = %d\nrecording_mbps = %d\nrecording_preset = %d\nrecording_format = %d\n", g_settings.rec_cq,
-            g_settings.rec_mbps, g_settings.rec_preset, g_settings.rec_format);
+            s.rec_size, s.rec_codec, s.rec_encoder, s.rec_rc);
+    fprintf(f, "recording_cq = %d\nrecording_mbps = %d\nrecording_preset = %d\nrecording_format = %d\n", s.rec_cq,
+            s.rec_mbps, s.rec_preset, s.rec_format);
     fprintf(f, "recording_audio = %d\nrecording_audio_codec = %d\nrecording_audio_kbps = %d\nrecording_audio_rate = %d\n",
-            g_settings.rec_audio, g_settings.rec_acodec, g_settings.rec_akbps, g_settings.rec_arate);
+            s.rec_audio, s.rec_acodec, s.rec_akbps, s.rec_arate);
     fprintf(f, "recording_folder = %s\nrecording_name = %s\nrecording_split_minutes = %d\nrecording_split_mb = %d\n",
-            g_settings.rec_dir, g_settings.rec_name, g_settings.rec_split_min, g_settings.rec_split_mb);
-    fprintf(f, "recording_stop_after_minutes = %d\nrecording_hdr = %d\n", g_settings.rec_limit_min, g_settings.rec_hdr);
-    fprintf(f, "vsync = %d\ndisplay = %d\nanisotropic = %d\n", g_settings.vsync, g_settings.display,
-            g_settings.aniso > 0 ? 1 << g_settings.aniso : 0);
-    if (g_settings.window_w > 0 && g_settings.window_h > 0)
-        fprintf(f, "window_size = %dx%d\n", g_settings.window_w, g_settings.window_h);
-    fprintf(f, "prompts = %s\n", k_prompt_names[g_settings.prompts > 0 && g_settings.prompts < N_PROMPTS ? g_settings.prompts : 0]);
-    fprintf(f, "face_buttons_by_label = %d\n", g_settings.face_by_label);
-    fprintf(f, "language = %s\n", g_language_codes[g_settings.language > LANG_AUTO && g_settings.language < N_LANGUAGES
-                                                     ? g_settings.language : LANG_AUTO]);
-    fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
-    fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
-    fprintf(f, "onedrive_kept = %d\n", g_settings.onedrive_kept);
-    fprintf(f, "screen_filter = %s\n", k_screen_filter_keys[g_settings.screen_filter]);
-    fprintf(f, "brightness = %d\n", g_settings.brightness);
-    fprintf(f, "hdr = %d\nhdr_peak = %d\nhdr_paper_white = %d\n", g_settings.hdr, g_settings.hdr_peak, g_settings.hdr_paper_white);
-    fprintf(f, "cheat_invincible = %d\ncheat_lives = %d\ncheat_coins = %d\n", g_settings.cheat_invincible,
-            g_settings.cheat_lives, g_settings.cheat_coins);
+            s.rec_dir, s.rec_name, s.rec_split_min, s.rec_split_mb);
+    fprintf(f, "recording_stop_after_minutes = %d\nrecording_hdr = %d\n", s.rec_limit_min, s.rec_hdr);
+    fprintf(f, "vsync = %d\ndisplay = %d\nanisotropic = %d\n", s.vsync, s.display,
+            s.aniso > 0 ? 1 << s.aniso : 0);
+    if (s.window_w > 0 && s.window_h > 0)
+        fprintf(f, "window_size = %dx%d\n", s.window_w, s.window_h);
+    fprintf(f, "prompts = %s\n", k_prompt_names[s.prompts > 0 && s.prompts < N_PROMPTS ? s.prompts : 0]);
+    fprintf(f, "face_buttons_by_label = %d\n", s.face_by_label);
+    fprintf(f, "language = %s\n", g_language_codes[s.language > LANG_AUTO && s.language < N_LANGUAGES
+                                                     ? s.language : LANG_AUTO]);
+    fprintf(f, "aspect_asked = %d\n", s.aspect_asked);
+    fprintf(f, "menu_tip_seen = %d\n", s.menu_tip_seen);
+    fprintf(f, "onedrive_kept = %d\n", s.onedrive_kept);
+    fprintf(f, "screen_filter = %s\n", k_screen_filter_keys[s.screen_filter]);
+    fprintf(f, "brightness = %d\n", s.brightness);
+    fprintf(f, "hdr = %d\nhdr_peak = %d\nhdr_paper_white = %d\n", s.hdr, s.hdr_peak, s.hdr_paper_white);
+    fprintf(f, "cheat_invincible = %d\ncheat_lives = %d\ncheat_coins = %d\n", s.cheat_invincible,
+            s.cheat_lives, s.cheat_coins);
     fprintf(f, "cheat_items = %d\ncheat_crash_guard = %d\ncheat_diddy = %d\ncheat_extras = %d\ncheat_levels = %d\n"
                "cheat_speed = %d\n",
-            g_settings.cheat_items, g_settings.cheat_crash_guard, g_settings.cheat_diddy, g_settings.cheat_extras,
-            g_settings.cheat_levels, g_settings.cheat_speed);
+            s.cheat_items, s.cheat_crash_guard, s.cheat_diddy, s.cheat_extras,
+            s.cheat_levels, s.cheat_speed);
     bind_settings_save(f);
 #if PLAT_TOUCH
     if (fclose(f) != 0 || rename(tmp, SETTINGS_FILE) != 0) LOG("[settings] cannot write %s\n", SETTINGS_FILE);

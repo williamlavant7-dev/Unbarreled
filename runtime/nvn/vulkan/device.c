@@ -1985,8 +1985,11 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         }
         OutScale os;
         // (wider than 16:9 with Aspect ratio Unlocked: DKCR's cameras widen with it, tools/patches_dkcr.py. A taller
-        // window keeps the 16:9 picture: a narrower camera would cut the sides off a level)
-        output_scale(dw, dh, g_settings.aspect == ASPECT_UNLOCKED && dw * 9 > dh * 16, SDL_GetTicksNS() / 1e9, game_ms, win_ms, &os);
+        // window keeps the 16:9 picture: a narrower camera would cut the sides off a level. Online, 16:9 for both: what
+        // the cameras see is the game's too - what is on screen - and has to be the same on both PCs)
+        extern bool net_session(void);
+        output_scale(dw, dh, g_settings.aspect == ASPECT_UNLOCKED && dw * 9 > dh * 16 && !net_session(), SDL_GetTicksNS() / 1e9,
+                     game_ms, win_ms, &os);
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         output_scale_log((unsigned long long)frame, dw, dh, &os);  // (diagnostics: [scale] on a change)
         float crop[4] = {0, 0, 1, 1};  // uv origin and size: the whole game image

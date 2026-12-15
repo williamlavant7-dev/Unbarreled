@@ -1099,6 +1099,8 @@ static Service *open_host_fs(const char *sub) {
     save_writer_idle();  // (its working copies aren't left over from a crash: never dropped below)
     HostFs *fs = calloc(1, sizeof *fs);
     if (getenv("LARECOMP_SAVE_DIR")) g_save_dir = getenv("LARECOMP_SAVE_DIR");  // test runs use a scratch copy
+    extern const char *net_save_dir(void);  // (online play's player 2: the host's save, copied apart from their own)
+    if (net_save_dir()) g_save_dir = net_save_dir();
     snprintf(fs->root, sizeof fs->root, "%s/%s", g_save_dir, sub);
     char cmd[1200];
     snprintf(cmd, sizeof cmd, "%s", fs->root);

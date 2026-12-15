@@ -69,7 +69,7 @@ your own game files (1.0.0 or 1.1.0) in `extracted/`, `make gen` once to recompi
   pick the table by build ID (unknown IDs are refused); runtime code reads an address as `GA(NAME)`.
 - `runtime/` - the host side:
   - `kernel.c`, `loader.c`, `services/` - the Switch OS replacement
-  - `hle/` - replacements and features (frame pacing, input, movies, the display)
+  - `hle/` - replacements and features (frame pacing, input, movies, the display, online play in `netplay.c`)
   - `nvn/` - the graphics layer: command recording (`cmdbuf.c`), the Vulkan backend (`vulkan/`), the shader
     translator (`maxwell/translate.c`), button prompt and texture replacements (`texpatch.c`)
   - `ui/` - the ImGui overlay menu and the start screen

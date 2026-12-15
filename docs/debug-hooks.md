@@ -45,11 +45,17 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_REC_PAUSE_AT` | `pause,resume` | The recording paused and resumed at those game frames, as Shift+F12 does. |
 | `LARECOMP_REC_SPLIT` | frames | The recording starts a new file every so many frames, as Split every does. |
 | `LARECOMP_DET_AT` | `frame,frame,...` | Determinism tests (runtime/hle/det.c): a hash of every 64 KB of game memory and a screenshot at those frames, into `LARECOMP_DET_DIR`; logs the frames the game read its files. |
-| `LARECOMP_DET_CLOCK` | `1` | From the first frame, the game's clock and date move one frame per frame drawn (not real time), the system's random entropy is fixed, and with `LARECOMP_NO_AUDIO` the sound is rendered a frame's worth at each frame. |
+| `LARECOMP_DET_CLOCK` | `1` | From the first frame, the game's clock and date move one frame per game frame (counted where the game's main thread reads player 1's controller; not real time), the system's random entropy is fixed, and with `LARECOMP_NO_AUDIO` the game's sound is given back a frame's worth at each frame, after its other threads have finished their work. Online play does the same. |
 | `LARECOMP_DET_SYNC` | `1` | Each frame waits until the game's other threads are blocked, so loads end on (nearly) the same frame every run. |
 | `LARECOMP_DET_GAME` | `1` | Each frame, a line in `LARECOMP_DET_DIR/game.txt`: the scene, the game's tick since the scene started, a hash of every level object's position and state, DK's position and the random state. Two runs' files lined up by scene and tick show where the game itself drifts. |
 | `LARECOMP_DET_OBJS` | `scene:from-to` | Every level object (id, kind, active, position) at those ticks of that scene, into `LARECOMP_DET_DIR/objs.txt`. |
 | `LARECOMP_DET_RNG` | `save:file` / `load:file` | The game's random state while each scene loads: written by one run, put in place by another, as a netplay host would send its own. |
+| `LARECOMP_DET_AUDIO_ALIGN` | samples | With `LARECOMP_DET_CLOCK` (or online): at each scene start, silent sound buffers up to a multiple of this many samples, so the game's sound clock starts each scene at the same point. |
+| `LARECOMP_NET_TEST` | `host` / `join` | Online play test (runtime/hle/netplay.c): host or join at once. Each side writes its code to `LARECOMP_NET_CODES/<role>.code` and connects to the other's. Two windows on one PC can play this way. |
+| `LARECOMP_NET_CODES` | folder | The folder the test codes go in (needed with `LARECOMP_NET_TEST`). |
+| `LARECOMP_NET_NO_STUN` | `1` | Online: don't ask the internet for this PC's address; the code has the local network address only. |
+| `LARECOMP_NET_PORT` | port | Online: the UDP port to use (any free port if not set). |
+| `LARECOMP_NET_DELAY` | frames | Online: the input delay the host picks (3 if not set). |
 | `LARECOMP_INPUT_LEVEL` | as `LARECOMP_INPUT` | Scripted input timed by the game's ticks from the start of scene `LARECOMP_INPUT_SCENE` (default 3: the first level after the title and world map), so runs whose loads end on different frames get the same presses. |
 | `LARECOMP_REC_DIR` | folder | Where video recordings go, instead of the `recordings` folder next to the exe. Test runs should set it. |
 | `LARECOMP_REC_SLOW` | ms | Video recording: each frame takes that much longer to encode, as on a slow PC (the game should slow down, the video not drop frames). |

@@ -117,26 +117,42 @@ static void wake(KThread *t) { kc_signal(&t->cond); }
 void kernel_signal(KObject *o) {
     // caller holds g_klock
     o->signaled = true;
-    for (KThread *t = g_syncwaiters; t; t = t->snext) wake(t);
+    for (KThread *t = g_syncwaiters; t; t = t->snext) {
+        wake(t);
+        // One waiting for this object runs from here, though it hasn't woken yet (it clears this itself once it has):
+        // kernel_others_idle_wait took it for still blocked, and the frame went on before it answered the signal.
+        const uint32_t *hs = (const uint32_t *)(uintptr_t)t->sync_handles;
+        for (int32_t i = 0; t->in_sync_wait && hs && i < t->sync_count; i++)
+            if (handle_get(hs[i]) == o) t->in_sync_wait = false;
+    }
 }
 
 // ------------------------------------------------------------------ time
 
 // LARECOMP_DET_CLOCK=1 (determinism tests, runtime/hle/det.c): from the first frame on, the clock moves one frame per
-// frame the game presents, not with real time. At that first frame it jumps 10 s ahead: Unity's first frame time
-// (from its start, a boot's own length) is then its longest frame, the same every run.
+// game frame (det.c det_clock_frame: counted on the game's main thread), not with real time. At that first frame it
+// jumps 10 s ahead: Unity's first frame time (from its start, a boot's own length) is then its longest frame, the same
+// every run.
+extern bool net_session(void);  // runtime/hle/netplay.c
+// Online play (runtime/hle/netplay.c) the same, from the session's boot: frames count from each boot (the clock and
+// its jump start again with a restart in place).
+static _Atomic uint64_t det_base, det_f0;
+extern uint64_t det_clock_frame(void);
+RT_ON_RESET(det_clock_reset) {
+    atomic_store(&det_base, 0);
+    atomic_store(&det_f0, det_clock_frame());
+}
 static uint64_t det_ticks(void) {
-    extern uint64_t renderer_present_count(void);
     extern int rt_frame_hz(void);
-    static _Atomic uint64_t base;
-    uint64_t f = renderer_present_count();
+    _Atomic uint64_t *const base = &det_base;
+    uint64_t f = det_clock_frame() - atomic_load(&det_f0);
     if (!f) return 0;  // (the boot: real time. A clock of its own there hung it)
-    uint64_t b = atomic_load(&base);
+    uint64_t b = atomic_load(base);
     if (!b) {
         uint64_t real = (uint64_t)((__uint128_t)plat_now_ns() * 192 / 10000);
         uint64_t want = real + 10 * 19200000ull - f * (19200000ull / (uint64_t)rt_frame_hz());
-        if (!atomic_compare_exchange_strong(&base, &b, want)) {}
-        b = atomic_load(&base);
+        if (!atomic_compare_exchange_strong(base, &b, want)) {}
+        b = atomic_load(base);
     }
     uint64_t t = b + f * (19200000ull / (uint64_t)rt_frame_hz());
     // Within a frame, the frame's own time for each thread's first 4096 reads: the game's fixed step measures the frame
@@ -152,7 +168,7 @@ uint64_t rt_ticks(void) {
     // 19.2 MHz system tick
     static int det = -1;
     if (det < 0) det = getenv("LARECOMP_DET_CLOCK") && atoi(getenv("LARECOMP_DET_CLOCK"));
-    if (det) { uint64_t t = det_ticks(); if (t) return t; }
+    if (det || net_session()) { uint64_t t = det_ticks(); if (t) return t; }
     uint64_t ns = plat_now_ns();
     static double scale = -1;
     if (scale < 0) scale = getenv("LARECOMP_TICK_SCALE") ? atof(getenv("LARECOMP_TICK_SCALE")) : 1.0;
@@ -528,13 +544,17 @@ uint32_t kernel_current_thread_handle(void) { return t_cur ? t_cur->handle : 0; 
 // (determinism tests, runtime/hle/det.c LARECOMP_DET_SYNC) Waits until every other guest thread is blocked - in a wait,
 // a sleep, paused - or finished: the work they had (a load's reads) done before the caller's next frame. False after
 // max_ms with one still running (one that never blocks: then it's busy, not loading).
-bool kernel_others_idle_wait(int max_ms) {
+bool kernel_others_idle_wait_but(uint32_t skip, int max_ms);
+bool kernel_others_idle_wait(int max_ms) { return kernel_others_idle_wait_but(0, max_ms); }
+// (services/audio.c audio_det_frame) The same but for one more thread: Unity's render thread, still drawing the frame
+// before when the game's main thread starts the next one.
+bool kernel_others_idle_wait_but(uint32_t skip, int max_ms) {
     uint64_t end = plat_now_ns() + (uint64_t)max_ms * 1000000;
     for (;;) {
         bool busy = false;
         kernel_lock();
         for (KThread *t = g_threads; t && !busy; t = t->anext) {
-            if (t == t_cur || !t->started || t->finished) continue;
+            if (t == t_cur || !t->started || t->finished || (skip && t->handle == skip)) continue;
             if (t->wait_kind != WAIT_NONE || t->in_sync_wait || t->parked || __atomic_load_n(&t->sleeping, __ATOMIC_ACQUIRE)) continue;
             busy = true;
         }
@@ -544,7 +564,7 @@ bool kernel_others_idle_wait(int max_ms) {
             static int told;
             kernel_lock();
             for (KThread *t = g_threads; t && told < 12; t = t->anext) {
-                if (t == t_cur || !t->started || t->finished) continue;
+                if (t == t_cur || !t->started || t->finished || (skip && t->handle == skip)) continue;
                 if (t->wait_kind != WAIT_NONE || t->in_sync_wait || t->parked || __atomic_load_n(&t->sleeping, __ATOMIC_ACQUIRE)) continue;
                 told++;
                 int svc = t->svc_pc ? (int)((*(const uint32_t *)(uintptr_t)t->svc_pc >> 5) & 0xffff) : -1;
@@ -1149,7 +1169,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 8: v = 0; break;
         case 9: v = 0; break;
         case 11:  // (random entropy: the SDK's random seeds. Fixed in determinism tests - runtime/hle/det.c)
-            if (getenv("LARECOMP_DET_CLOCK")) v = 0x9e3779b97f4a7c15ull * (x[3] + 1);
+            if (getenv("LARECOMP_DET_CLOCK") || net_session()) v = 0x9e3779b97f4a7c15ull * (x[3] + 1);
             else v = ((uint64_t)arc4random() << 32) | arc4random();
             break;
         case 12: v = GUEST_LO; break;
