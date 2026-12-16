@@ -146,6 +146,25 @@ static void fmod_ima_decode(Cpu *c) {
     c->x[2] = blocks;
 }
 
+// The sound a level starts with (#65: the 1- or 2-player jingle the world map's load screen picks,
+// CLoadConfirmScreen.ProcessResult) is played by CGraphicalTransition.PlaySoundOverEverything, meant to go on over the
+// transition into the level. But the map is unloaded partway through it, and AudioManager.ISOM_DestroyBeforeFactories
+// then releases every sound still playing, this one too: the game's own code cut it off at about 1.3 of its 2.5 s.
+// (Time Attack's and Mirror Mode's jingles are AudioSystem one-shots, which that release doesn't touch.) That one sound
+// is left out of the release: it plays to its end, and the AudioManager's own update takes it back then like any sound
+// that has finished. Its handle (the instance and its serial; the instance's own copy at +0x58, +0x60 changes once it's
+// reused) tells it apart. Both on the game's main thread.
+static uint64_t start_sound;
+static uint32_t start_sound_serial;
+RT_ON_RESET(start_sound_reset) { start_sound = 0; }
+
+static bool start_sound_kept(uint64_t inst) {
+    if (!inst || inst != start_sound) return false;
+    start_sound = 0;
+    return *(volatile uint64_t *)(uintptr_t)(inst + 0x58) == inst &&
+           *(volatile uint32_t *)(uintptr_t)(inst + 0x60) == start_sound_serial;
+}
+
 // (runtime/main.c boot, after dispatch_init: the addresses are the running version's)
 void hooks_init(void) {
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
@@ -164,6 +183,16 @@ int rt_hook(Cpu *c, uint64_t site) {
     if (site == GA(CAMERA_PROJECTION_SITE)) {  // Camera::GetProjectionMatrix
         camera_aspect(c);
         return 0;
+    }
+    if (site == GA(START_SOUND_SITE)) {  // the sound a level starts with, just started
+        start_sound = c->x[0];
+        start_sound_serial = (uint32_t)c->x[1];
+        return 0;
+    }
+    if (site == GA(SOUND_RELEASE_SITE)) {  // a scene's sounds released: not that one (the call is skipped)
+        if (!start_sound_kept(c->x[0])) return 0;
+        LOG("[sound] the level's start sound plays on through the scene change\n");
+        return 1;
     }
     LOG("[hook] no hook handles site %llx: running its own instruction\n", (unsigned long long)site);
     return 0;
