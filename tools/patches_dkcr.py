@@ -62,6 +62,10 @@ HOOKS = {
                                '(1.0.0): Camera::GetProjectionMatrix, the aspect after the picture changes shape'),
     A.FMOD_IMA_DECODE_SITE: (0x34001342, (), 'cbz w2, <return 0>: FMOD\'s IMA ADPCM block decoder, replaced by '
                              'runtime/hle/hooks.c'),
+    A.START_SOUND_SITE: (0xaa0003f3, (), 'mov x19, x0: CGraphicalTransition.PlaySoundOverEverything has started the '
+                         'sound a level starts with (x0, w1 its handle)'),
+    A.SOUND_RELEASE_SITE: ((0x97fff8ca, 0x97fff853), (), 'bl AudioEffectInstance.ReleaseSoundEffect (1.1.0, 1.0.0): '
+                           'AudioManager.ISOM_DestroyBeforeFactories, each sound still playing as a scene is unloaded'),
 }
 
 

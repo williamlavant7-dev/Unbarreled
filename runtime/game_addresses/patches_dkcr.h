@@ -176,6 +176,12 @@ GA_ADDR(CAMERA_PROJECTION_SITE,           0x7000b9d738)
 // IMA ADPCM block decoder's first instruction (tools/patches_dkcr.py, runtime/hle/hooks.c)
 GA_ADDR(FMOD_STREAM_PERIOD_SITE,          0x700008c5d8)
 GA_ADDR(FMOD_IMA_DECODE_SITE,             0x7000083410)
+// DKCR: the sound a level starts with (#65): dk3ds CGraphicalTransition.PlaySoundOverEverything right after it has
+// started it (mov x19, x0: x0 and w1 are its handle), and AudioManager.ISOM_DestroyBeforeFactories releasing each
+// sound still playing when a scene is unloaded (bl AudioEffectInstance.ReleaseSoundEffect) (tools/patches_dkcr.py
+// HOOKS, runtime/hle/hooks.c)
+GA_ADDR(START_SOUND_SITE,                 0x7002b73308)
+GA_ADDR(SOUND_RELEASE_SITE,               0x7002d257c8)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s (_4: 1.0.0 only - 1.1.0 divides by 60.0 there instead, FRAME_HZ_SITE), _14 and _15 1/30 s
 // (the game's 30 Hz mode), _16.._26 1.7/60 s (1.1.0's Turbo mode)
