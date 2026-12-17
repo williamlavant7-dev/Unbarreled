@@ -23,6 +23,7 @@
 #include "../rt.h"
 
 void cheats_frame(Cpu *c);  // runtime/hle/cheats.c
+void hud_init(void);         // runtime/hle/hud.c
 bool rt_dkcr_aspect_stale(float aspect);  // runtime/nvn/output_scale.c
 
 static Cpu *main_cpu;  // the game's main thread (dk3ds.Main.Update runs there)
@@ -189,6 +190,7 @@ static void root_motion_step(Cpu *c) {
 // (runtime/main.c boot, after dispatch_init: the addresses are the running version's)
 void hooks_init(void) {
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
+    hud_init();
 }
 
 int rt_hook(Cpu *c, uint64_t site) {

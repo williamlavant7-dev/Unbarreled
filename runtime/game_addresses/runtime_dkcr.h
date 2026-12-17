@@ -171,6 +171,27 @@ GA_ADDR(CLOUD_SET_CAMERA_AS_OVERLAY,      0x7002d6e5f0)
 GA_ADDR(CLOUD_IS_OVERLAY,                 0x90)
 GA_ADDR(CLOUD_ACTIVE_CAMERA,              0x98)
 GA_ADDR(BEHAVIOUR_IS_ACTIVE_AND_ENABLED,  0x70050335c0)
+// DKCR: the HUD in a level (runtime/hle/hud.c): InGameHudUnityAdapter's InGameHudUpdate, InGameHudOnPause and
+// InGameHudOnUnpause (delegates the game calls each frame in play, and as it pauses and goes on) and its
+// m_gameplayUIController; GameplayUIController's parts - m_offscreenIndicatorControllerGO (the bubble a player off
+// screen is shown in), m_basePanelGO (the hearts, items and counters), the HealthPanelController and its own
+// CanvasGroup (the CanvasGroup type comes from it), m_secretUIController (the bonus room's timer and count) - and the
+// Unity functions the parts are given a CanvasGroup of ours with
+GA_ADDR(HUD_UPDATE,                       0x7002e444e0)
+GA_ADDR(HUD_ON_PAUSE,                     0x7002e448d0)
+GA_ADDR(HUD_ON_UNPAUSE,                   0x7002e44ba0)
+GA_ADDR(HUD_UI_CONTROLLER,                0x20)
+GA_ADDR(UI_OFFSCREEN_PANEL,               0x28)
+GA_ADDR(UI_BASE_PANEL,                    0x30)
+GA_ADDR(UI_HEALTH_PANEL,                  0x70)
+GA_ADDR(UI_SECRET_CONTROLLER,             0xb8)
+GA_ADDR(HEALTH_PANEL_CANVAS_GROUP,        0x38)
+GA_ADDR(OBJECT_GET_TYPE,                  0x7004be8340)
+GA_ADDR(COMPONENT_GET_GAME_OBJECT,        0x7005034770)
+GA_ADDR(GAME_OBJECT_GET_COMPONENT,        0x7005034c80)
+GA_ADDR(GAME_OBJECT_ADD_COMPONENT,        0x700503c110)
+GA_ADDR(CANVAS_GROUP_GET_ALPHA,           0x70054f2c20)
+GA_ADDR(CANVAS_GROUP_SET_ALPHA,           0x70054f2d40)
 // DKCR: Unity's AudioManager in the RomFS file Data/globalgamemanagers (runtime/services/fs.c data_patch): the file's
 // size and where the object starts (Unity 6000.0.28 here, 2022.3.42 in 1.0.0; the same 48-byte layout in both:
 // m_DSPBufferSize at +0x14, m_RequestedDSPBufferSize at +0x2c)
