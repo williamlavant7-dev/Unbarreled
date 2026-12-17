@@ -49,6 +49,7 @@ up and builds everything for you.
   encoder (NVIDIA, AMD or Windows' own), quality, HDR, file type (MP4, MKV, MOV or PNG pictures), sound, folder,
   file name and splitting options.
 - Hide HUD (Settings > Video): hides the hearts and counters in levels, for clean videos and screenshots.
+- Input display (Settings > Video): shows the buttons you press in a corner of the screen, and in F12 videos.
 
 Known issues:
 - Some objects can pop in for a moment the first time a level starts, while its shaders are prepared. It gets better
