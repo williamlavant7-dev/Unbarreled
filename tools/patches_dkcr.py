@@ -188,3 +188,23 @@ PATCHES[A.FAST_PLATFORM_MAX_SITE] = _fast_platform_limit('5.0', 0x1e229000)
 PATCHES[A.TRIGGER_FORCE_DT_SITE] = _trigger_force_dt
 PATCHES[A.TRIGGER_FORCE_DIV_SITE] = _trigger_force_div
 PATCHES[A.SEQUENCE_WRAP_SITE] = _sequence_wrap
+
+
+# An animation made of parts (an AnimNodeSequence) starts each part where the sequence's own clock is in it: frames into
+# the part times the fraction of it already played. Adding up 120 Hz frame steps leaves that fraction a rounding error
+# past 0 (4.7e-8) when a part starts, where the 60 Hz steps land on 0. The part's clock then starts just past its
+# first frame, and an animation event on that frame counts as already passed and never fires. In 9-7 that was the
+# fire robot's "flame on" event: at 120 its fire showed but its hitbox stayed off, so the fire didn't hurt. A start
+# less than a thousandth of a frame into the part is that error: the part starts on its first frame. (At 60, as the
+# game had it.)
+def _anim_interval_start(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x1e220821, hex(w)  # fmul s1, s1, s2
+    return ('{ extern int rt_frame_hz(void); uint32_t u = (uint32_t)c->v[1], k = (uint32_t)c->v[2]; float f, s; '
+            'memcpy(&f, &u, 4); memcpy(&s, &k, 4); f *= s; '
+            'if (rt_frame_hz() != 60 && f > 0.0f && f < 1e-3f) f = 0.0f; '
+            'memcpy(&u, &f, 4); c->v[1] = u; }'
+            f'  /* {a:#x}: fmul s1, s1, s2 (frames into the part a sequence starts it at) */')
+
+
+PATCHES[A.ANIM_INTERVAL_START_SITE] = _anim_interval_start

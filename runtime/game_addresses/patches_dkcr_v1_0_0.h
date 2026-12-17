@@ -224,3 +224,6 @@ GA_ADDR(SEQUENCE_WRAP_SITE,               0x70027f6f40)
 // fmov s0, #5.0; tools/patches_dkcr.py)
 GA_ADDR(FAST_PLATFORM_MIN_SITE,           0x70026d294c)
 GA_ADDR(FAST_PLATFORM_MAX_SITE,           0x70026d295c)
+// DKCR: dk3ds.AnimNodeStream.SetupIntervalTime, where a sequence's next part gets its start time from how far into
+// that part the sequence is (fmul s1, s1, s2: frames in the part times that fraction; tools/patches_dkcr.py)
+GA_ADDR(ANIM_INTERVAL_START_SITE,         0x70025f9250)
