@@ -255,6 +255,7 @@ void settings_load(void) {
                 if (!strcmp(val, corners[i])) g_settings.show_fps = i;
         }
         else if (!strcmp(key, "fps_advanced")) g_settings.fps_advanced = atoi(val) != 0;
+        else if (!strcmp(key, "hide_hud")) g_settings.hide_hud = atoi(val) != 0;
         else if (!strcmp(key, "fps_corner")) {
             static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
             for (int i = 1; i < N_FPS_CORNERS; i++)
@@ -477,6 +478,7 @@ void settings_save(void) {
         fprintf(f, "fps_corner = %s\n", corners[c > 0 && c < N_FPS_CORNERS ? c : FPS_TOP_LEFT]);
         fprintf(f, "fps_advanced = %d\n", s.fps_advanced);
     }
+    fprintf(f, "hide_hud = %d\n", s.hide_hud);
     fprintf(f, "frame_interp = %d\n", s.frame_interp);
 #ifdef __APPLE__
     fprintf(f, "metal_hud = %d\n", s.metal_hud);

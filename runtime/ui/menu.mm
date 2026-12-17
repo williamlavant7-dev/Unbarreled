@@ -842,6 +842,8 @@ static void tab_display(void) {
                         "white stay as they are.", false))
             g_settings.brightness = 50 + bi * 10;
     }
+    opt_toggle("Hide HUD", &g_settings.hide_hud, false,
+               "Hides the hearts, counters and items in levels. The pause menu still shows.");
     {   // on / off, and its corner under it (user 2026-11-12): show_fps is the corner shown (or off), fps_corner the one
         // it comes back to
         static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
