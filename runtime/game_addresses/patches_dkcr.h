@@ -217,3 +217,13 @@ GA_ADDR(FRAME_STEP_SITES_24,              0x7002cb6e44)
 GA_ADDR(FRAME_STEP_SITES_25,              0x7002cb7508)
 GA_ADDR(FRAME_STEP_SITES_26,              0x7002d3d18c)
 GA_ADDR(FRAME_HZ_SITE,                    0x70027fa988)
+// DKCR: two places the game counts in its 60 Hz frames, made to keep that pace at 120 fps (tools/patches_dkcr.py):
+// dk3ds.Trigger.UpdateInhabitant's frame step (ldr s15, [x8, #0x3f4]: Globals.DELTA_T) and push divisor
+// (mov w8, #0x43160000: 150.0), and SequenceTimer.set_new_time once a looping timer wraps (mov w9, #1)
+GA_ADDR(TRIGGER_FORCE_DT_SITE,            0x7002cae3d0)
+GA_ADDR(TRIGGER_FORCE_DIV_SITE,           0x7002cae8b4)
+GA_ADDR(SEQUENCE_WRAP_SITE,               0x7002c87020)
+// DKCR: BasePlatform.mgi_handle_fast_platform's per-frame move limits for a fast platform (fmov s0, #0.25 and
+// fmov s0, #5.0; tools/patches_dkcr.py)
+GA_ADDR(FAST_PLATFORM_MIN_SITE,           0x7002b56fb4)
+GA_ADDR(FAST_PLATFORM_MAX_SITE,           0x7002b56fcc)
