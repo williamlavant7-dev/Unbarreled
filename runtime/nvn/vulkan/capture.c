@@ -9,6 +9,7 @@
 #include "../../rt.h"
 #include "../../settings.h"
 #include "../../record.h"
+#include "../../ui/input_display.h"
 #include "vk.h"
 
 #define CAP_SLOTS 3
@@ -19,7 +20,8 @@ void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t 
                      const float *hdr);
 extern int rt_frame_hz(void);
 
-static struct { VkBuffer buf; VmaAllocation mem; void *ptr; uint64_t seq, idx; bool busy; } slot[CAP_SLOTS];
+// (inp: the input display's state when the frame was drawn, put in the frame as it goes to the encoder)
+static struct { VkBuffer buf; VmaAllocation mem; void *ptr; uint64_t seq, idx; bool busy, inp_on; InputShown inp; } slot[CAP_SLOTS];
 static VkImage img;
 static VmaAllocation img_mem;
 static VkImageView img_view;
@@ -36,6 +38,7 @@ static bool hand_in(bool wait) {
         vk_wait_seq(slot[oldest].seq);
     }
     vmaInvalidateAllocation(g_vk.vma, slot[oldest].mem, 0, VK_WHOLE_SIZE);
+    if (slot[oldest].inp_on) input_display_composite(slot[oldest].ptr, cw, ch, cw * (hdr ? 8 : 4), &slot[oldest].inp, hdr ? hdr_nits : NULL);
     rec_frame(slot[oldest].idx, slot[oldest].ptr, cw * (hdr ? 8 : 4));
     slot[oldest].busy = false;
     oldest = (oldest + 1) % CAP_SLOTS;
@@ -125,6 +128,8 @@ void vk_capture_frame(TexBackend *b, double pw, double ph) {
     if (slot[next_slot].busy) hand_in(true);  // (the GPU CAP_SLOTS frames behind: wait for the oldest)
     rec_video_wait();
     slot[next_slot].idx = rec_next_frame();
+    slot[next_slot].inp_on = g_settings.input_display != FPS_OFF && g_settings.input_display_rec;
+    if (slot[next_slot].inp_on) input_shown(&slot[next_slot].inp);
     float hp[3] = {hdr_nits[0], hdr_nits[1], b->hdr_window ? 0.0f : 1.0f};  // (an SDR image in an HDR recording: decoded)
     vk_capture_draw(b, img, img_view, cw, ch, slot[next_slot].buf, img_new, hdr ? hp : NULL);
     img_new = false;

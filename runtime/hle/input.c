@@ -18,6 +18,7 @@
 #include "../rumble.h"
 #include "../led.h"
 #include "../ui/menu.h"
+#include "../ui/input_display.h"
 
 enum {
     BTN_A = 0, BTN_B, BTN_X, BTN_Y, BTN_LSTICK, BTN_RSTICK, BTN_L, BTN_R, BTN_ZL, BTN_ZR, BTN_PLUS, BTN_MINUS,
@@ -934,6 +935,16 @@ void input_script_state(uint64_t *buttons, int32_t *lx, int32_t *ly) { *buttons 
 
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
 
+// The input display (runtime/ui/input_display.h): this PC's player's buttons and left stick as the game last read them
+static _Atomic uint64_t shown;  // (b | lx << 16 | ly << 32, one word: read whole on the render thread)
+static void note_shown(uint64_t b, int32_t lx, int32_t ly) {
+    atomic_store(&shown, (b & 0xffff) | (uint64_t)(uint16_t)lx << 16 | (uint64_t)(uint16_t)ly << 32);
+}
+void input_shown(InputShown *out) {
+    uint64_t v = atomic_load(&shown);
+    out->b = (uint16_t)v, out->lx = (int16_t)(v >> 16), out->ly = (int16_t)(v >> 32);
+}
+
 // Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
 uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | touch_buttons()) | script_buttons | level_buttons; }
 
@@ -980,7 +991,13 @@ static void fill_state(Cpu *c) {
     extern void det_main_frame(void);
     if (id == 0) det_main_frame();  // (det.c: the game's frame starts here; online, the friends' agreed input is set)
     NetPad np;
-    if (id <= 1 && net_pad((int)id, &np)) { put_net(s, &np); return; }
+    if (id <= 1 && net_pad((int)id, &np)) {
+        put_net(s, &np);
+        NetInfo ni;  // (the input display: this PC's player, as the game gets it after the input delay)
+        net_info(&ni);
+        if ((int)id == (ni.host ? 0 : 1)) note_shown(np.b, np.lx, np.ly);
+        return;
+    }
     if (id == 1 && p2_connected()) { fill_p2(s); return; }
     if (id != 0) return;  // docked: players 1 and 2 (FullKey); Handheld stays disconnected
     extern uint64_t g_watch_lo, g_watch_hi;
@@ -1017,6 +1034,7 @@ static void fill_state(Cpu *c) {
     int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry) + script_ry);
     // (attributes: IsConnected; a Joy-Con pair also has each Joy-Con connected, bits 2 and 4)
     b = put_state(s, b, lx, ly, rx, ry, p1_style() == 4 ? 0x15 : 1);
+    note_shown(b, lx, ly);
     static uint64_t last_b;
     if (b != last_b && getenv("LARECOMP_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
     last_b = b;

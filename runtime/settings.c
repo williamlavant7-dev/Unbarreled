@@ -65,6 +65,9 @@ Settings g_settings = {
     .controller_light = true,
     .show_fps = FPS_OFF,
     .fps_corner = FPS_TOP_LEFT,
+    .input_display = FPS_OFF,
+    .input_corner = FPS_BOTTOM_LEFT,
+    .input_display_rec = true,
     .touch_opacity = 0.6f,
     .touch_edit_button = true,
     .touch_hide_xy_hud = true,  // (the on-screen X / Y show the items)
@@ -255,6 +258,13 @@ void settings_load(void) {
                 if (!strcmp(val, corners[i])) g_settings.show_fps = i;
         }
         else if (!strcmp(key, "fps_advanced")) g_settings.fps_advanced = atoi(val) != 0;
+        else if (!strcmp(key, "input_display") || !strcmp(key, "input_corner")) {
+            static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
+            bool display = !strcmp(key, "input_display");
+            for (int i = display ? 0 : 1; i < N_FPS_CORNERS; i++)
+                if (!strcmp(val, corners[i])) *(display ? &g_settings.input_display : &g_settings.input_corner) = i;
+        }
+        else if (!strcmp(key, "input_display_rec")) g_settings.input_display_rec = atoi(val) != 0;
         else if (!strcmp(key, "fps_corner")) {
             static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
             for (int i = 1; i < N_FPS_CORNERS; i++)
@@ -406,6 +416,7 @@ void settings_load(void) {
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
     if (g_settings.show_fps > FPS_OFF && g_settings.show_fps < N_FPS_CORNERS) g_settings.fps_corner = g_settings.show_fps;
+    if (g_settings.input_display > FPS_OFF && g_settings.input_display < N_FPS_CORNERS) g_settings.input_corner = g_settings.input_display;
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
@@ -476,6 +487,11 @@ void settings_save(void) {
         c = s.fps_corner;
         fprintf(f, "fps_corner = %s\n", corners[c > 0 && c < N_FPS_CORNERS ? c : FPS_TOP_LEFT]);
         fprintf(f, "fps_advanced = %d\n", s.fps_advanced);
+        c = s.input_display;
+        fprintf(f, "input_display = %s\n", corners[c >= 0 && c < N_FPS_CORNERS ? c : 0]);
+        c = s.input_corner;
+        fprintf(f, "input_corner = %s\n", corners[c > 0 && c < N_FPS_CORNERS ? c : FPS_BOTTOM_LEFT]);
+        fprintf(f, "input_display_rec = %d\n", s.input_display_rec);
     }
     fprintf(f, "frame_interp = %d\n", s.frame_interp);
 #ifdef __APPLE__

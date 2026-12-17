@@ -65,6 +65,7 @@ bool controls_ui_took_back(void);
 #include "mobile/touch_safe.h"
 #endif
 }
+#include "input_display.h"
 
 // ------------------------------------------------------------------ state shared with the main thread
 static std::atomic<bool> g_open{false};
@@ -860,6 +861,23 @@ static void tab_display(void) {
         opt_toggle("Show advanced information", &g_settings.fps_advanced, false,
                    "Adds a frame time graph, CPU and GPU load, memory, the renderer's work, shader builds and the "
                    "current level. Mostly for testing and bug reports.");
+        opt_child_end();
+    }
+    {   // the input display (runtime/ui/input_display.mm): as Show FPS, on / off and its corner
+        static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
+        bool on = g_settings.input_display != FPS_OFF;
+        if (g_settings.input_corner <= FPS_OFF || g_settings.input_corner >= N_FPS_CORNERS) g_settings.input_corner = FPS_BOTTOM_LEFT;
+        if (opt_toggle("Input display", &on, false, "Shows the buttons you press in a corner of the screen."))
+            g_settings.input_display = on ? g_settings.input_corner : FPS_OFF;
+        opt_child_begin(on);
+        if (!on) opt_disable_next(), opt_needs_next("Input display");
+        int ci = g_settings.input_corner - FPS_TOP_LEFT;
+        if (opt_choice("Position", &ci, corners, 4, 2, "Which corner the input display sits in.")) {
+            g_settings.input_corner = FPS_TOP_LEFT + ci;
+            if (on) g_settings.input_display = g_settings.input_corner;
+        }
+        if (!on) opt_disable_next(), opt_needs_next("Input display");
+        opt_toggle("Show in recordings", &g_settings.input_display_rec, true, "Videos recorded with F12 show it too.");
         opt_child_end();
     }
 #ifdef __APPLE__
@@ -2631,8 +2649,13 @@ static void status_draw(float scale) {
 }
 
 static bool render_needed(bool open, bool kbd, bool touch) {
-    return open || kbd || g_settings.show_fps || touch || g_status_done.load() >= 0 || rec_running() || rec_error_recent();
+    return open || kbd || g_settings.show_fps || g_settings.input_display || touch || g_status_done.load() >= 0 ||
+           rec_running() || rec_error_recent();
 }
+
+// (runtime/ui/input_display.mm)
+ImFont *menu_overlay_font(void) { return g_font ? g_font : ImGui::GetFont(); }
+ImGuiContext *menu_overlay_context(void) { return g_inited ? g_ctx : NULL; }
 
 #ifdef __APPLE__
 void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> target) {
@@ -2689,10 +2712,13 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             if (g_settings.show_fps && g_settings.dyn_res && fsr_mode_share(g_settings.fsr_mode) <= 0) output_scale_render_size(&rw, &rh);
             RecStats rs;  // (the REC mark: its time, pause and size)
             rec_stats(&rs);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d rec %d %d %llu", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh,
+            InputShown in = {};  // (the input display: what it shows, and how the buttons are named)
+            if (g_settings.input_display) input_shown(&in);
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d rec %d %d %llu in %d %x %d %d %d %d %d",
+                                  tw, th, (int)g_settings.show_fps, g_settings.show_fps ? g_fps_shown : 0.0, rw, rh,
                                   rs.running ? (int)rs.seconds : rec_error_recent() ? -2 : -1, (int)rs.paused,
-                                  (unsigned long long)(rs.bytes / 1000000));
+                                  (unsigned long long)(rs.bytes / 1000000), g_settings.input_display, in.b, in.lx, in.ly,
+                                  g_settings.prompts, input_pad_family(), g_settings.face_by_label);
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -2771,6 +2797,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         if (g_settings.fps_advanced) perf_overlay(scale);
         else fps_box(scale);
     }
+    if (!open) input_display_overlay(scale);  // (not over the menu: the game gets no buttons while it's open)
 
     if (rec_running() || rec_error_recent()) {  // (F12, runtime/record.h; drawn over the window only, never in the
         // video) - the opposite top corner to a top-right frame rate counter. A recording that couldn't start says why.
