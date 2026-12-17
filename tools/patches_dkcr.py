@@ -66,6 +66,8 @@ HOOKS = {
                          'sound a level starts with (x0, w1 its handle)'),
     A.SOUND_RELEASE_SITE: ((0x97fff8ca, 0x97fff853), (), 'bl AudioEffectInstance.ReleaseSoundEffect (1.1.0, 1.0.0): '
                            'AudioManager.ISOM_DestroyBeforeFactories, each sound still playing as a scene is unloaded'),
+    A.ROOT_MOTION_SITE: (0xf9401e88, (), 'ldr x8, [x20, #0x38]: RootMotionState.Update after UpdateRootMotion, its '
+                         'rotation step made a unit quaternion (runtime/hle/hooks.c)'),
 }
 
 

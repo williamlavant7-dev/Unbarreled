@@ -179,6 +179,10 @@ GA_ADDR(FMOD_IMA_DECODE_SITE,             0x700009cdd0)
 // HOOKS, runtime/hle/hooks.c)
 GA_ADDR(START_SOUND_SITE,                 0x70026ee7d4)
 GA_ADDR(SOUND_RELEASE_SITE,               0x70028922a4)
+// DKCR: an animation's root motion, dk3ds RootMotionState.Update right after UpdateRootMotion (ldr x8, [x20, #0x38]):
+// its rotation step is made a unit quaternion before it is handed out (#66; tools/patches_dkcr.py HOOKS,
+// runtime/hle/hooks.c)
+GA_ADDR(ROOT_MOTION_SITE,                 0x70026a477c)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s, _14 and _15 1/30 s (the game's 30 Hz mode); 1.0.0 has no Turbo mode (_16.._26) and loads
 // _4 itself (no FRAME_HZ_SITE)

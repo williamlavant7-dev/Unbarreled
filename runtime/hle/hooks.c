@@ -13,6 +13,7 @@
 // without touching the game code: hooks_init registers it (dispatch.c hle_override), and the replacement calls the
 // game's own function (dispatch_lookup) around what it adds.
 #include "../game_addresses.h"
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -165,12 +166,36 @@ static bool start_sound_kept(uint64_t inst) {
            *(volatile uint32_t *)(uintptr_t)(inst + 0x60) == start_sound_serial;
 }
 
+// An animation that moves its character (root motion) keeps its rotation as four curves, one per quaternion
+// component (dk3ds RootMotionState, the port's own code). UpdateRootMotion samples them each frame and takes the
+// step from the last sample, and nothing makes a sample a unit quaternion: on a key it is one, between keys each
+// component is interpolated by itself and the quaternion comes out shorter. At 60 fps the samples land on the keys; at
+// 120 half of them fall between, and a step from a short quaternion turns the character by the wrong angle and
+// shrinks it. A fast turn ends short (#66: in 1-2, Donkey Kong turns to jump off a grass wall, the turn stops 18
+// degrees short, his step back from the wall comes out short, and the jump starts inside the wall and bounces off
+// it). x20 is the RootMotionState: its step (m_RootRotationDelta, +0x44 in both versions) is made a unit quaternion
+// before Update hands it out. A step that is one already (samples on keys, as at 60 fps) is left as it is, bit for bit.
+static void root_motion_step(Cpu *c) {
+    float q[4];
+    void *p = (void *)(uintptr_t)(c->x[20] + 0x44);
+    memcpy(q, p, sizeof q);
+    float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if (!(n > 0) || fabsf(n - 1) < 1e-5f) return;
+    float s = 1 / sqrtf(n);
+    for (int i = 0; i < 4; i++) q[i] *= s;
+    memcpy(p, q, sizeof q);
+}
+
 // (runtime/main.c boot, after dispatch_init: the addresses are the running version's)
 void hooks_init(void) {
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
 }
 
 int rt_hook(Cpu *c, uint64_t site) {
+    if (site == GA(ROOT_MOTION_SITE)) {  // each animation with root motion, each frame
+        root_motion_step(c);
+        return 0;
+    }
     if (site == GA(FMOD_IMA_DECODE_SITE)) {  // (its own instruction then returns, or goes on with a bad block)
         fmod_ima_decode(c);
         return 0;
