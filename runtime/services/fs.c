@@ -20,6 +20,7 @@
 #include "../ipc.h"
 #include "../platform.h"
 #include "../game_addresses.h"
+#include "../hle/rambi_levels.h"
 #include "../paths.h"
 #include "../romfs_build.h"
 #include "../settings.h"
@@ -114,9 +115,11 @@ static ssize_t base_pread(void *dst_, uint64_t n, uint64_t off) {
         const RomfsLayoutFile *f = &g_base.files[i];
         uint64_t a = off > f->start ? off : f->start, b = end < f->start + f->size ? end : f->start + f->size;
         if (a >= b) continue;
-        int fd = base_file_fd(i);
         plat_os_write((uint64_t)(uintptr_t)(dst + (a - off)), b - a);
-        if (fd <= 0 || pread(fd, dst + (a - off), b - a, (off_t)(a - f->start)) != (ssize_t)(b - a)) {
+        // (a level with Always Rambi's Rambi laid in is made as it's read)
+        bool laid_ok, laid = rambi_levels_read(f->path, dst + (a - off), a - f->start, b - a, &laid_ok);
+        int fd = laid ? 0 : base_file_fd(i);
+        if (laid ? !laid_ok : fd <= 0 || pread(fd, dst + (a - off), b - a, (off_t)(a - f->start)) != (ssize_t)(b - a)) {
             pthread_mutex_unlock(&g_base_lock);
             LOG("[fs] can't read %s\n", f->path);
             return -1;
@@ -131,6 +134,7 @@ static void base_close(void) {
     for (int k = 0; k < BASE_FDS; k++) if (g_base_fds[k].fd > 0) close(g_base_fds[k].fd);
     memset(g_base_fds, 0, sizeof g_base_fds);
     romfs_layout_free(&g_base);
+    rambi_levels_close();
     if (g_base_fd >= 0) close(g_base_fd);
     g_base_fd = -1;
     g_base_open = false;
@@ -227,8 +231,15 @@ static void base_open(void) {
     struct stat sb;
     char **mods;
     int nmods = mods_find(&mods), rep = 0, add = 0;
+    // Cheats > Always Rambi: Rambi laid into every level's file, from the player's own (runtime/hle/rambi_levels.c).
+    // Decided here, as the game starts (after a session's restart: with the host's cheats): with the cheat off the
+    // files are the game's own. (LARECOMP_CHEATS=rambi: runtime/hle/cheats.c reads it later, on the first frame.)
+    const char *cheats_env = getenv("LARECOMP_CHEATS");
+    bool laid = (g_settings.cheat_rambi || (cheats_env && strstr(cheats_env, "rambi"))) && stat(path, &sb) == 0 &&
+                S_ISDIR(sb.st_mode) && rambi_levels_open(g_romfs_dir);
     if (stat(path, &sb) == 0 && S_ISDIR(sb.st_mode) &&
-        romfs_layout_mods(g_romfs_dir, (const char *const *)mods, nmods, &g_base, why, sizeof why, &rep, &add)) {
+        romfs_layout_mods(g_romfs_dir, (const char *const *)mods, nmods, &g_base, why, sizeof why, &rep, &add,
+                          laid ? rambi_levels_size : NULL)) {
         LOG("[fs] romfs: %d files served from %s\n", g_base.nfiles, g_romfs_dir);
         for (int i = 0; i < nmods; i++) LOG("[fs] mods: %s\n", mods[i]);
         if (nmods) LOG("[fs] mods: %d mod%s, %d game files replaced, %d files and folders added\n", nmods,

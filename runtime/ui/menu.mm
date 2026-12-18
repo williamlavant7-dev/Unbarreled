@@ -51,7 +51,7 @@ extern "C" int game_in_play(void);  // hle/game_state.c
 void input_apply_background(void);  // hle/input.c (the General tab's Allow background inputs)
 SDL_Window *ui_window(void);  // nvn/vulkan/device.c (the folder window's parent: Add game update)
 void controls_tab_draw(float scale);  // controls_ui.mm
-extern "C" void cheats_draw(float scale);  // cheats.mm
+extern "C" bool cheats_draw(float scale, bool in_game);  // cheats.mm
 #ifndef __APPLE__
 extern "C" int vk_hdr_status(void);  // nvn/vulkan/device.c (the Video tab's HDR rows)
 extern "C" void vk_hdr_display_levels(int *paper, int *peak);
@@ -2241,7 +2241,14 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         case 13: tab_mods(in_game); break;
         case 11: general_draw(scale); break;
         case 8: controls_tab_draw(scale); break;
-        case 5: cheats_draw(scale); break;
+        case 5:
+            if (cheats_draw(scale, in_game)) {
+                LOG("[menu] Always Rambi switched: the game boots again\n");
+                settings_save();
+                game_restart(RT_REBOOT_GAME);
+                set_open(false);
+            }
+            break;
 #if PLAT_TOUCH
         case 10: touch_tab_draw(scale); break;
 #endif
