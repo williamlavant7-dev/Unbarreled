@@ -206,6 +206,19 @@ GA_ADDR(PLAYER_DATA,                      0x40)
 GA_ADDR(PLAYER_ALIVE,                     0x11d)
 GA_ADDR(MOUNT_RIDER,                      0x7002a20d00)
 GA_ADDR(MOUNT_HAS_ANY_RIDER,              0x7002a1c640)
+// DKCR: Always Rambi in every level (runtime/hle/cheats.c): IScriptObject.ISO_SetFrame (the frame by reference) and
+// ProcessMessage(message, sender, originator); KONGPlayer.Player_ForceDismount and GetMaster (what DK rides);
+// CPlayerController.mContext.mGrabHeld (the context is a struct, inline at +0x18)
+GA_ADDR(SCRIPT_OBJECT_SET_FRAME,          0x7002bd1380)
+GA_ADDR(SCRIPT_OBJECT_MESSAGE,            0x7002bd4fd0)
+GA_ADDR(PLAYER_FORCE_DISMOUNT,            0x70028ca580)
+GA_ADDR(PLAYER_GET_MASTER,                0x700285d0c0)
+GA_ADDR(CONTROLLER_GRAB_HELD,             0x5c)
+// DKCR: the levels' LevelMain in their scene files (runtime/hle/rambi_levels.c): where its ScriptObjectDataFile's
+// layer list starts (after m_WorldID, five PPtrs, m_IsWorldMap and static_model; 1.0.0's LevelMain has four PPtrs)
+GA_ADDR(LEVEL_MAIN_LAYERS,                108)
+// DKCR: the same, for 1-3's Rambi (level18): where his mrModelObject's m_UseSilhoColor is (1 in 8-4's silhouette Rambi)
+GA_ADDR(RAMBI_MODEL_SILHO_COLOR,          1032)
 // DKCR: Unity's AudioManager in the RomFS file Data/globalgamemanagers (runtime/services/fs.c data_patch): the file's
 // size and where the object starts (Unity 6000.0.28 here, 2022.3.42 in 1.0.0; the same 48-byte layout in both:
 // m_DSPBufferSize at +0x14, m_RequestedDSPBufferSize at +0x2c)

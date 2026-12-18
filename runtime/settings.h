@@ -136,7 +136,8 @@ typedef struct {
     bool cheat_diddy;       // the DK Barrel's charge kept in levels: its button calls Diddy any time
     bool cheat_extras;      // the game's own unlock-all-extras switch (not saved: off locks them again)
     bool cheat_levels;      // every world and level on the world map, and the paths to them, open whenever it's there
-    bool cheat_rambi;       // in the levels with Rambi, DK rides him from the start and he comes back after a hit
+    bool cheat_rambi;       // DK rides Rambi from the start of every level and he comes back after a hit (the levels
+                            // get him as the game starts: runtime/hle/rambi_levels.c)
     int cheat_speed;        // game speed, percent of normal (Unity's time scale)
     // touch screens (runtime/ui/mobile/touch_controls.mm)
     int touch_mode;      // 0 Auto (while no controller is connected), 1 Always, 2 Off

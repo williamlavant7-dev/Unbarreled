@@ -41,6 +41,7 @@
 #include "../hle.h"
 #include "../rt.h"
 #include "../settings.h"
+#include "rambi_levels.h"
 
 enum {  // NPlayerState.EItemType (the same in both versions)
     ITEM_BANANA_COIN = 1,
@@ -334,26 +335,53 @@ static void finish_world_switch(Cpu *c) {
     LOG("[cheats] map: no path from where DK was to the world picked, putting him there\n");
 }
 
-// Always Rambi, in the levels that have him (1-3, 3-6, 6-5, 8-4). Each of them has one Rambi, made by a generator when
-// one of the level's Rambi crates breaks (RambiCrate.DieAndDeactivate sends its EXIT links on to it), who then
-// registers as Globals.g_rambi. When the level starts (or the cheat is switched on), and when DK is back after losing
-// a life, the crate nearest DK is broken where it stands and DK is put on Rambi as when he lands on him
+// Always Rambi. In the levels that have him (1-3, 3-6, 6-5, 8-4) there's one Rambi, made by a generator when one of
+// the level's Rambi crates breaks (RambiCrate.DieAndDeactivate sends its EXIT links on to it), who then registers as
+// Globals.g_rambi. Every other level gets one too when the game starts with the cheat on: a copy of 1-3's, laid into
+// the level's file inactive (runtime/hle/rambi_levels.c), woken here as a generator wakes the one it makes: his frame
+// set to DK's, then the ACTV message, on which he registers himself. He's woken only while DK stands on the ground and
+// rides nothing else (a mine cart, a rocket barrel).
+// When the level starts (or the cheat is switched on), and when DK is back after losing a life, the crate nearest DK
+// is broken where it stands (or the laid Rambi woken) and DK is put on Rambi as when he lands on him
 // (CPlayerModuleMount.MountRider, the call FindRiders makes). A hit knocks DK off and Rambi runs, as in the game
 // (CRambiController.DamageKnockback sets mShouldFlee); a moment later, once DK is on the ground, Rambi is put back
-// under him. When the level takes DK off Rambi itself (a bonus room), Rambi isn't running and is left as he is; when
-// it takes Rambi away (a spawn point's m_delete_rambi, in 3-6), he isn't brought back after a lost life either, until
-// DK breaks a crate himself.
+// under him. The grab button takes DK off him (KONGPlayer.Player_ForceDismount, the game's own dismount), to climb,
+// hang on or go into a barrel: Rambi waits there, and DK gets back on by jumping on him; once DK has stood on the
+// ground far from him for a moment, Rambi is put back under him. When the level takes DK off Rambi itself (a bonus
+// room), Rambi isn't running and is hidden; when it takes Rambi away (a spawn point's m_delete_rambi, in 3-6), he isn't
+// brought back after a lost life either, until DK breaks a crate himself.
 // (basePlayer.mScriptData: the character type, 3 for Rambi; an IScriptObject frame: its translation;
 // CPlayerController.mRambiController and CRambiController.mShouldFlee, the same on 1.0.0 and 1.1.0)
 enum { PLAYER_DATA_TYPE = 0x18, CHARACTER_DK = 1, FRAME_TRANSLATION = 0x24, CONTROLLER_RAMBI = 0x78, RAMBI_FLEE = 0x30 };
+#define MESSAGE_ACTIVATE 0x41435456u  // ACTV
+#define RAMBI_FAR 16.0f               // (in the level's units: DK is about 1.5 high, the screen about 25 wide)
+
+// fn(obj, frame) for a game function that takes an IScriptObject frame (48 bytes) by reference: a copy of from's,
+// below the stack pointer
+static void call_with_frame(Cpu *c, uint64_t fn, uint64_t obj, uint64_t from) {
+    uint64_t sp = c->sp, frame = (sp - 0x100) & ~(uint64_t)15;
+    memcpy((void *)(uintptr_t)frame, (const void *)(uintptr_t)from, 48);
+    c->sp = frame;
+    call_game_x(c, fn, obj, frame, 0);
+    c->sp = sp;
+}
+static uint64_t call_game_x4(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3) {
+    uint64_t was = c->x[3];
+    c->x[3] = x3;
+    uint64_t r = call_game_x(c, fn, x0, x1, x2);
+    c->x[3] = was;
+    return r;
+}
+
 static void always_rambi(Cpu *c, uint64_t statics, bool start) {
     static int32_t last_n;  // the level's script objects: how many, and for how many frames the same
     static int still, off;  // (off: frames DK has been off Rambi)
-    static bool want;       // a crate to break
+    static bool want;       // a crate to break (or the laid Rambi to wake)
     static bool fresh;      // Rambi made, DK not on him yet
     static bool taken;      // the level took Rambi away itself
-    static bool dk_was_alive;
+    static bool dk_was_alive, grab_was;
     static uint64_t had;    // Globals.g_rambi the frame before
+    static uint64_t laid;   // the level's laid Rambi (an IScriptObject), once looked for (1: none)
     if (start) last_n = 0, dk_was_alive = false, had = 0;
     uint64_t objects_statics = class_statics(GA(SCRIPT_OBJECTS_CLASS_SLOT));
     uint64_t mgr = objects_statics ? rd64(objects_statics + SCRIPT_OBJECTS_INSTANCE) : 0;
@@ -363,7 +391,7 @@ static void always_rambi(Cpu *c, uint64_t statics, bool start) {
     // the list must have stopped growing)
     if (n != last_n) {
         if (!last_n) want = true, taken = false;
-        last_n = n, still = 0;
+        last_n = n, still = 0, laid = 0;
     } else if (still < 1000) {
         still++;
     }
@@ -382,6 +410,10 @@ static void always_rambi(Cpu *c, uint64_t statics, bool start) {
         off = 0, had = 0;
         return;
     }
+    uint64_t dk_ctl = rd64(dk + GA(PLAYER_CONTROLLER));
+    bool grab = dk_ctl && rd8(dk_ctl + GA(CONTROLLER_GRAB_HELD)), grabbed = grab && !grab_was;
+    grab_was = grab;
+    uint64_t master = call_game_x(c, GA(PLAYER_GET_MASTER), dk, 0, 0);  // (what DK rides: Rambi, a cart, a rocket)
     float *dk_at = (float *)(uintptr_t)(dk_iso + GA(SCRIPT_OBJECT_FRAME) + FRAME_TRANSLATION);
     uint64_t rambi_iso = rd64(statics + GA(GLOBALS_RAMBI));
     if (rambi_iso) taken = false;
@@ -390,20 +422,34 @@ static void always_rambi(Cpu *c, uint64_t statics, bool start) {
     if (!rambi_iso) {
         off = 0;
         if (!want || still < 30) return;
-        want = false;
-        uint64_t best = 0, best_iso = 0;
-        float best_d = 0;
-        for (int32_t i = 0; i < n; i++) {
-            uint64_t o = list_item(objects, i), crate = o ? rd64(o + GA(SCRIPT_OBJECT_HANDLER)) : 0;
-            if (!crate || !is_class(crate, "RambiCrate") || !rd8(crate + GA(RAMBI_CRATE_ALIVE))) continue;
-            float *at = (float *)(uintptr_t)(o + GA(SCRIPT_OBJECT_FRAME) + FRAME_TRANSLATION);
-            float d = fabsf(at[0] - dk_at[0]) + fabsf(at[1] - dk_at[1]);
-            if (!best || d < best_d) best = crate, best_iso = o, best_d = d;
+        if (!laid) {
+            uint64_t best = 0, best_iso = 0;
+            float best_d = 0;
+            for (int32_t i = 0; i < n; i++) {
+                uint64_t o = list_item(objects, i), crate = o ? rd64(o + GA(SCRIPT_OBJECT_HANDLER)) : 0;
+                if (o && rd32(o + GA(SCRIPT_OBJECT_EDITOR_ID)) == RAMBI_LAID_ID) laid = o;
+                if (!crate || !is_class(crate, "RambiCrate") || !rd8(crate + GA(RAMBI_CRATE_ALIVE))) continue;
+                float *at = (float *)(uintptr_t)(o + GA(SCRIPT_OBJECT_FRAME) + FRAME_TRANSLATION);
+                float d = fabsf(at[0] - dk_at[0]) + fabsf(at[1] - dk_at[1]);
+                if (!best || d < best_d) best = crate, best_iso = o, best_d = d;
+            }
+            if (best) {
+                want = false, laid = 0;
+                LOG("[cheats] Always Rambi: crate %08x broken\n", rd32(best_iso + GA(SCRIPT_OBJECT_EDITOR_ID)));
+                call_game_x(c, GA(RAMBI_CRATE_DIE), best, 0, 0);
+                off = 60, fresh = true;  // (DK goes on him as soon as he's there)
+                return;
+            }
+            if (!laid) laid = 1;
         }
-        if (!best) return;
-        LOG("[cheats] Always Rambi: crate %08x broken\n", rd32(best_iso + GA(SCRIPT_OBJECT_EDITOR_ID)));
-        call_game_x(c, GA(RAMBI_CRATE_DIE), best, 0, 0);
-        off = 60, fresh = true;  // (DK goes on him as soon as he's there)
+        if (laid == 1) { want = false; return; }
+        // the laid Rambi: woken once DK stands on the ground, riding nothing (not in a cart, a rocket or a barrel)
+        if (master || !(call_game_x(c, GA(PLAYER_IS_ON_GROUND), dk, 0, 0) & 1)) return;
+        want = false;
+        call_with_frame(c, GA(SCRIPT_OBJECT_SET_FRAME), laid, dk_iso + GA(SCRIPT_OBJECT_FRAME));
+        call_game_x4(c, GA(SCRIPT_OBJECT_MESSAGE), laid, MESSAGE_ACTIVATE, laid, laid);
+        LOG("[cheats] Always Rambi: Rambi woken at %.1f %.1f\n", dk_at[0], dk_at[1]);
+        off = 60, fresh = true;
         return;
     }
     if (want) fresh = true, want = false;  // (DK back after losing a life, and Rambi still there)
@@ -413,20 +459,23 @@ static void always_rambi(Cpu *c, uint64_t statics, bool start) {
     uint64_t ctl = rd64(rambi + GA(PLAYER_CONTROLLER)), rc = ctl ? rd64(ctl + CONTROLLER_RAMBI) : 0;
     if (call_game_x(c, GA(MOUNT_HAS_ANY_RIDER), mount, 0, 0) & 1) {
         off = 0, fresh = false;
+        if (grabbed && master == rambi) {
+            call_game_x(c, GA(PLAYER_FORCE_DISMOUNT), dk, 0, 0);
+            LOG("[cheats] Always Rambi: DK got off at %.1f %.1f\n", dk_at[0], dk_at[1]);
+        }
         return;
     }
-    if (!fresh && !(rc && rd8(rc + RAMBI_FLEE))) {
-        off = 0;
-        return;
+    bool ground = call_game_x(c, GA(PLAYER_IS_ON_GROUND), dk, 0, 0) & 1;
+    if (!fresh && !(rc && rd8(rc + RAMBI_FLEE))) {  // (waiting where DK got off him: put back once DK is far from him)
+        float *at = (float *)(uintptr_t)(rambi_iso + GA(SCRIPT_OBJECT_FRAME) + FRAME_TRANSLATION);
+        if (master || !ground || (fabsf(at[0] - dk_at[0]) < RAMBI_FAR && fabsf(at[1] - dk_at[1]) < RAMBI_FAR)) {
+            off = 0;
+            return;
+        }
     }
-    if (++off < 90 || !(call_game_x(c, GA(PLAYER_IS_ON_GROUND), dk, 0, 0) & 1)) return;
+    if (++off < 90 || !ground || master) return;
     off = 60;  // (again in half a second if he hasn't taken DK)
-    // basePlayer.Teleport takes the frame by reference: a copy of DK's, below the stack pointer
-    uint64_t sp = c->sp, frame = (sp - 0x100) & ~(uint64_t)15;
-    memcpy((void *)(uintptr_t)frame, (const void *)(uintptr_t)(dk_iso + GA(SCRIPT_OBJECT_FRAME)), 48);
-    c->sp = frame;
-    call_game_x(c, GA(PLAYER_TELEPORT), rambi, frame, 0);
-    c->sp = sp;
+    call_with_frame(c, GA(PLAYER_TELEPORT), rambi, dk_iso + GA(SCRIPT_OBJECT_FRAME));  // (basePlayer.Teleport)
     call_game_x(c, GA(MOUNT_RIDER), mount, dk, 1);
     LOG("[cheats] Always Rambi: DK put on Rambi at %.1f %.1f\n", dk_at[0], dk_at[1]);
 }

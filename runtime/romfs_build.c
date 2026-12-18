@@ -221,11 +221,11 @@ static void free_merged(Dir *d) {  // (a mod tree after merge: what didn't move)
 }
 
 bool romfs_layout(const char *dir, RomfsLayout *out, char *why, size_t why_size) {
-    return romfs_layout_mods(dir, NULL, 0, out, why, why_size, NULL, NULL);
+    return romfs_layout_mods(dir, NULL, 0, out, why, why_size, NULL, NULL, NULL);
 }
 
 bool romfs_layout_mods(const char *dir, const char *const *mods, int nmods, RomfsLayout *out, char *why, size_t why_size,
-                       int *replaced, int *added) {
+                       int *replaced, int *added, uint64_t (*size_of)(const char *path, uint64_t size)) {
     #define FAIL(...) do { if (why) snprintf(why, why_size, __VA_ARGS__); goto fail; } while (0)
     bool ok = false;
     uint8_t *dtab = NULL, *ftab = NULL;
@@ -246,6 +246,8 @@ bool romfs_layout_mods(const char *dir, const char *const *mods, int nmods, Romf
     l.dirs[l.nd++] = root;
     flatten(root, &l);
     if (!l.nf) FAIL("no files in %s", dir);
+    if (size_of)
+        for (int i = 0; i < l.nf; i++) l.files[i]->size = size_of(l.files[i]->path, l.files[i]->size);
 
     // entry offsets
     uint32_t dsize = 0, fsize = 0;
