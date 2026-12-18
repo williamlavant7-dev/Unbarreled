@@ -19,7 +19,12 @@
 //   rumbles and relays);
 // - the level's lists of its objects: LevelMain's (a group of one more on layer 0, the KONG count and the object count
 //   one more), WorldResFactory's id -> object map, and the WorldDataAsset's animation sets, Rambi's and the Kongs'
-//   riding him, from 1-3's (without those the level stops loading: "Get world GetCharAnimationData is null").
+//   riding him, from 1-3's (without those the level stops loading: "Get world GetCharAnimationData is null");
+// - the Kongs' own script objects: their animation sets the ones for riding him, as 1-3's Kongs have (with their own,
+//   DK lies flat on his back or slides off it). The riding sets add to the Kongs' own, which stay in the list;
+// - the level's spike zones: triggers dealing hazard damage to every player, which hurt Rambi too and knock DK off
+//   him. Rambi's own levels' thorns have zones that leave out Rambi with DK on him (and others that break them: here
+//   the spikes are the level's scenery, so they stay). Zones that kill are left as they are.
 // The changed objects are written again after the copies; the file's own bytes stay as they are, behind its grown
 // metadata. Only the metadata and the added bytes are kept, for the level being read; they're made again each time
 // another one is.
@@ -56,6 +61,15 @@ enum {
     CID_MESH_RENDERER = 23, CID_SKINNED_MESH_RENDERER = 137, CID_MATERIAL = 21,
 };
 #define FOURCC_KONG 0x4b4f4e47u
+// A TriggerProxy: after m_Name, its m_Object (a PPtr) and m_Data (TriggerScriptData: shape_type, player_scalar,
+// force_field, detection_flags, effect_flags, ..., damage_info, a managed reference to a DamageScriptData)
+enum { ZONE_DETECTION = 40, ZONE_EFFECTS = 44, ZONE_DAMAGE = 68 };
+enum {
+    DAMAGE_HAZARD = 2,           // NDamageType.EDamageType kDamageType_Hazard
+    ZONE_PLAYERS = 0x1,          // Trigger.DetectionFlags: every player (Rambi too)
+    ZONE_NOT_RIDING = 0x40000,   // players, but not Rambi with DK on him (1-3's, 3-6's and 6-5's thorns)
+    ZONE_SPIKES = 0x80,          // the effect flags of 1-3's thorn zones and of most spike zones (others can kill)
+};
 // Silhouette levels (the game's WorldIDExt.IsSilhouetteLevelID: 1-4, 7-1 and 8-4) draw their characters black with
 // materials of their own: 8-4's Rambi is 1-3's with his materials' "_silho" copies, in 8-4's own asset file, and his
 // model's m_UseSilhoColor on (mrModelObject.SetSilhoColor). The copy laid into 1-4 and 7-1 takes both.
@@ -65,6 +79,19 @@ static bool silhouette_world(int32_t id) { return id == 0x0f || id == 0x40 || id
 // the WorldDataAsset's animation sets (CharAnimationDataNames' hashes): rambi_player_main_rambi, dk_main_dk_rambi,
 // diddy_kong_main_diddy_rambi, dixie_kong_main_dixie_rambi (Dixie's only from 1.1.0); the first two must be there
 static const uint32_t k_sets[4] = {2221108892u, 84401588u, 1022746180u, 3620361210u};
+// The Kongs' own animation sets (CharacterAnimationSet.character_info: a hash of the WorldDataAsset's list) and the
+// ones for riding Rambi. In a silhouette level they're 8-4's (in SILHO_FILE, from 8-4's list). Others stay: the
+// rocket barrel's and the mine cart's levels have sets of their own.
+enum { SILHO_LEVEL = 74 };
+static const uint32_t k_silho_sets[3] = {0x6fd0c8f5u, 0xe5ef19bcu, 0x80c38f72u};
+static const struct { uint32_t own, riding; } k_riders[] = {
+    {0x136488aeu, 0x0507ddb4u},  // dk_main_dk -> dk_main_dk_rambi (k_sets[1])
+    {0x63dc5330u, 0x3cf5de44u},  // diddy_kong_main_diddy_kong -> diddy_kong_main_diddy_rambi
+    {0x9a674ebau, 0xd7ca53fau},  // dixie_kong_main_dixie_kong -> dixie_kong_main_dixie_rambi
+    {0x7a54b467u, 0x6fd0c8f5u},  // dk_main_dk_sillhouette -> dk_main_dk_rambi_silhouette (k_silho_sets[0])
+    {0x7ec95800u, 0xe5ef19bcu},  // diddy_kong_main_silhouette -> diddy_kong_main_diddy_silho
+    {0x48b8c0c5u, 0x80c38f72u},  // dixie_kong_main_silhouette -> dixie_kong_main_dixie_silho
+};
 
 // The levels: every scene from 1-K (level6) to 9-8 (level86) but Rambi's own (1-3, 3-6, 6-5, 8-4), the bosses' (their
 // opening scenes walk DK in) and the Golden Temple's cloud scene (not a level). The same scenes in both releases.
@@ -262,9 +289,9 @@ static int sf_ext(const Sf *f, const char *name, int count) {  // 1-based index 
 
 // ------------------------------------------------------------------ the game's script classes
 // MonoScripts' path IDs in globalgamemanagers.assets: the classes of the MonoBehaviours a level's types name
-enum { C_NONE, C_ISO, C_LEVEL_MAIN, C_RES_FACTORY, C_WORLD_DATA, C_MODEL, C_N };
+enum { C_NONE, C_ISO, C_LEVEL_MAIN, C_RES_FACTORY, C_WORLD_DATA, C_MODEL, C_TRIGGER, C_N };
 static const char *const k_class_names[C_N] = {"", "IScriptObject", "LevelMain", "WorldResFactory", "WorldDataAsset",
-                                               "mrModelObject"};
+                                               "mrModelObject", "TriggerProxy"};
 static int64_t g_class[C_N];
 
 static bool read_classes(const char *data_dir) {
@@ -332,6 +359,41 @@ static bool anim_lists(const uint8_t *b, uint32_t n, int next, uint32_t *at, int
     return false;
 }
 
+// A KONG script object's animation set (its CharacterAnimationSet, a managed reference: the class's name, namespace
+// and assembly, then character_info): where character_info is, or 0
+static uint32_t anim_set_at(const uint8_t *b, uint32_t n) {
+    static const char cls[] = "CharacterAnimationSet";
+    for (uint32_t o = 0; o + 4 + sizeof cls - 1 <= n; o += 4) {
+        if (get32(b + o) != sizeof cls - 1 || memcmp(b + o + 4, cls, sizeof cls - 1)) continue;
+        Rd r = {b, n, o, false};
+        uint32_t l, ln;
+        rd_str(&r, &l);
+        const char *ns = rd_str(&r, &ln);
+        rd_str(&r, &l);
+        rd_need(&r, 4);
+        return !r.bad && ln == 5 && !memcmp(ns, "dk3ds", 5) ? (uint32_t)r.o : 0;
+    }
+    return 0;
+}
+
+// A spike zone (a TriggerProxy whose damage is kDamageType_Hazard): where its detection flags are, or 0
+static uint32_t spike_zone(const uint8_t *b, uint32_t n) {
+    Rd r = {b, n, MB_NAME, false};
+    uint32_t l;
+    rd_str(&r, &l);
+    uint32_t base = (uint32_t)r.o;
+    if (r.bad || base + ZONE_DAMAGE + 8 > n) return 0;
+    int64_t rid = get64(b + base + ZONE_DAMAGE);
+    for (uint32_t o = base + ZONE_DAMAGE + 8; o + 12 + 16 <= n; o += 4) {  // (the references: id, class, data)
+        if (get64(b + o) != rid || get32(b + o + 8) != 16 || memcmp(b + o + 12, "DamageScriptData", 16)) continue;
+        Rd d = {b, n, o + 8, false};
+        rd_str(&d, &l), rd_str(&d, &l), rd_str(&d, &l);
+        uint32_t type = rd32(&d);  // (mDI_DamageType)
+        return !d.bad && type == DAMAGE_HAZARD ? base + ZONE_DETECTION : 0;
+    }
+    return 0;
+}
+
 // ------------------------------------------------------------------ Rambi, from 1-3 (checked against 3-6)
 // silho: a material's silhouette copy in SILHO_FILE (its path ID; 0: none)
 typedef struct { uint32_t off; int16_t local; bool ambiguous; const char *file; int32_t raw; int64_t silho; } Link;
@@ -348,6 +410,7 @@ static struct {
     int model;  // his mrModelObject's place in the tree, its m_UseSilhoColor checked (-1: no silhouette)
     const char *set_file[4];
     int64_t set_pid[4];
+    int64_t silho_set[3];  // k_silho_sets' path IDs in SILHO_FILE (0: not there)
 } R;
 
 // Other files' path IDs, to check a link's target is there (their metadata, opened as needed). A file's PreloadData
@@ -582,6 +645,28 @@ out:
     return ok;
 }
 
+// The Kongs' silhouette sets for riding Rambi, from 8-4's WorldDataAsset: how many
+static int silho_sets_read(void) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/level%d", R.data_dir, SILHO_LEVEL);
+    Sf f;
+    if (!sf_open(&f, path)) return 0;
+    SfObj *wd = find_class(&f, C_WORLD_DATA);
+    uint8_t *w = wd ? sf_body(&f, wd, 0) : NULL;
+    uint32_t at, names;
+    int32_t c;
+    int found = 0;
+    if (w && anim_lists(w, wd->size, f.next, &at, &c, &names))
+        for (int s = 0; s < 3; s++)
+            for (int32_t k = 0; k < c && !R.silho_set[s]; k++)
+                if (get32(w + names + 4 * k) == k_silho_sets[s] &&
+                    !strcmp(f.ext[get32(w + at + 4 + 12 * k) - 1].name, SILHO_FILE))  // (anim_lists: 1 or more)
+                    R.silho_set[s] = get64(w + at + 8 + 12 * k), found++;
+    free(w);
+    sf_close(&f);
+    return found;
+}
+
 // ------------------------------------------------------------------ a level with him
 typedef struct {
     char path[1100];
@@ -617,6 +702,17 @@ static int ext_index(Exts *x, const char *name, bool add) {  // the file's 1-bas
     return x->t->next + x->nadded;
 }
 
+// The level's own objects written again after the copies (their bytes malloc'd)
+typedef struct { const SfObj *o; uint8_t *b; uint32_t n; } Edit;
+typedef struct { Edit *e; int n, cap; int *of; } Edits;  // of: an object's edit (its place in the file's list) + 1
+static void edit_add(Edits *d, const Sf *t, const SfObj *o, uint8_t *b, uint32_t n) {
+    if (d->n == d->cap) d->e = realloc(d->e, sizeof *d->e * (d->cap = d->cap ? d->cap * 2 : 16));
+    d->e[d->n++] = (Edit){o, b, n};
+    d->of[o - t->objs] = d->n;
+}
+
+static int g_riders, g_zones;  // (counted while the levels are made at start, for the log)
+
 static void laid_free(Laid *L) {
     free(L->head), free(L->tail);
     L->head = L->tail = NULL;
@@ -634,6 +730,10 @@ static bool build(Laid *L, bool keep) {
     Exts x = {.t = &t};
     Buf types = {0}, scripts = {0}, meta = {0}, data = {0}, nlm = {0}, nwrf = {0}, nwda = {0}, ptrs = {0}, hashes = {0};
     uint8_t *lm = NULL, *wrf = NULL, *wda = NULL, *body[TREE_MAX] = {0};
+    Edits ed = {.of = calloc((size_t)t.nobjs + 1, sizeof(int))};
+    int64_t *start = NULL;
+    uint32_t *size = NULL;
+    int riders = 0, zones = 0;
     uint32_t csize[TREE_MAX];
     int32_t type[TREE_MAX], add_cid[TREE_MAX], add_sti[TREE_MAX];
     int ntypes = t.ntypes, nscripts = t.nscripts, nadd = 0;
@@ -762,26 +862,64 @@ static bool build(Laid *L, bool keep) {
     uint32_t at, names;
     int32_t c;
     if (!anim_lists(wda, owda->size, t.next, &at, &c, &names)) { why = "its animation sets"; goto out; }
-    for (int s = 0; s < 4; s++) {
-        bool have = !R.set_file[s];  // (not in 1-3's either)
-        for (int32_t k = 0; k < c; k++) have = have || get32(wda + names + 4 * k) == k_sets[s];
+    for (int s = 0; s < 4 + (silho ? 3 : 0); s++) {  // (1-3's, then in a silhouette level 8-4's)
+        uint32_t h = s < 4 ? k_sets[s] : k_silho_sets[s - 4];
+        const char *file = s < 4 ? R.set_file[s] : R.silho_set[s - 4] ? SILHO_FILE : NULL;
+        bool have = !file;  // (not there either)
+        for (int32_t k = 0; k < c; k++) have = have || get32(wda + names + 4 * k) == h;
         if (have) continue;
-        int fi = ext_index(&x, R.set_file[s], true);
+        int fi = ext_index(&x, file, true);
         if (!fi) { why = "a file of Rambi's animations missing"; goto out; }
-        put32(&ptrs, (uint32_t)fi), put64(&ptrs, R.set_pid[s]), put32(&hashes, k_sets[s]);
+        put32(&ptrs, (uint32_t)fi), put64(&ptrs, s < 4 ? R.set_pid[s] : R.silho_set[s - 4]), put32(&hashes, h);
     }
     int32_t m = (int32_t)(hashes.n / 4);
     put(&nwda, wda, at), put32(&nwda, (uint32_t)(c + m)), put(&nwda, wda + at + 4, names - 4 - (at + 4));
     put(&nwda, ptrs.b, ptrs.n), put32(&nwda, (uint32_t)(c + m)), put(&nwda, wda + names, 4ull * c);
     put(&nwda, hashes.b, hashes.n), put(&nwda, wda + names + 4ull * c, owda->size - names - 4ull * c);
+    edit_add(&ed, &t, olm, nlm.b, (uint32_t)nlm.n), edit_add(&ed, &t, owrf, nwrf.b, (uint32_t)nwrf.n);
+    edit_add(&ed, &t, owda, nwda.b, (uint32_t)nwda.n);
+    nlm.b = nwrf.b = nwda.b = NULL;
 
-    // the added bytes, after the file's own (each 16-aligned): the copies, then the three lists
+    // the Kongs: the sets for riding him, where the list has them
+    for (int i = 0; i < t.nobjs; i++) {
+        SfObj *o = &t.objs[i];
+        if (o->size < 56 || class_of(&t, o) != C_ISO) continue;
+        uint8_t *b = sf_body(&t, o, 56);
+        bool kong = b && get32(b + ISO_TYPE) == FOURCC_KONG;
+        free(b);
+        if (!kong || !(b = sf_body(&t, o, 0))) continue;
+        uint32_t ci = anim_set_at(b, o->size), want = 0;
+        for (size_t k = 0; ci && k < sizeof k_riders / sizeof *k_riders && !want; k++)
+            if (get32(b + ci) == k_riders[k].own) want = k_riders[k].riding;
+        bool have = false;
+        for (int32_t k = 0; want && k < c + m && !have; k++)
+            have = (k < c ? get32(wda + names + 4 * k) : get32(hashes.b + 4 * (k - c))) == want;
+        if (!have) { free(b); continue; }
+        set32(b + ci, want);
+        edit_add(&ed, &t, o, b, o->size);
+        riders++;
+    }
+    // the spike zones: not hurting Rambi with DK on him
+    for (int i = 0; i < t.nobjs; i++) {
+        SfObj *o = &t.objs[i];
+        if (class_of(&t, o) != C_TRIGGER) continue;
+        uint8_t *b = sf_body(&t, o, 0);
+        uint32_t z = b ? spike_zone(b, o->size) : 0;
+        if (!z || get32(b + z) != ZONE_PLAYERS || get32(b + z - ZONE_DETECTION + ZONE_EFFECTS) != ZONE_SPIKES) {
+            free(b);
+            continue;
+        }
+        set32(b + z, ZONE_NOT_RIDING);
+        edit_add(&ed, &t, o, b, o->size);
+        zones++;
+    }
+
+    // the added bytes, after the file's own (each 16-aligned): the copies, then the changed objects
     uint64_t own = t.size - t.data_off, cur = own;
-    int64_t start[TREE_MAX + 3];
-    uint32_t size[TREE_MAX + 3];
-    for (int k = 0; k < R.n + 3; k++) {
-        const uint8_t *b = k < R.n ? body[k] : k == R.n ? nlm.b : k == R.n + 1 ? nwrf.b : nwda.b;
-        uint32_t n = k < R.n ? csize[k] : (uint32_t)(k == R.n ? nlm.n : k == R.n + 1 ? nwrf.n : nwda.n);
+    start = malloc(sizeof *start * (size_t)(R.n + ed.n)), size = malloc(sizeof *size * (size_t)(R.n + ed.n));
+    for (int k = 0; k < R.n + ed.n; k++) {
+        const uint8_t *b = k < R.n ? body[k] : ed.e[k - R.n].b;
+        uint32_t n = k < R.n ? csize[k] : ed.e[k - R.n].n;
         uint64_t s = (cur + 15) & ~15ull;
         put(&data, NULL, s - cur), put(&data, b, n);
         start[k] = (int64_t)s, size[k] = n, cur = s + n;
@@ -795,7 +933,7 @@ static bool build(Laid *L, bool keep) {
     put32(&meta, (uint32_t)(t.nobjs + R.n));
     for (int i = 0; i < t.nobjs; i++) {
         const SfObj *ob = &t.objs[i];
-        int k = ob == olm ? R.n : ob == owrf ? R.n + 1 : ob == owda ? R.n + 2 : -1;
+        int k = ed.of[i] ? R.n + ed.of[i] - 1 : -1;
         put_align(&meta, 4);
         put64(&meta, ob->pid), put64(&meta, k < 0 ? ob->start : start[k]), put32(&meta, k < 0 ? ob->size : size[k]);
         put32(&meta, (uint32_t)ob->type);
@@ -825,10 +963,13 @@ static bool build(Laid *L, bool keep) {
         memcpy(L->head + 0x30, meta.b, meta.n);
         L->tail = data.b, data.b = NULL;
     }
+    if (!keep) g_riders += riders, g_zones += zones;
     ok = true;
 out:
     if (!ok) LOG("[rambi] level%d: no Rambi (%s)\n", L->scene, why);
     for (int i = 0; i < R.n; i++) free(body[i]);
+    for (int i = 0; i < ed.n; i++) free(ed.e[i].b);
+    free(ed.e), free(ed.of), free(start), free(size);
     free(lm), free(wrf), free(wda), free(types.b), free(scripts.b), free(meta.b), free(data.b), free(x.ext.b);
     free(nlm.b), free(nwrf.b), free(nwda.b), free(ptrs.b), free(hashes.b);
     sf_close(&t);
@@ -848,8 +989,10 @@ bool rambi_levels_open(const char *romfs_dir) {
     if (!read_classes(R.data_dir)) { LOG("[rambi] the game's script classes not found\n"); return false; }
     bool ok = rambi_read();
     ext_close();
+    if (ok && R.model >= 0 && silho_sets_read() < 2) LOG("[rambi] 8-4's sets for riding Rambi not found\n");
     if (!ok) { rambi_levels_close(); return false; }
     int skipped = 0;
+    g_riders = g_zones = 0;
     for (int n = 0; n < 128 && g_nlaid < 96; n++) {
         if (!wanted(n)) continue;
         Laid *L = &g_laid[g_nlaid];
@@ -860,8 +1003,8 @@ bool rambi_levels_open(const char *romfs_dir) {
         else skipped++;
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    LOG("[rambi] Always Rambi: laid into %d levels (%d without), %.0f ms\n", g_nlaid, skipped,
-        (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+    LOG("[rambi] Always Rambi: laid into %d levels (%d without), %d Kongs riding, %d spike zones, %.0f ms\n", g_nlaid,
+        skipped, g_riders, g_zones, (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
     return g_nlaid > 0;
 }
 
