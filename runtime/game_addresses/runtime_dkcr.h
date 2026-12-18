@@ -192,6 +192,20 @@ GA_ADDR(GAME_OBJECT_GET_COMPONENT,        0x7005034c80)
 GA_ADDR(GAME_OBJECT_ADD_COMPONENT,        0x700503c110)
 GA_ADDR(CANVAS_GROUP_GET_ALPHA,           0x70054f2c20)
 GA_ADDR(CANVAS_GROUP_SET_ALPHA,           0x70054f2d40)
+// DKCR: Always Rambi (runtime/hle/cheats.c): Globals.g_rambi, the level's only Rambi (an IScriptObject, 0 while there's
+// none); RambiCrate.DieAndDeactivate and mIsAlive; basePlayer.Teleport, IsOnGround, mScriptData, mControllerModule,
+// mMountModule and mAlive; CPlayerModuleMount.MountRider and HasAnyRider
+GA_ADDR(GLOBALS_RAMBI,                    0xd80)
+GA_ADDR(RAMBI_CRATE_DIE,                  0x7002c5bd60)
+GA_ADDR(RAMBI_CRATE_ALIVE,                0x38)
+GA_ADDR(PLAYER_TELEPORT,                  0x7002981220)
+GA_ADDR(PLAYER_IS_ON_GROUND,              0x7002980310)
+GA_ADDR(PLAYER_CONTROLLER,                0x1b8)
+GA_ADDR(PLAYER_MOUNT_MODULE,              0x1c0)
+GA_ADDR(PLAYER_DATA,                      0x40)
+GA_ADDR(PLAYER_ALIVE,                     0x11d)
+GA_ADDR(MOUNT_RIDER,                      0x7002a20d00)
+GA_ADDR(MOUNT_HAS_ANY_RIDER,              0x7002a1c640)
 // DKCR: Unity's AudioManager in the RomFS file Data/globalgamemanagers (runtime/services/fs.c data_patch): the file's
 // size and where the object starts (Unity 6000.0.28 here, 2022.3.42 in 1.0.0; the same 48-byte layout in both:
 // m_DSPBufferSize at +0x14, m_RequestedDSPBufferSize at +0x2c)

@@ -343,6 +343,7 @@ void settings_load(void) {
         else if (!strcmp(key, "cheat_diddy")) g_settings.cheat_diddy = atoi(val) != 0;
         else if (!strcmp(key, "cheat_extras")) g_settings.cheat_extras = atoi(val) != 0;
         else if (!strcmp(key, "cheat_levels")) g_settings.cheat_levels = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_rambi")) g_settings.cheat_rambi = atoi(val) != 0;
         else if (!strcmp(key, "cheat_speed")) {
             int v = atoi(val);
             if (v >= 25 && v <= 400) g_settings.cheat_speed = v;
@@ -565,9 +566,9 @@ void settings_save(void) {
     fprintf(f, "cheat_invincible = %d\ncheat_lives = %d\ncheat_coins = %d\n", s.cheat_invincible,
             s.cheat_lives, s.cheat_coins);
     fprintf(f, "cheat_items = %d\ncheat_crash_guard = %d\ncheat_diddy = %d\ncheat_extras = %d\ncheat_levels = %d\n"
-               "cheat_speed = %d\n",
+               "cheat_rambi = %d\ncheat_speed = %d\n",
             s.cheat_items, s.cheat_crash_guard, s.cheat_diddy, s.cheat_extras,
-            s.cheat_levels, s.cheat_speed);
+            s.cheat_levels, s.cheat_rambi, s.cheat_speed);
     bind_settings_save(f);
 #if PLAT_TOUCH
     if (fclose(f) != 0 || rename(tmp, SETTINGS_FILE) != 0) LOG("[settings] cannot write %s\n", SETTINGS_FILE);
