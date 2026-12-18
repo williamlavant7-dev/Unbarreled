@@ -22,6 +22,8 @@ extern "C" void cheats_draw(float scale) {
     opt_toggle("Infinite crash guard", &g_settings.cheat_crash_guard, false,
                "Mine carts and rockets survive crashes, without buying a crash guard.");
     opt_toggle("Diddy any time", &g_settings.cheat_diddy, false, "The DK Barrel button calls Diddy whenever he's gone.");
+    opt_toggle("Always Rambi", &g_settings.cheat_rambi, false,
+               "In Rambi's levels, DK starts on Rambi and gets him back after a hit.");
     static const int speeds[] = {50, 75, 100, 150, 200};
     static const char *const speed_names[] = {"50%", "75%", "100%", "150%", "200%"};
     int speed = 2;
