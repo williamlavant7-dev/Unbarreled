@@ -61,6 +61,7 @@ enum {
     CID_MESH_RENDERER = 23, CID_SKINNED_MESH_RENDERER = 137, CID_MATERIAL = 21,
 };
 #define FOURCC_KONG 0x4b4f4e47u
+enum { KONG_MIN = 1024 };  // (bytes: the Kongs' script objects are 1348 to 1796)
 // A TriggerProxy: after m_Name, its m_Object (a PPtr) and m_Data (TriggerScriptData: shape_type, player_scalar,
 // force_field, detection_flags, effect_flags, ..., damage_info, a managed reference to a DamageScriptData)
 enum { ZONE_DETECTION = 40, ZONE_EFFECTS = 44, ZONE_DAMAGE = 68 };
@@ -880,14 +881,13 @@ static bool build(Laid *L, bool keep) {
     edit_add(&ed, &t, owda, nwda.b, (uint32_t)nwda.n);
     nlm.b = nwrf.b = nwda.b = NULL;
 
-    // the Kongs: the sets for riding him, where the list has them
+    // the Kongs: the sets for riding him, where the list has them. (A KONG script object is over 1300 bytes, most others
+    // far smaller: only the big ones are read, as every level is made at start.)
     for (int i = 0; i < t.nobjs; i++) {
         SfObj *o = &t.objs[i];
-        if (o->size < 56 || class_of(&t, o) != C_ISO) continue;
-        uint8_t *b = sf_body(&t, o, 56);
-        bool kong = b && get32(b + ISO_TYPE) == FOURCC_KONG;
-        free(b);
-        if (!kong || !(b = sf_body(&t, o, 0))) continue;
+        if (o->size < KONG_MIN || class_of(&t, o) != C_ISO) continue;
+        uint8_t *b = sf_body(&t, o, 0);
+        if (!b || get32(b + ISO_TYPE) != FOURCC_KONG) { free(b); continue; }
         uint32_t ci = anim_set_at(b, o->size), want = 0;
         for (size_t k = 0; ci && k < sizeof k_riders / sizeof *k_riders && !want; k++)
             if (get32(b + ci) == k_riders[k].own) want = k_riders[k].riding;
