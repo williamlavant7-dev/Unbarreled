@@ -68,6 +68,8 @@ HOOKS = {
                            'AudioManager.ISOM_DestroyBeforeFactories, each sound still playing as a scene is unloaded'),
     A.ROOT_MOTION_SITE: (0xf9401e88, (), 'ldr x8, [x20, #0x38]: RootMotionState.Update after UpdateRootMotion, its '
                          'rotation step made a unit quaternion (runtime/hle/hooks.c)'),
+    A.BARREL_GRAB_SITE: ((0x97fffafa, 0x97fffb0a), (), 'bl BarrelCannon.GrabPlayer (1.1.0, 1.0.0): '
+                         'BarrelCannon.CheckForPlayerGrab, skipped for Rambi carrying DK (runtime/hle/cheats.c)'),
 }
 
 

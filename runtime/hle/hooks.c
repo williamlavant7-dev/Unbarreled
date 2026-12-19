@@ -23,6 +23,7 @@
 #include "../rt.h"
 
 void cheats_frame(Cpu *c);  // runtime/hle/cheats.c
+bool cheats_barrel_grab(Cpu *c, uint64_t player);
 void hud_init(void);         // runtime/hle/hud.c
 bool rt_dkcr_aspect_stale(float aspect);  // runtime/nvn/output_scale.c
 
@@ -207,6 +208,7 @@ int rt_hook(Cpu *c, uint64_t site) {
         cheats_frame(c);
         return 0;
     }
+    if (site == GA(BARREL_GRAB_SITE)) return cheats_barrel_grab(c, c->x[1]);  // (1: the grab is skipped)
     if (site == GA(CAMERA_PROJECTION_SITE)) {  // Camera::GetProjectionMatrix
         camera_aspect(c);
         return 0;

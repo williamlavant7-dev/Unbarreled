@@ -22,9 +22,9 @@
 //   riding him, from 1-3's (without those the level stops loading: "Get world GetCharAnimationData is null");
 // - the Kongs' own script objects: their animation sets the ones for riding him, as 1-3's Kongs have (with their own,
 //   DK lies flat on his back or slides off it). The riding sets add to the Kongs' own, which stay in the list;
-// - the level's spike zones: triggers dealing hazard damage to every player, which hurt Rambi too and knock DK off
-//   him. Rambi's own levels' thorns have zones that leave out Rambi with DK on him, and so do these. Zones that kill
-//   are left as they are;
+// - the level's spike zones: triggers dealing hazard damage to every player (or, as 3-5's floor spikes, damage of the
+//   first type, on a flat strip), which hurt Rambi too and knock DK off him. Rambi's own levels' thorns have zones that
+//   leave out Rambi with DK on him, and so do these. Zones that kill are left as they are;
 // - the floor spikes he can break, as in 1-3: an actor drawing them and a zone around them that breaks them when he
 //   runs in. The spikes are the level's static-batched scenery (art with "spike" in its material's name over a flat
 //   spike zone): their slots of the batch move to the actor's model, one copied from 1-3's thorns. The zone (1-3's
@@ -37,7 +37,7 @@
 // The changed objects are written again after the copies; the file's own bytes stay as they are, behind its grown
 // metadata. Only the metadata and the added bytes are kept, for the level being read; they're made again each time
 // another one is. The spikes are made only then (a level's size is set at start, so its room for them is kept: if they
-// don't fit the level gets Rambi without them).
+// don't fit the level gets Rambi without them). Levels with mine carts or rocket barrels get no Rambi.
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
@@ -69,7 +69,7 @@ enum {
     WRF_KEYS = 56,       // WorldResFactory.m_Keys
     TREE_MAX = 256,
     MB_NAME = 28,        // a MonoBehaviour's m_Name (LevelMain's m_WorldID follows it)
-    CID_MESH_RENDERER = 23, CID_SKINNED_MESH_RENDERER = 137, CID_MATERIAL = 21,
+    CID_GAME_OBJECT = 1, CID_TRANSFORM = 4, CID_MESH_RENDERER = 23, CID_SKINNED_MESH_RENDERER = 137, CID_MATERIAL = 21,
 };
 #define FOURCC_KONG 0x4b4f4e47u
 enum { KONG_MIN = 1024 };  // (bytes: the Kongs' script objects are 1348 to 1796)
@@ -77,7 +77,7 @@ enum { KONG_MIN = 1024 };  // (bytes: the Kongs' script objects are 1348 to 1796
 // force_field, detection_flags, effect_flags, ..., damage_info, a managed reference to a DamageScriptData)
 enum { ZONE_DETECTION = 40, ZONE_EFFECTS = 44, ZONE_DAMAGE = 68 };
 enum {
-    DAMAGE_HAZARD = 2,           // NDamageType.EDamageType kDamageType_Hazard
+    DAMAGE_AI = 0, DAMAGE_HAZARD = 2,  // NDamageType.EDamageType kDamageType_Ai, kDamageType_Hazard
     ZONE_PLAYERS = 0x1,          // Trigger.DetectionFlags: every player (Rambi too)
     ZONE_NOT_RIDING = 0x40000,   // players, but not Rambi with DK on him (1-3's, 3-6's and 6-5's thorns)
     ZONE_SPIKES = 0x80,          // the effect flags of 1-3's thorn zones and of most spike zones (others can kill)
@@ -390,8 +390,24 @@ static uint32_t anim_set_at(const uint8_t *b, uint32_t n) {
     return 0;
 }
 
-// A spike zone (a TriggerProxy whose damage is kDamageType_Hazard): where its detection flags are, or 0
-static uint32_t spike_zone(const uint8_t *b, uint32_t n) {
+// A spike zone: a TriggerProxy whose damage is kDamageType_Hazard, or of the first type (kDamageType_Ai) with damage
+// and a flat floor strip (3-5's and 2-1's floor spikes; the type's other zones that hurt are square: spiked things
+// that move). Where its detection flags are, or 0.
+static bool flat_zone(const Sf *f, const uint8_t *b) {
+    const SfObj *g = sf_find(f, get64(b + 4)), *tr = NULL;  // (its m_GameObject, the GameObject's Transform)
+    uint8_t *gb = g && sf_cid(f, g) == CID_GAME_OBJECT && g->size >= 4 ? sf_body(f, g, 0) : NULL;
+    for (uint32_t k = 0, n = gb ? get32(gb) : 0; k < n && 16 + 12ull * k <= g->size && !tr; k++) {
+        const SfObj *c = get32(gb + 4 + 12 * k) ? NULL : sf_find(f, get64(gb + 8 + 12 * k));
+        if (c && sf_cid(f, c) == CID_TRANSFORM && c->size >= 52) tr = c;
+    }
+    free(gb);
+    uint8_t *tb = tr ? sf_body(f, tr, 52) : NULL;
+    float sc[2] = {0, 0};
+    if (tb) memcpy(sc, tb + 40, 8);  // (its local scale: the zone's size)
+    free(tb);
+    return fabsf(sc[0]) >= 2 * fabsf(sc[1]) && sc[1] != 0;
+}
+static uint32_t spike_zone(const Sf *f, const uint8_t *b, uint32_t n) {
     Rd r = {b, n, MB_NAME, false};
     uint32_t l;
     rd_str(&r, &l);
@@ -402,8 +418,9 @@ static uint32_t spike_zone(const uint8_t *b, uint32_t n) {
         if (get64(b + o) != rid || get32(b + o + 8) != 16 || memcmp(b + o + 12, "DamageScriptData", 16)) continue;
         Rd d = {b, n, o + 8, false};
         rd_str(&d, &l), rd_str(&d, &l), rd_str(&d, &l);
-        uint32_t type = rd32(&d);  // (mDI_DamageType)
-        return !d.bad && type == DAMAGE_HAZARD ? base + ZONE_DETECTION : 0;
+        uint32_t type = rd32(&d), dmg = rd32(&d);  // (mDI_DamageType, mDI_Damage: a float)
+        bool hurts = !d.bad && (type == DAMAGE_HAZARD || (type == DAMAGE_AI && dmg && !(dmg >> 31) && flat_zone(f, b)));
+        return hurts ? base + ZONE_DETECTION : 0;
     }
     return 0;
 }
@@ -695,7 +712,7 @@ enum {
     ISO_INDEX = 48, ISO_GROUP = 56,  // a script object's place among its type's, and its LevelMain group's size
     SPIKE_LAYER = 3,                 // (1-3's thorns' and zones')
     SPIKE_IDS = 0x0800e000,          // the copies' editor ids: from here up, ones the level doesn't use
-    CID_GAME_OBJECT = 1, CID_TRANSFORM = 4, CID_MESH_FILTER = 33, CID_MESH = 43,
+    CID_MESH_FILTER = 33, CID_MESH = 43,
     TPL_MAX = 16, ZONES_MAX = 1024, SLOTS_MAX = 512, PITS_MAX = 64, PIT_ZONES = 16, PIT_RENDERERS = 32,
     META_ROOM = 16 << 10, TAIL_ROOM = 384 << 10,  // room for them, left as the levels are made at start
 };
@@ -873,7 +890,10 @@ static bool thorn_model(void) {
 // LevelMain's lists: its layers of groups (each a count, then the objects), the factories ({type, count, hash}) and
 // the object count. fac: each of these types' count's place (0: none)
 static const char *const k_fac_types[5] = {"KONG", "ACTR", "TRGR", "EFCT", "GENR"};
-typedef struct { int32_t nl, nf, all; uint32_t cnt_at[256], end_at[256], nf_at, fac[5], all_at; } LmAt;
+// (rides: the level has mine carts or rocket barrels, which DK gets into on his own: on Rambi he can't, and DK
+// landing on the ground as such a level starts would wake Rambi under him, the cart or rocket leaving without him)
+static const char *const k_ride_types[3] = {"CART", "RBRL", "VRBR"};
+typedef struct { int32_t nl, nf, all; uint32_t cnt_at[256], end_at[256], nf_at, fac[5], all_at; bool rides; } LmAt;
 static bool lm_read(const uint8_t *lm, uint32_t lmn, LmAt *a) {
     memset(a, 0, sizeof *a);
     Rd r = {lm, lmn, (uint32_t)GA(LEVEL_MAIN_LAYERS), false};
@@ -897,6 +917,7 @@ static bool lm_read(const uint8_t *lm, uint32_t lmn, LmAt *a) {
         rd_need(&r, 12);
         for (int f = 0; f < 5 && !r.bad; f++)
             if (get32(lm + r.o) == FOURCC(k_fac_types[f])) a->fac[f] = (uint32_t)r.o + 4;
+        for (int f = 0; f < 3 && !r.bad; f++) a->rides |= get32(lm + r.o) == FOURCC(k_ride_types[f]) && get32(lm + r.o + 4);
         rd_skip(&r, 12);
     }
     a->all_at = (uint32_t)r.o;
@@ -1458,8 +1479,10 @@ static void spikes(Lay *y, const uint8_t *keys, int32_t nkeys) {
             const SfObj *mat = mf_ ? sf_find(mf_, get64(b + list + 8 + 12 * k)) : NULL;
             if (!mat || sf_cid(mf_, mat) != CID_MATERIAL || !obj_name(mf_, mat, name, sizeof name) || !ci_has(name, "spike"))
                 continue;
+            // (a spike block, solid, or the stone a strip of spikes sits on, as 3-5's spikestone and spikeblock: left
+            // as they are. A zone with only those over it has too little art to break.)
+            if (ci_has(name, "block") || ci_has(name, "stone")) continue;
             for (int j = 1; j < no; j++) z[zone_up(z, over[j])].up = zone_up(z, over[0]);
-            if (ci_has(name, "block")) { z[over[0]].bad = true; continue; }  // (solid)
             sl[nslots].r = o, sl[nslots].list = list, sl[nslots].first = first, sl[nslots].c = c, sl[nslots].k = k;
             sl[nslots].zone = over[0];
             memcpy(sl[nslots++].box, box, 24);
@@ -1677,6 +1700,7 @@ static int build(Laid *L, bool keep, bool spiked) {
     uint32_t lmn = olm->size;
     LmAt la;
     if (!lm_read(lm, lmn, &la)) { why = "LevelMain's lists"; goto out; }
+    if (la.rides) { why = "mine carts or rocket barrels"; goto out; }
 
     // WorldResFactory's id -> object map
     uint32_t wn = owrf->size;
@@ -1730,7 +1754,7 @@ static int build(Laid *L, bool keep, bool spiked) {
         SfObj *o = &t.objs[i];
         if (class_of(&t, o) != C_TRIGGER) continue;
         uint8_t *b = sf_body(&t, o, 0);
-        uint32_t z = b ? spike_zone(b, o->size) : 0;
+        uint32_t z = b ? spike_zone(&t, b, o->size) : 0;
         bool spiky = z && get32(b + z) == ZONE_PLAYERS && get32(b + z - ZONE_DETECTION + ZONE_EFFECTS) == ZONE_SPIKES;
         if (z && y.nzones < ZONES_MAX) {  // (every hazard: art over one that isn't a spike zone doesn't break)
             const uint8_t *so = b + z - ZONE_DETECTION;  // (its m_Object: its script object)

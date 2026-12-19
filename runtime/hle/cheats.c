@@ -352,7 +352,7 @@ static void finish_world_switch(Cpu *c) {
 // brought back after a lost life either, until DK breaks a crate himself.
 // (basePlayer.mScriptData: the character type, 3 for Rambi; an IScriptObject frame: its translation;
 // CPlayerController.mRambiController and CRambiController.mShouldFlee, the same on 1.0.0 and 1.1.0)
-enum { PLAYER_DATA_TYPE = 0x18, CHARACTER_DK = 1, FRAME_TRANSLATION = 0x24, CONTROLLER_RAMBI = 0x78, RAMBI_FLEE = 0x30 };
+enum { PLAYER_DATA_TYPE = 0x18, CHARACTER_DK = 1, CHARACTER_RAMBI = 3, FRAME_TRANSLATION = 0x24, CONTROLLER_RAMBI = 0x78, RAMBI_FLEE = 0x30 };
 #define MESSAGE_ACTIVATE 0x41435456u  // ACTV
 #define RAMBI_FAR 16.0f               // (in the level's units: DK is about 1.5 high, the screen about 25 wide)
 
@@ -371,6 +371,38 @@ static uint64_t call_game_x4(Cpu *c, uint64_t fn, uint64_t x0, uint64_t x1, uint
     uint64_t r = call_game_x(c, fn, x0, x1, x2);
     c->x[3] = was;
     return r;
+}
+
+// DK: the player of character type 1 (Diddy on his back is a player of his own, and so is Rambi); his IScriptObject
+// in *iso
+static uint64_t find_dk(uint64_t statics, uint64_t *iso) {
+    uint64_t players = rd64(statics + GA(GLOBALS_PLAYERS));
+    int32_t np = players ? *(volatile int32_t *)(uintptr_t)(players + 0x18) : 0;
+    *iso = 0;
+    for (int32_t i = 0; i < np && i < 8; i++) {
+        uint64_t o = list_item(players, i), h = o ? rd64(o + GA(SCRIPT_OBJECT_HANDLER)) : 0;
+        uint64_t data = h ? rd64(h + GA(PLAYER_DATA)) : 0;
+        if (data && *(volatile int32_t *)(uintptr_t)(data + PLAYER_DATA_TYPE) == CHARACTER_DK) return *iso = o, h;
+    }
+    return 0;
+}
+
+// A barrel cannon about to take Rambi with DK on him (BarrelCannon.CheckForPlayerGrab, runtime/hle/hooks.c) takes DK
+// alone: DK is taken off him (the game's own dismount, as with the grab button) and the grab skipped, and the barrel
+// takes DK and Diddy the next frame. Barrels aim their shots for a Kong: with Rambi in them the shot fell short (1-1's
+// barrel after the DK pad and its row of barrels sent them round and round, 2-1's to the background never fired, 1-3's
+// sent them off the top of the screen). Rambi waits, and is put back under DK once DK lands far from him.
+bool cheats_barrel_grab(Cpu *c, uint64_t player) {
+    uint64_t statics = g_settings.cheat_rambi ? class_statics(GA(GLOBALS_CLASS_SLOT)) : 0, dk_iso;
+    uint64_t dk = statics && player ? find_dk(statics, &dk_iso) : 0;
+    uint64_t data = dk ? rd64(player + GA(PLAYER_DATA)) : 0;
+    if (!data || *(volatile int32_t *)(uintptr_t)(data + PLAYER_DATA_TYPE) != CHARACTER_RAMBI ||
+        call_game_x(c, GA(PLAYER_GET_MASTER), dk, 0, 0) != player)
+        return false;
+    call_game_x(c, GA(PLAYER_FORCE_DISMOUNT), dk, 0, 0);
+    float *at = (float *)(uintptr_t)(dk_iso + GA(SCRIPT_OBJECT_FRAME) + FRAME_TRANSLATION);
+    LOG("[cheats] Always Rambi: DK got off for a barrel at %.1f %.1f\n", at[0], at[1]);
+    return true;
 }
 
 static void always_rambi(Cpu *c, uint64_t statics, bool start) {
@@ -395,14 +427,7 @@ static void always_rambi(Cpu *c, uint64_t statics, bool start) {
     } else if (still < 1000) {
         still++;
     }
-    // DK: the player of character type 1 (Diddy on his back is a player of his own, and so is Rambi)
-    uint64_t players = rd64(statics + GA(GLOBALS_PLAYERS)), dk_iso = 0, dk = 0;
-    int32_t np = players ? *(volatile int32_t *)(uintptr_t)(players + 0x18) : 0;
-    for (int32_t i = 0; i < np && i < 8 && !dk; i++) {
-        uint64_t iso = list_item(players, i), h = iso ? rd64(iso + GA(SCRIPT_OBJECT_HANDLER)) : 0;
-        uint64_t data = h ? rd64(h + GA(PLAYER_DATA)) : 0;
-        if (data && *(volatile int32_t *)(uintptr_t)(data + PLAYER_DATA_TYPE) == CHARACTER_DK) dk_iso = iso, dk = h;
-    }
+    uint64_t dk_iso, dk = find_dk(statics, &dk_iso);
     bool alive = dk && rd8(dk + GA(PLAYER_ALIVE));
     if (alive && !dk_was_alive) want = !taken;
     dk_was_alive = alive;
