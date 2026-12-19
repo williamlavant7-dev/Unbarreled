@@ -186,6 +186,9 @@ GA_ADDR(SOUND_RELEASE_SITE,               0x7002d257c8)
 // its rotation step is made a unit quaternion before it is handed out (#66; tools/patches_dkcr.py HOOKS,
 // runtime/hle/hooks.c)
 GA_ADDR(ROOT_MOTION_SITE,                 0x7002b2766c)
+// DKCR: Always Rambi: dk3ds BarrelCannon.CheckForPlayerGrab calling GrabPlayer(x1 the player): a barrel about to take
+// Rambi with DK on him takes DK alone (runtime/hle/cheats.c; tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
+GA_ADDR(BARREL_GRAB_SITE,                 0x70027fa518)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s (_4: 1.0.0 only - 1.1.0 divides by 60.0 there instead, FRAME_HZ_SITE), _14 and _15 1/30 s
 // (the game's 30 Hz mode), _16.._26 1.7/60 s (1.1.0's Turbo mode)
