@@ -29,7 +29,11 @@
 //   runs in. The spikes are the level's static-batched scenery (art with "spike" in its material's name over a flat
 //   spike zone): their slots of the batch move to the actor's model, one copied from 1-3's thorns. The zone (1-3's
 //   too) turns off the actor and the spike zones under it. Spike zones another object turns on or off (moving or
-//   timed spikes) and art that doesn't cover them are left alone, and most levels have none he can break.
+//   timed spikes) and art that doesn't cover them are left alone, and most levels have none he can break;
+// - 1-3's break effect for those spikes: its effect proxy (EFCT, a pool of copies) and the generator the actor's death
+//   starts (GENR, without 1-3's sound: it crashes outside 1-3), and the particle emitters the effect draws added to the
+//   level's own particle table and pool (in its sharedassetsN.assets: the WorldDataAsset's links moved to the copies
+//   laid into the level). The level's asset file gets 1-3's file in its list where it's missing (build_assets).
 // The changed objects are written again after the copies; the file's own bytes stay as they are, behind its grown
 // metadata. Only the metadata and the added bytes are kept, for the level being read; they're made again each time
 // another one is. The spikes are made only then (a level's size is set at start, so its room for them is kept: if they
@@ -693,7 +697,7 @@ enum {
     SPIKE_IDS = 0x0800e000,          // the copies' editor ids: from here up, ones the level doesn't use
     CID_GAME_OBJECT = 1, CID_TRANSFORM = 4, CID_MESH_FILTER = 33, CID_MESH = 43,
     TPL_MAX = 16, ZONES_MAX = 1024, SLOTS_MAX = 512, PITS_MAX = 64, PIT_ZONES = 16, PIT_RENDERERS = 32,
-    META_ROOM = 16 << 10, TAIL_ROOM = 128 << 10,  // room for them, left as the levels are made at start
+    META_ROOM = 16 << 10, TAIL_ROOM = 384 << 10,  // room for them, left as the levels are made at start
 };
 #define FOURCC(s) ((uint32_t)(s)[0] << 24 | (uint32_t)(s)[1] << 16 | (uint32_t)(s)[2] << 8 | (uint32_t)(s)[3])
 static const float k_pad[3] = {0.4f, 0.5f, 0.0f};  // the break zone over the spike zone (1-3's: 2 x 1.5 over 1.6 x 1)
@@ -710,12 +714,34 @@ typedef struct {
     int nlinks, nids;
     uint32_t id_at[8], frame[2], scale[2];  // in the script object: its id; its own frame's position and scale (0: none)
 } Tpl;
+// 1-3's thorns, dying, have a generator (GENR) make their shatter effect (an EFCT: 37 deleted copies, a pool it takes
+// one from). Its particles are emitters of the level's particle table (the WorldDataAsset's SceneParticlesAsset, in
+// the level's sharedassets file, its pool counts next to it), and the levels other than 1-3 and 3-8 lack them: a
+// level with spikes he breaks gets copies of the two with 1-3's emitters for it (and their children) added, its
+// WorldDataAsset pointing at those. Not the generator's sound: in other levels AudioEffect::Play3D faults on 1-3's.
+// (PD_MAX: the most in an EmitterData's lists: 1.0.0's 9-1 has an EmitterQueue of 98)
+enum { EFCT_ID = 0x08000049, GENR_ID = 0x0800004a, FX_POOL = 4, FX_WANT = 32, PD_MAX = 1024 };
+typedef struct {
+    uint8_t *b;        // (malloc'd)
+    uint32_t n, head;  // its size; its lists' start (after m_Name)
+    uint32_t list[3];  // each one's count's place: resources, emitters, their data (a pool's: its counts in list[0])
+    int32_t type;
+    const Sf *file;    // its file (its links' files: by their index in its list, 0 for self, the file itself)
+    const char *self;
+} PTab;
 static struct {
     bool ok;
-    Tpl thorn, brk;
+    Tpl thorn, brk, efct, genr;
     int model, kids;                     // the thorn's mrModelObject, and the Transform its mesh hung from
     uint32_t list, kid, sphere, ext[3];  // their m_Renderers and child (counts, of 1), the model's bounding sphere
                                          // (radius, centre) and extents (min, max on each axis)
+    struct {
+        bool ok;
+        PTab tab, pool;  // 1-3's particle table and pool counts
+        Sf sf;           // their file (its list of files)
+        uint32_t want[FX_WANT], hash[2];  // the effect's emitters and their children; the EFCT and GENR factories'
+        int nwant;
+    } fx;
 } K;
 
 static void qmul(const float a[4], const float b[4], float out[4]) {
@@ -737,8 +763,9 @@ static bool ci_has(const char *s, const char *w) {  // w (lower case) in s, case
     return false;
 }
 
-// 1-3's tree of the script object iso (the thorn's without its mesh: the GameObject with a MeshRenderer)
-static bool tpl_read(Tpl *p, const SfObj *iso, uint32_t id, bool thorn) {
+// 1-3's tree of the script object iso (the thorn's without its mesh: the GameObject with a MeshRenderer). framed: its
+// copies are put somewhere (its frame found)
+static bool tpl_read(Tpl *p, const SfObj *iso, uint32_t id, bool thorn, bool framed) {
     Sf *f = &R.src;
     int64_t all[TREE_MAX], mesh_go = 0, gone[8];
     int ngone = 0;
@@ -818,7 +845,8 @@ static bool tpl_read(Tpl *p, const SfObj *iso, uint32_t id, bool thorn) {
     float q[4];
     memcpy(q, rt + 12, 16);  // (not turned: its frame's rotation stays as it is)
     int32_t nc = (int32_t)get32(ib + ISO_CONNECTIONS);
-    return nf == 2 && p->nids && fabsf(q[3]) > 0.9999f && nc >= 0 && ISO_CONNECTIONS + 4 + (uint64_t)CONNECTION * nc <= in;
+    return (!framed || (nf == 2 && fabsf(q[3]) > 0.9999f)) && p->nids && nc >= 0 &&
+           ISO_CONNECTIONS + 4 + (uint64_t)CONNECTION * nc <= in;
 }
 
 // The thorn's model: its bounding sphere and extents (ModelExtents/bound references: the sphere is before them)
@@ -842,8 +870,165 @@ static bool thorn_model(void) {
     return ne == 3 && K.sphere > K.list && radius > 0 && radius < 100;
 }
 
+// LevelMain's lists: its layers of groups (each a count, then the objects), the factories ({type, count, hash}) and
+// the object count. fac: each of these types' count's place (0: none)
+static const char *const k_fac_types[5] = {"KONG", "ACTR", "TRGR", "EFCT", "GENR"};
+typedef struct { int32_t nl, nf, all; uint32_t cnt_at[256], end_at[256], nf_at, fac[5], all_at; } LmAt;
+static bool lm_read(const uint8_t *lm, uint32_t lmn, LmAt *a) {
+    memset(a, 0, sizeof *a);
+    Rd r = {lm, lmn, (uint32_t)GA(LEVEL_MAIN_LAYERS), false};
+    a->nl = (int32_t)rd32(&r);
+    if (a->nl < 1 || a->nl > 256) r.bad = true;
+    for (int32_t l = 0; l < a->nl && !r.bad; l++) {
+        a->cnt_at[l] = (uint32_t)r.o;
+        int32_t ng = (int32_t)rd32(&r);
+        if (ng < 0 || ng > 1000000) r.bad = true;
+        for (int32_t g = 0; g < ng && !r.bad; g++) {
+            int32_t c = (int32_t)rd32(&r);
+            if (c < 0 || c > 1000000) r.bad = true;
+            else rd_skip(&r, 12ull * c);
+        }
+        a->end_at[l] = (uint32_t)r.o;
+    }
+    a->nf_at = (uint32_t)r.o;
+    a->nf = (int32_t)rd32(&r);
+    if (a->nf < 1 || a->nf > 10000) r.bad = true;
+    for (int32_t k = 0; k < a->nf && !r.bad; k++) {
+        rd_need(&r, 12);
+        for (int f = 0; f < 5 && !r.bad; f++)
+            if (get32(lm + r.o) == FOURCC(k_fac_types[f])) a->fac[f] = (uint32_t)r.o + 4;
+        rd_skip(&r, 12);
+    }
+    a->all_at = (uint32_t)r.o;
+    a->all = (int32_t)rd32(&r);
+    return !r.bad && a->fac[0] && a->all >= 1;
+}
+
+// An EmitterData at o: 84 bytes, ChildData, HasAdditionalChildren, AdditionalChildData, ParticleType, then its
+// EmitterController and EmitterQueue (links). Its size (0: not one), its links' places and its children's ids
+static uint32_t pdata(const uint8_t *b, uint32_t n, uint32_t o, uint32_t *ptr, int *np, uint32_t kids[128], int *nk) {
+    uint64_t p = (uint64_t)o + 84;
+    *np = *nk = 0;
+    for (int k = 0; k < 2; k++) {  // (each list, then a 4-byte field)
+        uint32_t c = p + 4 <= n ? get32(b + p) : UINT32_MAX;
+        if (c > PD_MAX || p + 8 + 4ull * c > n) return 0;
+        for (uint32_t i = 0; i < c && *nk < 128; i++) kids[(*nk)++] = get32(b + p + 4 + 4 * i);
+        p += 8 + 4ull * c;
+    }
+    uint32_t c = p + 16 <= n ? get32(b + p + 12) : UINT32_MAX;
+    if (c > PD_MAX || p + 16 + 12ull * c > n) return 0;
+    ptr[(*np)++] = (uint32_t)p;
+    for (uint32_t i = 0; i < c; i++) ptr[(*np)++] = (uint32_t)(p + 16 + 12 * i);
+    return (uint32_t)(p + 16 + 12ull * c - o);
+}
+// A dictionary at p (its keys, then its values: kind 0 ints, 1 links, 2 EmitterDatas): where its value i is (its size
+// in len; i its count: its end). 0: not one
+static uint32_t pmap(const uint8_t *b, uint32_t n, uint32_t p, int kind, uint32_t i, uint32_t *len) {
+    uint32_t c = p + 4 <= n ? get32(b + p) : UINT32_MAX, ptr[PD_MAX + 1], kids[128];
+    uint64_t v = p + 4 + 4ull * c;
+    int np, nk;
+    if (c > 100000 || i > c || v + 4 > n || get32(b + v) != c) return 0;
+    v += 4;
+    for (uint32_t k = 0; k <= i; k++) {
+        uint32_t l = k == c ? 0 : kind == 2 ? pdata(b, n, (uint32_t)v, ptr, &np, kids, &nk) : kind ? 12 : 4;
+        if (k < c && (!l || v + l > n)) return 0;
+        if (k == i) return *len = l, (uint32_t)v;
+        v += l;
+    }
+    return 0;
+}
+static bool keys_have(const uint8_t *b, uint32_t at, uint32_t key) {
+    for (uint32_t i = 0, c = get32(b + at); i < c; i++)
+        if (get32(b + at + 4 + 4 * i) == key) return true;
+    return false;
+}
+static int key_index(const uint8_t *b, uint32_t at, uint32_t key) {
+    for (uint32_t i = 0, c = get32(b + at); i < c; i++)
+        if (get32(b + at + 4 + 4 * i) == key) return (int)i;
+    return -1;
+}
+// A particle table (pool: its pool counts) read: its lists' places
+static bool ptab_read(PTab *t, bool pool) {
+    uint32_t l, nl = t->b && t->n >= MB_NAME + 4 ? get32(t->b + MB_NAME) : UINT32_MAX;
+    if (nl > t->n) return false;
+    t->head = MB_NAME + 4 + ((nl + 3) & ~3u);
+    if (pool) return t->list[0] = t->head, pmap(t->b, t->n, t->head, 0, get32(t->b + t->head), &l) == t->n;
+    for (int old = 0; old < 2; old++) {  // (1.1.0's: resources, emitters, data; 1.0.0's: emitters, data, resources)
+        uint32_t p = t->head;
+        for (int f = 0; f < 3 && p; f++) {
+            int what = old ? (f + 1) % 3 : f;
+            uint32_t c = p + 4 <= t->n ? get32(t->b + p) : UINT32_MAX;
+            t->list[what] = p;
+            if (what) p = c > 100000 ? 0 : pmap(t->b, t->n, p, what, c, &l);
+            else p = c <= (t->n - p - 4) / 4 ? p + 4 + 4 * c : 0;
+        }
+        if (p == t->n) return true;
+    }
+    return false;
+}
+// The level's particle table and pool counts, from its WorldDataAsset w (the four links after its sounds' link,
+// one file's): read, and where its link to the table is. false: not found
+static bool fx_find(const Sf *f, const uint8_t *w, uint32_t n, PTab *t, PTab *pool, uint32_t *at) {
+    for (uint32_t o = 0; o + 60 <= n; o += 4) {
+        int32_t fi = (int32_t)get32(w + o);
+        bool run = fi >= 1 && fi <= f->next;
+        for (int k = 0; k < 5 && run; k++) run = (int32_t)get32(w + o + 12 * k) == fi && get64(w + o + 12 * k + 4) > 0;
+        Sf *g = run ? ext_file(f->ext[fi - 1].name) : NULL;
+        const SfObj *a = g ? sf_find(g, get64(w + o + 40)) : NULL, *b = g ? sf_find(g, get64(w + o + 52)) : NULL;
+        if (!a || !b || sf_cid(g, a) != 114 || sf_cid(g, b) != 114 || a->size > (4u << 20) || b->size > (1u << 20)) continue;
+        *t = (PTab){sf_body(g, a, 0), a->size, .type = a->type, .file = g, .self = f->ext[fi - 1].name};
+        *pool = (PTab){sf_body(g, b, 0), b->size, .type = b->type, .file = g, .self = f->ext[fi - 1].name};
+        if (ptab_read(t, false) && ptab_read(pool, true)) return *at = o + 36, true;
+        free(t->b), free(pool->b);
+        t->b = pool->b = NULL;
+    }
+    return false;
+}
+// 1-3's effect: its templates, the emitters it draws (ids in its objects that are the table's) and their children
+static void fx_read(const SfObj *efct, const SfObj *genr) {
+    if (!efct || !genr || !tpl_read(&K.efct, efct, EFCT_ID, false, false) || !tpl_read(&K.genr, genr, GENR_ID, false, false))
+        return;
+    SfObj *ow = find_class(&R.src, C_WORLD_DATA), *olm = find_class(&R.src, C_LEVEL_MAIN);
+    uint8_t *w = ow ? sf_body(&R.src, ow, 0) : NULL, *lm = olm ? sf_body(&R.src, olm, 0) : NULL;
+    uint32_t at, l, ptr[PD_MAX + 1], kids[128];
+    int np, nk;
+    LmAt la;
+    char path[1300];
+    if (w && lm && lm_read(lm, olm->size, &la) && la.fac[3] && la.fac[4] &&
+        fx_find(&R.src, w, ow->size, &K.fx.tab, &K.fx.pool, &at)) {
+        K.fx.hash[0] = get32(lm + la.fac[3] + 4), K.fx.hash[1] = get32(lm + la.fac[4] + 4);
+        snprintf(path, sizeof path, "%s/%s", R.data_dir, K.fx.tab.self);
+        if (sf_open(&K.fx.sf, path)) K.fx.tab.file = K.fx.pool.file = &K.fx.sf;
+        else K.fx.tab.file = K.fx.pool.file = NULL;
+        const PTab *t = &K.fx.tab;
+        uint32_t dk = t->list[2], nd = get32(t->b + dk);
+        for (uint32_t i = 0; i < nd && K.fx.nwant < FX_WANT; i++) {
+            uint32_t key = get32(t->b + dk + 4 + 4 * i);
+            bool in = false;
+            for (int j = 0; j < K.efct.n && !in; j++)
+                for (uint32_t o = 0; o + 4 <= K.efct.size[j] && !in; o += 4) in = get32(K.efct.body[j] + o) == key;
+            if (in) K.fx.want[K.fx.nwant++] = key;
+        }
+        bool roots = K.fx.nwant > 0;
+        for (int k = 0; k < K.fx.nwant; k++) {
+            int i = key_index(t->b, dk, K.fx.want[k]);
+            uint32_t v = i < 0 ? 0 : pmap(t->b, t->n, dk, 2, (uint32_t)i, &l);
+            if (!v) { roots = false; break; }
+            pdata(t->b, t->n, v, ptr, &np, kids, &nk);
+            for (int c = 0; c < nk; c++) {
+                bool have = !keys_have(t->b, dk, kids[c]);  // (one it hasn't: left out)
+                for (int j = 0; j < K.fx.nwant && !have; j++) have = K.fx.want[j] == kids[c];
+                if (!have && K.fx.nwant < FX_WANT) K.fx.want[K.fx.nwant++] = kids[c];
+            }
+        }
+        K.fx.ok = roots && K.fx.tab.file;
+    }
+    free(w), free(lm);
+    if (!K.fx.ok) LOG("[rambi] 1-3's break effect not found: spikes break without it\n");
+}
+
 static void thorns_read(void) {
-    SfObj *iso[2] = {0};
+    SfObj *iso[4] = {0};
     for (int i = 0; i < R.src.nobjs; i++) {
         SfObj *o = &R.src.objs[i];
         if (o->size < 56 || class_of(&R.src, o) != C_ISO) continue;
@@ -852,14 +1037,21 @@ static void thorns_read(void) {
         free(b);
         if (id == THORN_ID) iso[0] = o;
         if (id == BREAK_ID) iso[1] = o;
+        if (id == EFCT_ID) iso[2] = o;
+        if (id == GENR_ID) iso[3] = o;
     }
-    K.ok = iso[0] && iso[1] && tpl_read(&K.thorn, iso[0], THORN_ID, true) && thorn_model() &&
-           tpl_read(&K.brk, iso[1], BREAK_ID, false) && K.brk.scale[0] && K.brk.scale[1];
+    K.ok = iso[0] && iso[1] && tpl_read(&K.thorn, iso[0], THORN_ID, true, true) && thorn_model() &&
+           tpl_read(&K.brk, iso[1], BREAK_ID, false, true) && K.brk.scale[0] && K.brk.scale[1];
     if (!K.ok) LOG("[rambi] 1-3's thorns not found: no spikes break\n");
+    else fx_read(iso[2], iso[3]);
 }
 static void thorns_free(void) {
     for (int i = 0; i < K.thorn.n; i++) free(K.thorn.body[i]);
     for (int i = 0; i < K.brk.n; i++) free(K.brk.body[i]);
+    for (int i = 0; i < K.efct.n; i++) free(K.efct.body[i]);
+    for (int i = 0; i < K.genr.n; i++) free(K.genr.body[i]);
+    free(K.fx.tab.b), free(K.fx.pool.b);
+    if (K.fx.tab.file == &K.fx.sf) sf_close(&K.fx.sf);
     memset(&K, 0, sizeof K);
 }
 
@@ -872,8 +1064,11 @@ typedef struct {
     uint64_t tail_max;
     uint8_t *head, *tail;  // (NULL while not made)
     uint64_t used;
+    bool assets;  // the level's own asset file (build_assets)
+    bool spiked;  // (a level with spike zones where the spikes he breaks are looked for as it's read)
 } Laid;
-static Laid g_laid[96];
+enum { LAID_MAX = 192 };  // (the levels, and their asset files)
+static Laid g_laid[LAID_MAX];
 static int g_nlaid;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -881,14 +1076,14 @@ typedef struct {
     Sf *t;
     Buf ext;  // externals added to the level's (their raw bytes), count in nadded
     int nadded;
-    const char *added[64];
+    char added[64][96];  // (their names: some from files closed before the level is written)
 } Exts;
 static int ext_index(Exts *x, const char *name, bool add) {  // the file's 1-based index in the level's list
     int i = sf_ext(x->t, name, x->t->next);
     if (i) return i;
     for (int k = 0; k < x->nadded; k++)
         if (!strcmp(x->added[k], name)) return x->t->next + k + 1;
-    if (!add || x->nadded == 64) return 0;
+    if (!add || x->nadded == 64 || strlen(name) >= sizeof x->added[0]) return 0;
     int s = sf_ext(&R.src, name, R.src.next);
     if (s) {
         put(&x->ext, R.src.meta + R.src.ext[s - 1].at, R.src.ext[s - 1].len);
@@ -896,7 +1091,7 @@ static int ext_index(Exts *x, const char *name, bool add) {  // the file's 1-bas
         static const uint8_t none[1 + 16 + 4];
         put(&x->ext, none, sizeof none), put(&x->ext, name, strlen(name) + 1);
     }
-    x->added[x->nadded++] = name;
+    strcpy(x->added[x->nadded++], name);
     return x->t->next + x->nadded;
 }
 
@@ -909,13 +1104,13 @@ typedef struct {
     int ntypes, nscripts, nadd;
     int32_t add_cid[TREE_MAX], add_sti[TREE_MAX];
 } Types;
-static int map_type(Types *ty, int32_t src) {  // -1: a script's file missing
-    const SfType *st = &R.src.types[src];
+static int map_type(Types *ty, const Sf *f, int32_t src) {  // (f: 1-3's or another file) -1: a script's file missing
+    const SfType *st = &f->types[src];
     const Sf *t = ty->t;
     int k = -1;  // (a MonoBehaviour's script, in the level's list)
     if (st->cid == 114) {
-        const SfScript *ss = &R.src.scripts[st->sti];
-        int fi = ext_index(ty->x, ss->file > 0 ? R.src.ext[ss->file - 1].name : "", true);
+        const SfScript *ss = &f->scripts[st->sti];
+        int fi = ext_index(ty->x, ss->file > 0 ? f->ext[ss->file - 1].name : "", true);
         if (!fi) return -1;
         for (int s = 0; s < t->nscripts && k < 0; s++)
             if (t->scripts[s].lid == ss->lid && t->scripts[s].file == fi) k = s;
@@ -929,7 +1124,7 @@ static int map_type(Types *ty, int32_t src) {  // -1: a script's file missing
         if (ty->add_cid[s] == st->cid && (st->cid != 114 || ty->add_sti[s] == k)) return t->ntypes + s;
     if (ty->nadd == TREE_MAX) return -1;
     size_t at = ty->types.n;
-    put(&ty->types, R.src.meta + st->at, st->len);
+    put(&ty->types, f->meta + st->at, st->len);
     if (st->cid == 114) ty->types.b[at + 5] = (uint8_t)k, ty->types.b[at + 6] = (uint8_t)(k >> 8);
     ty->add_cid[ty->nadd] = st->cid, ty->add_sti[ty->nadd++] = k;
     return ty->ntypes++;
@@ -962,8 +1157,11 @@ typedef struct {
     Edits ed;
     Zone *zones;
     int nzones;
-    struct { int64_t pid; uint32_t id; } iso[PITS_MAX + ZONES_MAX];  // the spikes' script objects
+    struct { int64_t pid; uint32_t id; } iso[PITS_MAX + ZONES_MAX + 1];  // the spikes' script objects (and generator)
     int niso, actors, triggers;
+    int64_t efct[FX_POOL];  // the break effect's copies, its id; the generators; the WorldDataAsset's edit (-1: none)
+    uint32_t efct_id;
+    int nefct, genrs, wda;
 } Lay;
 
 // ------------------------------------------------------------------ the spikes in a level (its bytes in t->mem)
@@ -1027,7 +1225,7 @@ static int tpl_copy(Lay *y, const Tpl *p, uint32_t id, int32_t index, const Conn
     int32_t type[TPL_MAX];
     int fi[64];
     for (int i = 0; i < p->n; i++)
-        if ((type[i] = map_type(&y->ty, p->type[i])) < 0) return -1;
+        if ((type[i] = map_type(&y->ty, &R.src, p->type[i])) < 0) return -1;
     for (int k = 0; k < p->nlinks; k++)
         if (p->link[k].to < 0 && !(fi[k] = ext_index(&y->x, p->link[k].file, true))) return -1;
     int at = y->ad.n;
@@ -1044,9 +1242,9 @@ static int tpl_copy(Lay *y, const Tpl *p, uint32_t id, int32_t index, const Conn
     Add *a = &y->ad.a[at + p->iso];
     uint8_t *b = a->b, *rt = y->ad.a[at + p->root].b;
     for (int k = 0; k < p->nids; k++) set32(b + p->id_at[k], id);
-    memcpy(rt + 28, pos, 12);
+    if (pos) memcpy(rt + 28, pos, 12);
     if (scale) memcpy(rt + 40, scale, 12);
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < 2 && pos; k++) {
         memcpy(b + p->frame[k], pos, 12);
         if (scale && p->scale[k]) memcpy(b + p->scale[k], scale, 12);
     }
@@ -1084,6 +1282,99 @@ static int zone_up(Zone *z, int i) {
     return i;
 }
 
+// ------------------------------------------------------------------ the break effect in a level
+// A link from t's file set for the level (its file's index in the level's list)
+static bool relink(Lay *y, uint8_t *p, const PTab *t) {
+    int32_t fi = (int32_t)get32(p);
+    if (!fi && !get64(p + 4)) return true;
+    if (fi < 0 || fi > t->file->next) return false;
+    int k = ext_index(&y->x, fi ? t->file->ext[fi - 1].name : t->self, true);
+    if (k) set32(p, (uint32_t)k);
+    return k > 0;
+}
+// t's value (of a dictionary of this kind, at v, len bytes) added to w, its links set for the level
+static bool put_value(Lay *y, Buf *w, const PTab *t, uint32_t v, uint32_t len, int kind) {
+    size_t o = w->n;
+    uint32_t ptr[PD_MAX + 1], kids[128];
+    int np = 0, nk;
+    put(w, t->b + v, len);
+    if (kind == 1) ptr[np++] = v;
+    if (kind == 2) pdata(t->b, t->n, v, ptr, &np, kids, &nk);
+    for (int k = 0; k < np; k++)
+        if (!relink(y, w->b + o + (ptr[k] - v), t)) return false;
+    return true;
+}
+// The level's table a (or its pool counts) with these of 1-3's added (the ones 1-3's has), into w
+static bool fx_join(Lay *y, const PTab *a, const uint32_t *add, int nadd, Buf *w, bool pool) {
+    const PTab *s = pool ? &K.fx.pool : &K.fx.tab;
+    int order[3] = {0, 1, 2}, nl = pool ? 1 : 3;
+    for (int i = 1; i < nl; i++)
+        for (int j = i; j > 0 && a->list[order[j]] < a->list[order[j - 1]]; j--) {
+            int k = order[j];
+            order[j] = order[j - 1], order[j - 1] = k;
+        }
+    put(w, a->b, a->head);
+    if (!relink(y, w->b + MB_SCRIPT, a)) return false;
+    for (int i = 0; i < nl; i++) {
+        int what = order[i], kind = pool ? 0 : what;  // (resources: a list; emitters: links; data: EmitterDatas)
+        uint32_t p = a->list[what], sp = s->list[what], c = get32(a->b + p), len, v;
+        uint32_t ks[FX_WANT];
+        int nk = 0;
+        for (int j = 0; j < nadd; j++)
+            if (keys_have(s->b, sp, add[j]) && !keys_have(a->b, p, add[j])) ks[nk++] = add[j];
+        put32(w, c + (uint32_t)nk), put(w, a->b + p + 4, 4ull * c), put(w, ks, 4ull * nk);
+        if (!pool && !what) continue;
+        put32(w, c + (uint32_t)nk);
+        for (uint32_t k = 0; k < c; k++)
+            if (!(v = pmap(a->b, a->n, p, kind, k, &len)) || !put_value(y, w, a, v, len, kind)) return false;
+        for (int k = 0; k < nk; k++)
+            if (!(v = pmap(s->b, s->n, sp, kind, (uint32_t)key_index(s->b, sp, ks[k]), &len)) ||
+                !put_value(y, w, s, v, len, kind))
+                return false;
+    }
+    return true;
+}
+// The level's particle table and pool counts with the effect's emitters, where it lacks them: their copies added,
+// the WorldDataAsset (w, its edited bytes) pointing at them. false: they can't be read or joined
+static bool fx_tables(Lay *y, uint8_t *w, uint32_t wn) {
+    PTab a, ap;
+    uint32_t at, add[FX_WANT];
+    int nadd = 0;
+    if (!fx_find(y->t, w, wn, &a, &ap, &at)) return false;
+    for (int k = 0; k < K.fx.nwant; k++)
+        if (!keys_have(a.b, a.list[2], K.fx.want[k])) add[nadd++] = K.fx.want[k];
+    Buf w1 = {0}, w2 = {0};
+    bool ok = !nadd || (fx_join(y, &a, add, nadd, &w1, false) && fx_join(y, &ap, add, nadd, &w2, true));
+    int32_t t1 = ok && nadd ? map_type(&y->ty, a.file, a.type) : 0, t2 = ok && nadd ? map_type(&y->ty, ap.file, ap.type) : 0;
+    if (ok && nadd && t1 >= 0 && t2 >= 0) {
+        set32(w + at, 0), set64(w + at + 4, add_obj(&y->ad, t1, w1.b, (uint32_t)w1.n)->pid);
+        set32(w + at + 12, 0), set64(w + at + 16, add_obj(&y->ad, t2, w2.b, (uint32_t)w2.n)->pid);
+        w1.b = w2.b = NULL;
+    }
+    ok = ok && t1 >= 0 && t2 >= 0;
+    free(w1.b), free(w2.b), free(a.b), free(ap.b);
+    return ok;
+}
+// The effect in a level with spikes he breaks: its particles, its pool of copies, a generator making it. The
+// generator's id (0: none)
+static uint32_t fx_add(Lay *y, const uint8_t *keys, int32_t nkeys, uint32_t *next, int32_t top_efct, int32_t top_genr) {
+    if (!K.fx.ok || y->wda < 0 || !fx_tables(y, y->ed.e[y->wda].b, y->ed.e[y->wda].n)) return 0;
+    uint32_t eid = new_id(keys, nkeys, next), gid = new_id(keys, nkeys, next);
+    for (int k = 0; k < FX_POOL; k++) {  // (deleted, as 1-3's: the generator copies one)
+        int a = tpl_copy(y, &K.efct, eid, top_efct + 1, NULL, 0, NULL, NULL);
+        if (a < 0) return 0;
+        uint8_t *b = y->ad.a[a + K.efct.iso].b;
+        set32(b + ISO_GROUP, FX_POOL), set32(b + ISO_ACTIVE, 0), set32(b + ISO_DELETED, 1);
+        y->efct[y->nefct++] = y->ad.a[a + K.efct.iso].pid;
+    }
+    y->efct_id = eid;
+    Conn make = {"GRNT", "ATCH", eid};
+    int g = tpl_copy(y, &K.genr, gid, top_genr + 1, &make, 1, NULL, NULL);
+    if (g < 0) return 0;
+    y->iso[y->niso].pid = y->ad.a[g + K.genr.iso].pid, y->iso[y->niso++].id = gid, y->genrs++;
+    return gid;
+}
+
 // The level's pits of spikes he breaks: their copies added, the renderers they leave edited. keys: the level's ids.
 static void spikes(Lay *y, const uint8_t *keys, int32_t nkeys) {
     Sf *t = y->t;
@@ -1097,7 +1388,7 @@ static void spikes(Lay *y, const uint8_t *keys, int32_t nkeys) {
         z[i].can = z[i].iso && tr && world(t, tr->pid, q, z[i].p, s) && fabsf(q[3]) > 0.9999f && fabsf(s[0]) >= fabsf(s[1]);
         for (int k = 0; k < 3; k++) z[i].h[k] = fabsf(s[k]) / 2;
     }
-    int32_t top_actr = -1, top_trgr = -1;
+    int32_t top_actr = -1, top_trgr = -1, top_efct = -1, top_genr = -1;
     for (int pass = 0; pass < 2; pass++)
         for (int i = 0; i < t->nobjs; i++) {
             const SfObj *o = &t->objs[i];
@@ -1108,6 +1399,8 @@ static void spikes(Lay *y, const uint8_t *keys, int32_t nkeys) {
             if (!pass) {
                 if (type == FOURCC("ACTR") && ix > top_actr) top_actr = ix;
                 if (type == FOURCC("TRGR") && ix > top_trgr) top_trgr = ix;
+                if (type == FOURCC("EFCT") && ix > top_efct) top_efct = ix;
+                if (type == FOURCC("GENR") && ix > top_genr) top_genr = ix;
                 for (int k = 0; k < nz; k++)
                     if (z[k].iso == o->pid) z[k].id = id, z[k].can = z[k].can && get32(b + ISO_ACTIVE) == 1 && !get32(b + ISO_DELETED);
                 continue;
@@ -1261,8 +1554,12 @@ static void spikes(Lay *y, const uint8_t *keys, int32_t nkeys) {
             if (owner[k0] >= 0 && pit[owner[k0]].nr < PIT_RENDERERS) pit[owner[k0]].rend[pit[owner[k0]].nr++] = pid;
         }
     }
-    // each pit: the thorn (dying, it hides the spikes and turns itself off), a zone that breaks it over each spike zone
+    // each pit: the thorn (dying, it hides the spikes, turns itself off and has the generator make the effect), a zone
+    // that breaks it over each spike zone
     uint32_t next = SPIKE_IDS;
+    bool good = false;
+    for (int i = 0; i < npits; i++) good = good || !pit[i].bad;
+    uint32_t genr = good ? fx_add(y, keys, nkeys, &next, top_efct, top_genr) : 0;
     for (int i = 0; i < npits; i++) {
         if (pit[i].bad) continue;
         float at[3], ext[6], radius = 0;
@@ -1272,8 +1569,8 @@ static void spikes(Lay *y, const uint8_t *keys, int32_t nkeys) {
             ext[2 * k] = pit[i].lo[k] - at[k], ext[2 * k + 1] = pit[i].hi[k] - at[k];
             radius += ext[2 * k + 1] * ext[2 * k + 1];
         }
-        Conn dead = {"DEAD", "DCTV", aid};
-        int a = tpl_copy(y, &K.thorn, aid, ++top_actr, &dead, 1, at, NULL);
+        Conn dead[2] = {{"DEAD", "DCTV", aid}, {"DEAD", "ACTN", genr}};
+        int a = tpl_copy(y, &K.thorn, aid, ++top_actr, dead, genr ? 2 : 1, at, NULL);
         if (a < 0) break;
         y->iso[y->niso].pid = y->ad.a[a + K.thorn.iso].pid, y->iso[y->niso++].id = aid, y->actors++;
         Add *m = &y->ad.a[a + K.model];
@@ -1318,7 +1615,7 @@ static int build(Laid *L, bool keep, bool spiked) {
     int ok = 0;
     const char *why = "";
     Lay y = {.t = &t, .x = {.t = &t}, .ed = {.of = calloc((size_t)t.nobjs + 1, sizeof(int))},
-             .zones = calloc(ZONES_MAX, sizeof(Zone))};
+             .zones = calloc(ZONES_MAX, sizeof(Zone)), .wda = -1};
     y.ty.t = &t, y.ty.x = &y.x, y.ty.ntypes = t.ntypes, y.ty.nscripts = t.nscripts;
     Buf meta = {0}, data = {0}, nlm = {0}, nwrf = {0}, nwda = {0}, ptrs = {0}, hashes = {0};
     uint8_t *lm = NULL, *wrf = NULL, *wda = NULL;
@@ -1374,37 +1671,12 @@ static int build(Laid *L, bool keep, bool spiked) {
         a->n = n - CONNECTION * (uint32_t)(nc - kept);
     }
     for (int i = 0; i < R.n; i++)
-        if ((y.ad.a[i].type = map_type(&y.ty, R.type[i])) < 0) { why = "a script's file missing"; goto out; }
+        if ((y.ad.a[i].type = map_type(&y.ty, &R.src, R.type[i])) < 0) { why = "a script's file missing"; goto out; }
 
-    // LevelMain's lists: its layers of groups (each a count, then the objects), the factories ({type, count, file})
-    // and the object count
-    static const char *const fac_types[3] = {"KONG", "ACTR", "TRGR"};
-    uint32_t lmn = olm->size, lo = (uint32_t)GA(LEVEL_MAIN_LAYERS), cnt_at[256], end_at[256], fac[3] = {0}, all_at;
-    Rd r = {lm, lmn, lo, false};
-    int32_t nl = (int32_t)rd32(&r);
-    if (nl < 1 || nl > 256) r.bad = true;
-    for (int32_t l = 0; l < nl && !r.bad; l++) {
-        cnt_at[l] = (uint32_t)r.o;
-        int32_t ng = (int32_t)rd32(&r);
-        if (ng < 0 || ng > 1000000) r.bad = true;
-        for (int32_t g = 0; g < ng && !r.bad; g++) {
-            int32_t c = (int32_t)rd32(&r);
-            if (c < 0 || c > 1000000) r.bad = true;
-            else rd_skip(&r, 12ull * c);
-        }
-        end_at[l] = (uint32_t)r.o;
-    }
-    int32_t nf = (int32_t)rd32(&r);
-    if (nf < 1 || nf > 10000) r.bad = true;
-    for (int32_t k = 0; k < nf && !r.bad; k++) {
-        rd_need(&r, 12);
-        for (int f = 0; f < 3 && !r.bad; f++)
-            if (get32(lm + r.o) == FOURCC(fac_types[f])) fac[f] = (uint32_t)r.o + 4;
-        rd_skip(&r, 12);
-    }
-    all_at = (uint32_t)r.o;
-    int32_t all = (int32_t)rd32(&r);
-    if (r.bad || !fac[0] || all < 1) { why = "LevelMain's lists"; goto out; }
+    // LevelMain's lists
+    uint32_t lmn = olm->size;
+    LmAt la;
+    if (!lm_read(lm, lmn, &la)) { why = "LevelMain's lists"; goto out; }
 
     // WorldResFactory's id -> object map
     uint32_t wn = owrf->size;
@@ -1433,7 +1705,7 @@ static int build(Laid *L, bool keep, bool spiked) {
     put(&nwda, ptrs.b, ptrs.n), put32(&nwda, (uint32_t)(c + m)), put(&nwda, wda + names, 4ull * c);
     put(&nwda, hashes.b, hashes.n), put(&nwda, wda + names + 4ull * c, owda->size - names - 4ull * c);
     edit_add(&y.ed, &t, owda, nwda.b, (uint32_t)nwda.n);
-    nwda.b = NULL;
+    nwda.b = NULL, y.wda = y.ed.n - 1;
 
     // the Kongs: the sets for riding him, where the list has them. (A KONG script object is over 1300 bytes, most others
     // far smaller: only the big ones are read, as every level is made at start.)
@@ -1474,37 +1746,50 @@ static int build(Laid *L, bool keep, bool spiked) {
     }
     // the spikes he breaks, with the level's bytes read at once
     bool room = zones && K.ok;
-    if (spiked && keep && room && nl > SPIKE_LAYER && fac[1] && fac[2]) {
+    L->spiked = room && la.nl > SPIKE_LAYER && la.fac[1] && la.fac[2];
+    if (spiked && keep && L->spiked) {
         uint64_t n = t.size - t.data_off;
         t.mem = malloc(n ? n : 1);
         if (pread(t.fd, t.mem, n, (off_t)t.data_off) == (ssize_t)n) spikes(&y, wrf + WRF_KEYS + 4, nk);
         ext_close();
     }
 
-    // LevelMain: a group of one ({1, Rambi}) more on layer 0, one each for the spikes' on their layer; the KONG count
-    // and the object count one more, the ACTR and TRGR counts the spikes' more
-    uint32_t e0 = end_at[0], e3 = y.niso ? end_at[SPIKE_LAYER] : lmn;
-#define LM_AT(a) ((a) + ((a) >= e0 ? 16u : 0) + ((a) >= e3 ? 16u * y.niso : 0))
+    // LevelMain: a group of one ({1, Rambi}) more on layer 0 (and one of the effect's copies), one each for the spikes'
+    // and the generator on their layer; the KONG count and the object count one more, the other types' counts the
+    // spikes' and effect's more (their factories 1-3's where the level has none)
+    uint32_t e0 = la.end_at[0], e3 = y.niso ? la.end_at[SPIKE_LAYER] : la.all_at, ea = la.all_at;
+    uint32_t g0 = 16 + (y.nefct ? 4 + 12u * (uint32_t)y.nefct : 0);
+    int32_t more_of[5] = {1, y.actors, y.triggers, y.nefct, y.genrs};
+    uint32_t nfac = 0;
+    for (int f = 3; f < 5; f++) nfac += more_of[f] && !la.fac[f];
+#define LM_AT(a) ((a) + ((a) >= e0 ? g0 : 0) + ((a) >= e3 ? 16u * y.niso : 0) + ((a) >= ea ? 12u * nfac : 0))
     put(&nlm, lm, e0);
     put32(&nlm, 1), put32(&nlm, 0), put64(&nlm, iso);
+    if (y.nefct) put32(&nlm, (uint32_t)y.nefct);
+    for (int k = 0; k < y.nefct; k++) put32(&nlm, 0), put64(&nlm, y.efct[k]);
     put(&nlm, lm + e0, e3 - e0);
     for (int k = 0; k < y.niso; k++) put32(&nlm, 1), put32(&nlm, 0), put64(&nlm, y.iso[k].pid);
-    put(&nlm, lm + e3, lmn - e3);
-    set32(nlm.b + cnt_at[0], get32(lm + cnt_at[0]) + 1);
-    if (y.niso) set32(nlm.b + LM_AT(cnt_at[SPIKE_LAYER]), get32(lm + cnt_at[SPIKE_LAYER]) + (uint32_t)y.niso);
-    set32(nlm.b + LM_AT(fac[0]), get32(lm + fac[0]) + 1);
-    if (y.actors) set32(nlm.b + LM_AT(fac[1]), get32(lm + fac[1]) + (uint32_t)y.actors);
-    if (y.triggers) set32(nlm.b + LM_AT(fac[2]), get32(lm + fac[2]) + (uint32_t)y.triggers);
-    set32(nlm.b + LM_AT(all_at), (uint32_t)(all + 1 + y.niso));
+    put(&nlm, lm + e3, ea - e3);
+    for (int f = 3; f < 5; f++)
+        if (more_of[f] && !la.fac[f]) put32(&nlm, FOURCC(k_fac_types[f])), put32(&nlm, (uint32_t)more_of[f]), put32(&nlm, K.fx.hash[f - 3]);
+    put(&nlm, lm + ea, lmn - ea);
+    set32(nlm.b + la.cnt_at[0], get32(lm + la.cnt_at[0]) + 1 + (y.nefct ? 1 : 0));
+    if (y.niso) set32(nlm.b + LM_AT(la.cnt_at[SPIKE_LAYER]), get32(lm + la.cnt_at[SPIKE_LAYER]) + (uint32_t)y.niso);
+    for (int f = 0; f < 5; f++)
+        if (more_of[f] && la.fac[f]) set32(nlm.b + LM_AT(la.fac[f]), get32(lm + la.fac[f]) + (uint32_t)more_of[f]);
+    set32(nlm.b + LM_AT(la.nf_at), (uint32_t)la.nf + nfac);
+    set32(nlm.b + LM_AT(la.all_at), (uint32_t)(la.all + 1 + y.niso + y.nefct));
 #undef LM_AT
     // WorldResFactory: the ids -> Rambi, the spikes'
-    uint32_t more = 1 + (uint32_t)y.niso;
+    uint32_t more = 1 + (uint32_t)y.niso + (y.nefct ? 1 : 0);
     put(&nwrf, wrf, WRF_KEYS), put32(&nwrf, (uint32_t)nk + more), put(&nwrf, wrf + WRF_KEYS + 4, vo - WRF_KEYS - 4);
     put32(&nwrf, RAMBI_LAID_ID);
     for (int k = 0; k < y.niso; k++) put32(&nwrf, y.iso[k].id);
+    if (y.nefct) put32(&nwrf, y.efct_id);
     put32(&nwrf, (uint32_t)nk + more), put(&nwrf, wrf + vo + 4, 12ull * nk);
     put32(&nwrf, 0), put64(&nwrf, iso);
     for (int k = 0; k < y.niso; k++) put32(&nwrf, 0), put64(&nwrf, y.iso[k].pid);
+    if (y.nefct) put32(&nwrf, 0), put64(&nwrf, y.efct[0]);
     put(&nwrf, wrf + vo + 4 + 12ull * nk, wn - vo - 4 - 12ull * nk);
     edit_add(&y.ed, &t, olm, nlm.b, (uint32_t)nlm.n), edit_add(&y.ed, &t, owrf, nwrf.b, (uint32_t)nwrf.n);
     nlm.b = nwrf.b = NULL;
@@ -1568,7 +1853,9 @@ static int build(Laid *L, bool keep, bool spiked) {
         memcpy(L->head + 0x30, meta.b, meta.n);
         put(&data, NULL, L->tail_max - (cur - own));
         L->tail = data.b, data.b = NULL;
-        if (y.niso) LOG("[rambi] level%d: %d pits of spikes Rambi breaks (%d zones)\n", L->scene, y.actors, y.triggers);
+        if (y.niso)
+            LOG("[rambi] level%d: %d pits of spikes Rambi breaks (%d zones)%s\n", L->scene, y.actors, y.triggers,
+                y.nefct ? ", with 1-3's break effect" : "");
     }
     if (!keep) g_riders += riders, g_zones += zones;
     ok = 1;
@@ -1579,6 +1866,35 @@ out:
     free(y.ad.a), free(y.ed.e), free(y.ed.of), free(y.zones), free(start), free(size);
     free(lm), free(wrf), free(wda), free(y.ty.types.b), free(y.ty.scripts.b), free(meta.b), free(data.b), free(y.x.ext.b);
     free(nlm.b), free(nwrf.b), free(nwda.b), free(ptrs.b), free(hashes.b);
+    sf_close(&t);
+    return ok;
+}
+
+// The level's own asset file (sharedassetsN.assets, its scene's dependencies) with 1-3's added to its list of files.
+// 1.0.0 (Unity 2022) draws the break effect only where the level's asset file lists 1-3's, the file of the emitters
+// the effect's particle table links to (with only the level listing it the effect is missing); 1.1.0's draws it
+// either way. Made for every level with spike zones (which have spikes he breaks is known only as a level is read):
+// only the metadata changes. 1: made; 0: not needed (or can't be read)
+static int build_assets(Laid *L, bool keep) {
+    Sf t;
+    char name[64];
+    snprintf(name, sizeof name, "sharedassets%d.assets", SRC_LEVEL);
+    int s = sf_ext(&R.src, name, R.src.next), ok = 0;
+    if (!s || !sf_open(&t, L->path)) return 0;
+    if (!sf_ext(&t, name, t.next) && t.next < 10000) {
+        Buf meta = {0};
+        put(&meta, t.meta, t.ext_at - 4), put32(&meta, (uint32_t)t.next + 1), put(&meta, t.meta + t.ext_at, t.tail_at - t.ext_at);
+        put(&meta, R.src.meta + R.src.ext[s - 1].at, R.src.ext[s - 1].len), put(&meta, t.meta + t.tail_at, t.meta_len - t.tail_at);
+        uint64_t data_off = (0x30 + meta.n + 15) & ~15ull, own = t.size - t.data_off;
+        L->size = data_off + own, L->head_len = data_off, L->orig_off = t.data_off, L->orig_len = own, L->tail_len = 0;
+        if (keep) {
+            L->head = calloc(1, data_off);
+            memcpy(L->head, t.hdr, 0x30), memcpy(L->head + 0x30, meta.b, meta.n);
+            set_be32(L->head + 0x14, (uint32_t)meta.n), set_be64(L->head + 0x18, L->size), set_be64(L->head + 0x20, data_off);
+        }
+        free(meta.b);
+        ok = 1;
+    }
     sf_close(&t);
     return ok;
 }
@@ -1601,19 +1917,28 @@ bool rambi_levels_open(const char *romfs_dir) {
     if (!ok) { rambi_levels_close(); return false; }
     int skipped = 0;
     g_riders = g_zones = 0;
-    for (int n = 0; n < 128 && g_nlaid < 96; n++) {
+    for (int n = 0; n < 128 && g_nlaid + 2 <= LAID_MAX; n++) {
         if (!wanted(n)) continue;
         Laid *L = &g_laid[g_nlaid];
         memset(L, 0, sizeof *L);
         L->fd = -1, L->scene = n;
         snprintf(L->path, sizeof L->path, "%s/Data/level%d", romfs_dir, n);
-        if (build(L, false, false) > 0) g_nlaid++;
-        else skipped++;
+        if (build(L, false, false) <= 0) { skipped++; continue; }
+        g_nlaid++;
+        if (!K.fx.ok || !g_laid[g_nlaid - 1].spiked) continue;
+        L = &g_laid[g_nlaid];
+        memset(L, 0, sizeof *L);
+        L->fd = -1, L->scene = n, L->assets = true;
+        snprintf(L->path, sizeof L->path, "%s/Data/sharedassets%d.assets", romfs_dir, n);
+        if (build_assets(L, false) > 0) g_nlaid++;
     }
+    int files = 0;
+    for (int i = 0; i < g_nlaid; i++) files += g_laid[i].assets;
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    LOG("[rambi] Always Rambi: laid into %d levels (%d without), %d Kongs riding, %d spike zones, %.0f ms\n", g_nlaid,
-        skipped, g_riders, g_zones, (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
-    return g_nlaid > 0;
+    LOG("[rambi] Always Rambi: laid into %d levels (%d without, %d asset files listing 1-3's), %d Kongs riding, %d spike "
+        "zones, %.0f ms\n", g_nlaid - files, skipped, files, g_riders, g_zones,
+        (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+    return g_nlaid - files > 0;
 }
 
 void rambi_levels_close(void) {
@@ -1647,23 +1972,23 @@ bool rambi_levels_read(const char *path, uint8_t *dst, uint64_t off, uint64_t n,
     pthread_mutex_lock(&g_lock);
     static uint64_t tick;
     *ok = true;
-    if (!L->head) {  // (made again: only the two read last are kept)
+    if (!L->head) {  // (made again: only the two levels read last are kept, and every asset file made)
         int made = 0;
         Laid *old = NULL;
-        for (int i = 0; i < g_nlaid; i++)
-            if (g_laid[i].head) {
+        for (int i = 0; i < g_nlaid && !L->assets; i++)
+            if (g_laid[i].head && !g_laid[i].assets) {
                 made++;
                 if (!old || g_laid[i].used < old->used) old = &g_laid[i];
             }
         if (made >= 2) laid_free(old);
         uint64_t size = L->size;
-        int built = build(L, true, true);
+        int built = L->assets ? build_assets(L, true) : build(L, true, true);
         if (built < 0) {
             LOG("[rambi] level%d: its spikes don't fit\n", L->scene);
             built = build(L, true, false);
         }
         if (built <= 0 || L->size != size) {
-            LOG("[rambi] level%d: can't make it again\n", L->scene);
+            LOG("[rambi] level%d%s: can't make it again\n", L->scene, L->assets ? "'s asset file" : "");
             laid_free(L);
             L->size = size, *ok = false;
         } else {
