@@ -47,13 +47,20 @@ int rt_romfs_files;
 uint64_t rt_romfs_bytes;
 int rt_romfs_missing;
 int rt_romfs_mods;
+Settings g_settings;  // (runtime/settings.c: every setting off)
+_Atomic uint64_t g_romfs_reads;              // (runtime/hle/det.c)
+const char *net_save_dir(void) { return NULL; }  // (runtime/hle/netplay.c: not online)
 const char *rt_data_root(void) { return "."; }
 bool settings_mod_off(const char *name) { return false; }
 const char *rando_seed_dir(void) { return NULL; }
 bool romfs_layout(const char *p, RomfsLayout *l, char *why, size_t n) { abort(); }
 bool romfs_layout_mods(const char *dir, const char *const *mods, int nmods, RomfsLayout *out, char *why, size_t why_size,
-                       int *replaced, int *added) { abort(); }
+                       int *replaced, int *added, uint64_t (*size_of)(const char *, uint64_t)) { abort(); }
 bool rando_romfs_override(const char *p, char *out, size_t n) { abort(); }
+bool rambi_levels_open(const char *romfs_dir) { abort(); }  // (runtime/hle/rambi_levels.c: Always Rambi)
+void rambi_levels_close(void) {}
+uint64_t rambi_levels_size(const char *path, uint64_t size) { abort(); }
+bool rambi_levels_read(const char *path, uint8_t *dst, uint64_t off, uint64_t n, bool *ok) { return false; }
 void romfs_file_read_hook(const char *p) { abort(); }
 void enemy_random_filter(const char *p, uint64_t off, uint8_t *d, uint64_t n) {}
 void rt_fatal_msg(const char *fmt, ...) { abort(); }

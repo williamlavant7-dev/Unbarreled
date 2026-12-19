@@ -13,6 +13,7 @@
 // without touching the game code: hooks_init registers it (dispatch.c hle_override), and the replacement calls the
 // game's own function (dispatch_lookup) around what it adds.
 #include "../game_addresses.h"
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -22,6 +23,8 @@
 #include "../rt.h"
 
 void cheats_frame(Cpu *c);  // runtime/hle/cheats.c
+bool cheats_barrel_grab(Cpu *c, uint64_t player);
+void hud_init(void);         // runtime/hle/hud.c
 bool rt_dkcr_aspect_stale(float aspect);  // runtime/nvn/output_scale.c
 
 static Cpu *main_cpu;  // the game's main thread (dk3ds.Main.Update runs there)
@@ -90,20 +93,135 @@ static void cloud_late_update(Cpu *c) {
     c->nzcv = nzcv;
 }
 
+// FMOD's IMA ADPCM block decoder (the game's sound effects are stored this way; Unity decodes each into 16-bit PCM
+// while it loads a level). Unity's loading thread holds its PersistentManager lock while it reads a level's objects,
+// and over half of that time went to this loop as recompiled code: the main thread, which takes the same lock to set
+// the loaded objects up, then waited 2-17 ms a frame, a stutter at 120 fps while DK runs into a level. This is the
+// same loop compiled for the host. Arguments: x0 the blocks, x1 the samples out, w2 how many blocks, w3 bytes per
+// block, w4 samples per block, w5 the distance between two samples out (the channel count). A block is the first
+// sample (16 bits) and the step index (8 bits, then one unused), then a nibble per sample, low nibble first; the
+// tables are the standard ones, as the game's own (both versions). The game's code goes on from x0..x2 when this
+// returns: with no blocks left it returns 0, and a block with a bad step index (which this leaves to it) returns its
+// error, as before.
+static const int16_t ima_step[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
+    118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+    6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+    32767};
+static const int8_t ima_index[16] = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+
+static inline int ima_sample(int n, int *pred, int *index) {
+    int step = ima_step[*index], diff = step >> 3;
+    if (n & 4) diff += step;
+    if (n & 2) diff += step >> 1;
+    if (n & 1) diff += step >> 2;
+    int p = *pred + ((n & 8) ? -diff : diff);
+    p = p < -32768 ? -32768 : p > 32767 ? 32767 : p;
+    int i = *index + ima_index[n];
+    *index = i < 0 ? 0 : i > 88 ? 88 : i;
+    return *pred = p;
+}
+
+static void fmod_ima_decode(Cpu *c) {
+    const uint8_t *src = (const uint8_t *)(uintptr_t)c->x[0];
+    int16_t *dst = (int16_t *)(uintptr_t)c->x[1];
+    uint32_t blocks = (uint32_t)c->x[2], block_bytes = (uint32_t)c->x[3];
+    int32_t per_block = (int32_t)c->x[4];
+    int64_t stride = (int32_t)c->x[5];
+    if (per_block < 1) return;  // (the game's own loop: it never ends for 0)
+    for (; blocks; --blocks, src += block_bytes, dst += per_block * stride) {
+        uint32_t h;
+        memcpy(&h, src, 4);
+        int pred = (int16_t)h, index = (h >> 16) & 0xff;
+        if (index > 88) break;
+        dst[0] = (int16_t)h;
+        int16_t *o = dst;
+        const uint8_t *in = src + 4;
+        for (int32_t left = per_block - 1; left > 0; left -= 2) {
+            int b = *in++;  // (read once for both of its samples, as the game's loop does)
+            *(o += stride) = (int16_t)ima_sample(b & 15, &pred, &index);
+            if (left > 1) *(o += stride) = (int16_t)ima_sample(b >> 4, &pred, &index);
+        }
+    }
+    c->x[0] = (uint64_t)(uintptr_t)src;
+    c->x[1] = (uint64_t)(uintptr_t)dst;
+    c->x[2] = blocks;
+}
+
+// The sound a level starts with (#65: the 1- or 2-player jingle the world map's load screen picks,
+// CLoadConfirmScreen.ProcessResult) is played by CGraphicalTransition.PlaySoundOverEverything, meant to go on over the
+// transition into the level. But the map is unloaded partway through it, and AudioManager.ISOM_DestroyBeforeFactories
+// then releases every sound still playing, this one too: the game's own code cut it off at about 1.3 of its 2.5 s.
+// (Time Attack's and Mirror Mode's jingles are AudioSystem one-shots, which that release doesn't touch.) That one sound
+// is left out of the release: it plays to its end, and the AudioManager's own update takes it back then like any sound
+// that has finished. Its handle (the instance and its serial; the instance's own copy at +0x58, +0x60 changes once it's
+// reused) tells it apart. Both on the game's main thread.
+static uint64_t start_sound;
+static uint32_t start_sound_serial;
+RT_ON_RESET(start_sound_reset) { start_sound = 0; }
+
+static bool start_sound_kept(uint64_t inst) {
+    if (!inst || inst != start_sound) return false;
+    start_sound = 0;
+    return *(volatile uint64_t *)(uintptr_t)(inst + 0x58) == inst &&
+           *(volatile uint32_t *)(uintptr_t)(inst + 0x60) == start_sound_serial;
+}
+
+// An animation that moves its character (root motion) keeps its rotation as four curves, one per quaternion
+// component (dk3ds RootMotionState, the port's own code). UpdateRootMotion samples them each frame and takes the
+// step from the last sample, and nothing makes a sample a unit quaternion: on a key it is one, between keys each
+// component is interpolated by itself and the quaternion comes out shorter. At 60 fps the samples land on the keys; at
+// 120 half of them fall between, and a step from a short quaternion turns the character by the wrong angle and
+// shrinks it. A fast turn ends short (#66: in 1-2, Donkey Kong turns to jump off a grass wall, the turn stops 18
+// degrees short, his step back from the wall comes out short, and the jump starts inside the wall and bounces off
+// it). x20 is the RootMotionState: its step (m_RootRotationDelta, +0x44 in both versions) is made a unit quaternion
+// before Update hands it out. A step that is one already (samples on keys, as at 60 fps) is left as it is, bit for bit.
+static void root_motion_step(Cpu *c) {
+    float q[4];
+    void *p = (void *)(uintptr_t)(c->x[20] + 0x44);
+    memcpy(q, p, sizeof q);
+    float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if (!(n > 0) || fabsf(n - 1) < 1e-5f) return;
+    float s = 1 / sqrtf(n);
+    for (int i = 0; i < 4; i++) q[i] *= s;
+    memcpy(p, q, sizeof q);
+}
+
 // (runtime/main.c boot, after dispatch_init: the addresses are the running version's)
 void hooks_init(void) {
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
+    hud_init();
 }
 
 int rt_hook(Cpu *c, uint64_t site) {
+    if (site == GA(ROOT_MOTION_SITE)) {  // each animation with root motion, each frame
+        root_motion_step(c);
+        return 0;
+    }
+    if (site == GA(FMOD_IMA_DECODE_SITE)) {  // (its own instruction then returns, or goes on with a bad block)
+        fmod_ima_decode(c);
+        return 0;
+    }
     if (site == GA(MAIN_UPDATE_SITE)) {  // dk3ds.Main.Update: once a frame, on the game's main thread
         main_cpu = c;
         cheats_frame(c);
         return 0;
     }
+    if (site == GA(BARREL_GRAB_SITE)) return cheats_barrel_grab(c, c->x[1]);  // (1: the grab is skipped)
     if (site == GA(CAMERA_PROJECTION_SITE)) {  // Camera::GetProjectionMatrix
         camera_aspect(c);
         return 0;
+    }
+    if (site == GA(START_SOUND_SITE)) {  // the sound a level starts with, just started
+        start_sound = c->x[0];
+        start_sound_serial = (uint32_t)c->x[1];
+        return 0;
+    }
+    if (site == GA(SOUND_RELEASE_SITE)) {  // a scene's sounds released: not that one (the call is skipped)
+        if (!start_sound_kept(c->x[0])) return 0;
+        LOG("[sound] the level's start sound plays on through the scene change\n");
+        return 1;
     }
     LOG("[hook] no hook handles site %llx: running its own instruction\n", (unsigned long long)site);
     return 0;

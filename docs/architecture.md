@@ -33,6 +33,12 @@ fit together. Unbarreled is built on LAS Recomp, so some code and comments still
   accounts and applet messages, enough for this game.
 - **HLE** (`runtime/hle/`): replacements for SDK functions (libc, heaps, input, movies, the display and its 60 Hz
   vsync in `vi.c`) and frame pacing (`framepace.c`).
+- **Online play** (`runtime/hle/netplay.c`, with `det.c`): two copies of the game run in lockstep, sending only each
+  player's controller. The game's main thread starts each frame when it reads player 1's controller
+  (`det_main_frame`); from there the clock and the game's sound clock move one frame per frame
+  (`kernel.c det_ticks`, `services/audio.c audio_det_frame`), and the friends' agreed input is set. The host's save
+  and the settings that change the game go to the friend first. Each scene starts together, and a fingerprint of the
+  game (the players and its random numbers) is compared every second.
 - **Addresses**: everything that touches the game's memory or code by address reads it from the version tables in
   `runtime/game_addresses/` through `GA(NAME)`, so one source supports both game versions.
 

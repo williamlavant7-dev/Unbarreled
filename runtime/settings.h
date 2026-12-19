@@ -37,6 +37,13 @@ extern const char *const g_language_endonyms[N_LANGUAGES];  // each in its own l
 
 
 enum { AUDIO_OUT_STEREO, AUDIO_OUT_51, N_AUDIO_OUTS };
+enum { REC_SIZE_WINDOW, REC_SIZE_720, REC_SIZE_1080, REC_SIZE_1440, REC_SIZE_2160, N_REC_SIZES };
+enum { REC_CODEC_H264, REC_CODEC_HEVC, REC_CODEC_AV1, N_REC_CODECS };
+enum { REC_ENC_AUTO, REC_ENC_NVENC, REC_ENC_AMF, REC_ENC_MF, N_REC_ENCS };
+enum { REC_RC_CQ, REC_RC_VBR, REC_RC_CBR, N_REC_RCS };
+enum { REC_PRESET_FASTEST, REC_PRESET_FAST, REC_PRESET_BALANCED, REC_PRESET_QUALITY, REC_PRESET_BEST, N_REC_PRESETS };
+enum { REC_FMT_MP4, REC_FMT_MKV, REC_FMT_MOV, REC_FMT_PNG, N_REC_FMTS };
+enum { REC_ACODEC_AAC, REC_ACODEC_OPUS, REC_ACODEC_FLAC, REC_ACODEC_PCM, N_REC_ACODECS };
 enum { FPS_OFF, FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT, N_FPS_CORNERS };
 
 typedef struct {
@@ -49,6 +56,25 @@ typedef struct {
     int hdr_peak;         // HDR: the display's peak brightness in nits (highlights roll off into it); 0 Auto: the display's
     int hdr_paper_white;  // HDR: white in nits (the HUD, the menus, the game up to its own white); 0 Auto: the desktop's
     int frame_rate;      // 60 (the game's own) or 120: the game's vsync and frame step (runtime/hle/vi.c rt_frame_hz)
+    int rec_size;        // video recording (F12, runtime/record.h): REC_SIZE_*, the video's height (Window: the picture's own)
+    // video recording (the Recording tab; read when a recording starts)
+    int rec_codec;       // REC_CODEC_*
+    int rec_encoder;     // REC_ENC_*: Auto takes the first that opens of NVENC, AMF, Media Foundation
+    int rec_rc;          // REC_RC_*: constant quality (rec_cq) or a bitrate (rec_mbps)
+    int rec_cq;          // constant quality: 1..51, lower is sharper (NVENC's CQ, AMF's QP, MF's quality scaled)
+    int rec_mbps;        // VBR / CBR: Mbit/s, 0 Auto (0.25 bits a pixel: about 31 at 1080p60)
+    int rec_preset;      // REC_PRESET_*: speed against quality
+    int rec_format;      // REC_FMT_*: the file type (PNG: a folder of pictures and the sound as a WAV)
+    bool rec_hdr;        // HDR video (10-bit, BT.2020 PQ) while the game draws in HDR (Settings > Video > HDR)
+    bool rec_audio;      // the game's sound in the video
+    int rec_acodec;      // REC_ACODEC_*
+    int rec_akbps;       // AAC / Opus: kbit/s
+    int rec_arate;       // the sound's sample rate: 48000 (the game's own) or 44100
+    char rec_dir[1024];  // where videos go ("": the recordings folder next to the exe)
+    char rec_name[128];  // the file name: {date} {time} {codec} {res} {fps} filled in ("": the default)
+    int rec_split_min;   // a new file every so many minutes of video (0: never)
+    int rec_split_mb;    // a new file at that size (0: never)
+    int rec_limit_min;   // the recording stops after so many minutes of video (0: never)
     int display;         // the screen the window opens on (and goes fullscreen on): 0 the main one, N the Nth (1-based)
     int aniso;           // texture filtering: 0 the game's own, 1..4 at least 2x / 4x / 8x / 16x anisotropic
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display), RES_P720/1080/1440
@@ -75,6 +101,10 @@ typedef struct {
     int show_fps;        // FPS_*: the frame rate counter's corner (FPS_OFF: none)
     int fps_corner;      // FPS_* (not off): the corner Show FPS goes back to when turned on (the menu's Position row)
     bool fps_advanced;   // Show advanced information: the frame rate counter as a developer overlay (menu.mm perf_overlay)
+    bool hide_hud;       // the game's HUD in a level drawn invisible (runtime/hle/hud.c)
+    int input_display;   // FPS_*: the input display's corner (FPS_OFF: none; runtime/ui/input_display.mm)
+    int input_corner;    // FPS_* (not off): the corner Input display goes back to when turned on
+    bool input_display_rec;  // the input display in F12's videos too
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
     int rumble_strength; // its intensity, percent (25 / 50 / 75 / 100)
     bool controller_light; // the controller's light bar (runtime/led.h, hle/input.c)
@@ -106,6 +136,8 @@ typedef struct {
     bool cheat_diddy;       // the DK Barrel's charge kept in levels: its button calls Diddy any time
     bool cheat_extras;      // the game's own unlock-all-extras switch (not saved: off locks them again)
     bool cheat_levels;      // every world and level on the world map, and the paths to them, open whenever it's there
+    bool cheat_rambi;       // DK rides Rambi from the start of every level and he comes back after a hit (the levels
+                            // get him as the game starts: runtime/hle/rambi_levels.c)
     int cheat_speed;        // game speed, percent of normal (Unity's time scale)
     // touch screens (runtime/ui/mobile/touch_controls.mm)
     int touch_mode;      // 0 Auto (while no controller is connected), 1 Always, 2 Off

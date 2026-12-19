@@ -18,6 +18,7 @@
 #include "../rumble.h"
 #include "../led.h"
 #include "../ui/menu.h"
+#include "../ui/input_display.h"
 
 enum {
     BTN_A = 0, BTN_B, BTN_X, BTN_Y, BTN_LSTICK, BTN_RSTICK, BTN_L, BTN_R, BTN_ZL, BTN_ZR, BTN_PLUS, BTN_MINUS,
@@ -522,6 +523,11 @@ void input_handle_event(const SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
+        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) {
+            extern void rec_toggle(void), rec_pause_toggle(void);  // (video recording: runtime/record.h)
+            if (e->key.mod & SDL_KMOD_SHIFT) rec_pause_toggle();
+            else rec_toggle();
+        }
         if (e->type == SDL_EVENT_KEY_DOWN && (e->key.scancode == SDL_SCANCODE_F10 || e->key.scancode == SDL_SCANCODE_BACKSLASH) && !e->key.repeat) g_interp_ring_request = 1;
         if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
         uint64_t before = key_buttons;
@@ -917,20 +923,59 @@ void input_frame(uint64_t frame) {
     script_parse(getenv("LARECOMP_INPUT2"), frame, &script2_buttons, &script2_lx, &script2_ly, &script2_rx, &script2_ry);
 }
 // (touch_controls.mm, LARECOMP_TOUCH_SHOW_INPUT: the scripted presses drawn on the on-screen controls)
+// (determinism tests, runtime/hle/det.c) LARECOMP_INPUT_LEVEL: the same as LARECOMP_INPUT, its frames the game's ticks
+// from the start of a level (det.c), so two runs whose loads end on different frames get each press on the same tick
+// of the level. Added to LARECOMP_INPUT's.
+static _Atomic uint64_t level_buttons;
+static _Atomic int32_t level_lx, level_ly, level_rx, level_ry;
+void input_level_frame(uint64_t frame) {
+    script_parse(getenv("LARECOMP_INPUT_LEVEL"), frame, &level_buttons, &level_lx, &level_ly, &level_rx, &level_ry);
+}
 void input_script_state(uint64_t *buttons, int32_t *lx, int32_t *ly) { *buttons = script_buttons, *lx = script_lx, *ly = script_ly; }
 
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
 
-// Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
-uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | touch_buttons()) | script_buttons; }
+// The input display (runtime/ui/input_display.h): this PC's player's buttons and left stick as the game last read them
+static _Atomic uint64_t shown;  // (b | lx << 16 | ly << 32, one word: read whole on the render thread)
+static void note_shown(uint64_t b, int32_t lx, int32_t ly) {
+    atomic_store(&shown, (b & 0xffff) | (uint64_t)(uint16_t)lx << 16 | (uint64_t)(uint16_t)ly << 32);
+}
+void input_shown(InputShown *out) {
+    uint64_t v = atomic_load(&shown);
+    out->b = (uint16_t)v, out->lx = (int16_t)(v >> 16), out->ly = (int16_t)(v >> 32);
+}
 
-static bool p2_connected(void) { return pad2 || script2_on; }
+// Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
+uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons | touch_buttons()) | script_buttons | level_buttons; }
+
+// Online play (runtime/hle/netplay.c): both players' controllers come from it, each PC's own player from this PC's
+// own controller (net_pad); player 2 is connected all along
+#include "netplay.h"
+static bool p2_connected(void) { return pad2 || script2_on || net_session(); }
+static void put_net(uint8_t *s, const NetPad *p);
+static int32_t clamp_axis(int32_t v);
+// This PC's own controller now (its keyboard, gamepad, touch controls and test scripts: as fill_state reads them for
+// player 1), for netplay.c to send - the presses and releases since the last reading included
+void input_net_sample(NetPad *out) {
+    bool menu = menu_input_captured();
+    uint64_t held = key_buttons | pad_buttons | touch_buttons();
+    uint64_t t = atomic_exchange(&tap_buttons, 0);
+    atomic_fetch_and(&press_unseen, ~held);
+    uint64_t b = (menu ? script_buttons : held | t | script_buttons) | level_buttons;
+    int32_t tlx, tly;
+    touch_stick(&tlx, &tly);
+    out->b = (uint16_t)b;
+    out->lx = (int16_t)clamp_axis((menu ? 0 : key_lx + pad_lx + tlx) + script_lx + level_lx);
+    out->ly = (int16_t)clamp_axis((menu ? 0 : key_ly + pad_ly + tly) + script_ly + level_ly);
+    out->rx = (int16_t)clamp_axis((menu ? 0 : key_rx + pad_rx) + script_rx);
+    out->ry = (int16_t)clamp_axis((menu ? 0 : key_ry + pad_ry) + script_ry);
+}
 static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry, uint32_t attributes);
 // Player 1's controller as the game sees it: a Pro Controller (FullKey), or with Motion controls on a pair of Joy-Con
 // (JoyDual), the one the game offers motion controls with (its Controller Selection greys them out otherwise). The
 // game reads it every frame: when it changes, it asks for the controller as on Switch ("press L + R").
 bool motion_joycon_pair(void);  // runtime/hle/motion.c
-static uint64_t p1_style(void) { return motion_joycon_pair() ? 4 : 1; }
+static uint64_t p1_style(void) { return motion_joycon_pair() && !net_session() ? 4 : 1; }
 static void fill_p2(uint8_t *s);
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
@@ -943,6 +988,16 @@ static void fill_state(Cpu *c) {
     *(int64_t *)s = ++sampling;
     static int nlog;
     if (nlog < 6 && (sampling % 600) == 1) { nlog++; LOG("[input] GetNpadState id %#x lr %llx\n", id, c->x[30]); }
+    extern void det_main_frame(void);
+    if (id == 0) det_main_frame();  // (det.c: the game's frame starts here; online, the friends' agreed input is set)
+    NetPad np;
+    if (id <= 1 && net_pad((int)id, &np)) {
+        put_net(s, &np);
+        NetInfo ni;  // (the input display: this PC's player, as the game gets it after the input delay)
+        net_info(&ni);
+        if ((int)id == (ni.host ? 0 : 1)) note_shown(np.b, np.lx, np.ly);
+        return;
+    }
     if (id == 1 && p2_connected()) { fill_p2(s); return; }
     if (id != 0) return;  // docked: players 1 and 2 (FullKey); Handheld stays disconnected
     extern uint64_t g_watch_lo, g_watch_hi;
@@ -966,7 +1021,7 @@ static void fill_state(Cpu *c) {
             if (getenv("LARECOMP_INPUT")) LOG("[input] short press %#llx\n", (unsigned long long)t);
         } else if (f > tap_frame) tap = 0;
     }
-    uint64_t b = menu ? script_buttons : held | tap | script_buttons;
+    uint64_t b = (menu ? script_buttons : held | tap | script_buttons) | level_buttons;
     {   // injected Plus: held for ~10 presented frames (the game polls several times per frame)
         extern uint64_t renderer_present_count(void);
         static uint64_t until;
@@ -975,10 +1030,11 @@ static void fill_state(Cpu *c) {
     }
     int32_t tlx, tly;
     touch_stick(&tlx, &tly);
-    int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx + tlx) + script_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly + tly) + script_ly);
+    int32_t lx = clamp_axis((menu ? 0 : key_lx + pad_lx + tlx) + script_lx + level_lx), ly = clamp_axis((menu ? 0 : key_ly + pad_ly + tly) + script_ly + level_ly);
     int32_t rx = clamp_axis((menu ? 0 : key_rx + pad_rx) + script_rx), ry = clamp_axis((menu ? 0 : key_ry + pad_ry) + script_ry);
     // (attributes: IsConnected; a Joy-Con pair also has each Joy-Con connected, bits 2 and 4)
     b = put_state(s, b, lx, ly, rx, ry, p1_style() == 4 ? 0x15 : 1);
+    note_shown(b, lx, ly);
     static uint64_t last_b;
     if (b != last_b && getenv("LARECOMP_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
     last_b = b;
@@ -1002,6 +1058,8 @@ static uint64_t put_state(uint8_t *s, uint64_t b, int32_t lx, int32_t ly, int32_
     *(uint32_t *)(s + 32) = attributes;
     return b;
 }
+
+static void put_net(uint8_t *s, const NetPad *p) { put_state(s, p->b, p->lx, p->ly, p->rx, p->ry, 1); }
 
 // Player 2: their gamepad (with its own short presses, as fill_state) and LARECOMP_INPUT2
 static void fill_p2(uint8_t *s) {

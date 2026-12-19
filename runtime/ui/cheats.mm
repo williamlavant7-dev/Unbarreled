@@ -6,11 +6,14 @@
 
 extern "C" {
 #include "../settings.h"
+#include "../hle/rambi_levels.h"
 extern bool g_cheat_unlock_mirror;  // runtime/hle/cheats.c
 extern bool g_cheat_give_orbs;
 }
 
-extern "C" void cheats_draw(float scale) {
+// true: Restart game to apply chosen (in game, Always Rambi switched: the levels get Rambi as the game starts)
+extern "C" bool cheats_draw(float scale, bool in_game) {
+    bool restart = false;
     opt_begin("##cheats", scale);
     opt_section("Player");
     opt_toggle("Invincible", &g_settings.cheat_invincible, false,
@@ -22,6 +25,14 @@ extern "C" void cheats_draw(float scale) {
     opt_toggle("Infinite crash guard", &g_settings.cheat_crash_guard, false,
                "Mine carts and rockets survive crashes, without buying a crash guard.");
     opt_toggle("Diddy any time", &g_settings.cheat_diddy, false, "The DK Barrel button calls Diddy whenever he's gone.");
+    opt_toggle("Always Rambi (experimental)", &g_settings.cheat_rambi, false,
+               "DK rides Rambi in every level and gets him back after a hit. Grab hops off. Some spots may not work "
+               "with him yet.");
+    if (in_game && g_settings.cheat_rambi != rambi_levels_on()) {
+        opt_button_next();
+        restart = opt_action("Restart game to apply", "",
+                             "Rambi is added to the levels as the game starts. Progress since your last save is lost.");
+    }
     static const int speeds[] = {50, 75, 100, 150, 200};
     static const char *const speed_names[] = {"50%", "75%", "100%", "150%", "200%"};
     int speed = 2;
@@ -39,4 +50,5 @@ extern "C" void cheats_draw(float scale) {
     if (opt_button("Give all Rare Orbs", "All 8 Rare Orbs, so the Golden Temple opens. This is saved."))
         g_cheat_give_orbs = true;
     opt_end();
+    return restart;
 }

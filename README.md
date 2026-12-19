@@ -33,14 +33,23 @@ up and builds everything for you.
 - Controllers through SDL 3, including DualSense and Xbox controllers.
 - Saves, the HUD and the menus.
 - Two players: a second controller is player 2.
+- Online play (Settings > Online, in game): play with a friend over the internet, as player 1 and player 2. You swap
+  codes; no router setup. Both of you need the same Unbarreled and game version 1.1.0.
 - Motion controls (Settings > Controls): shake a controller with motion sensors (DualSense, DualShock 4, Switch Pro
   Controller, Joy-Con) to roll and ground pound, as with Joy-Con on Switch.
 - Wide and ultrawide screens (21:9, 32:9): the view widens, the HUD stays in the middle.
 - Mods: put game data mods in the `mods` folder and turn them on and off in Settings > Mods.
 - Cheats in the in-game menu: invincibility, infinite lives, banana coins, Cranky items and crash guard, Diddy any
-  time, game speed, all extras, all levels, Mirror Mode and the Rare Orbs.
+  time, Always Rambi, game speed, all extras, all levels, Mirror Mode and the Rare Orbs.
 - Graphics options: resolution, AMD FSR 1 (Ultra Quality to Performance, with a sharpness setting), texture filtering
   (up to 16x), VSync, HDR, the screen to play on, and more.
+- Video recording: **F12** starts and stops it, **Shift+F12** pauses it. Every frame goes in, with sound and
+  without the menu. If your PC can't keep up, the game slows down while recording, and the video still plays
+  smoothly. Videos go to the `recordings` folder. Settings > Recording has the size, codec (H.264, H.265, AV1),
+  encoder (NVIDIA, AMD or Windows' own), quality, HDR, file type (MP4, MKV, MOV or PNG pictures), sound, folder,
+  file name and splitting options.
+- Hide HUD (Settings > Video): hides the hearts and counters in levels, for clean videos and screenshots.
+- Input display (Settings > Video): shows the buttons you press in a corner of the screen, and in F12 videos.
 
 Known issues:
 - Some objects can pop in for a moment the first time a level starts, while its shaders are prepared. It gets better

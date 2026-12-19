@@ -39,7 +39,9 @@ extern "C" float g_vk_scene_uv[4];
 
 extern "C" {
 #include "../hle.h"
+#include "../hle/netplay.h"
 #include "../settings.h"
+#include "../record.h"
 #include "../nvn/output_scale.h"
 #include "../nvn/hud_stats.h"
 #include "../menu_sfx.h"
@@ -49,7 +51,7 @@ extern "C" int game_in_play(void);  // hle/game_state.c
 void input_apply_background(void);  // hle/input.c (the General tab's Allow background inputs)
 SDL_Window *ui_window(void);  // nvn/vulkan/device.c (the folder window's parent: Add game update)
 void controls_tab_draw(float scale);  // controls_ui.mm
-extern "C" void cheats_draw(float scale);  // cheats.mm
+extern "C" bool cheats_draw(float scale, bool in_game);  // cheats.mm
 #ifndef __APPLE__
 extern "C" int vk_hdr_status(void);  // nvn/vulkan/device.c (the Video tab's HDR rows)
 extern "C" void vk_hdr_display_levels(int *paper, int *peak);
@@ -63,6 +65,7 @@ bool controls_ui_took_back(void);
 #include "mobile/touch_safe.h"
 #endif
 }
+#include "input_display.h"
 
 // ------------------------------------------------------------------ state shared with the main thread
 static std::atomic<bool> g_open{false};
@@ -111,6 +114,12 @@ static void push(const QEvent &e) {
 bool menu_is_open(void) { return g_open.load(); }
 static void set_open(bool open);
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (rt.h's RT_REBOOT_GAME / RT_REBOOT_TITLE)
+// A restart from the menu. Online, the game leaves the session first (the friend is told): restarted alone, the friend's
+// game would wait for it.
+static void game_restart(int kind) {
+    if (net_menu_locked()) net_leave();
+    rt_request_reboot(kind);
+}
 extern "C" int rt_frame_hz(void);             // runtime/hle/vi.c (the rate the game booted with)
 static bool g_tabs_in_game;  // (tabs_body's in_game: the pages drawn are the in-game menu's)
 // The menu in game: a bar drops down from the top over the game, its entries in a row (the one the cursor is on lit),
@@ -776,7 +785,7 @@ static void tab_display(void) {
                            "The game starts again at this frame rate. Progress since your last save is lost.")) {
                 LOG("[menu] frame rate %d chosen: the game boots again\n", g_settings.frame_rate);
                 settings_save();
-                rt_request_reboot(RT_REBOOT_GAME);
+                game_restart(RT_REBOOT_GAME);
                 set_open(false);
             }
         }
@@ -834,6 +843,8 @@ static void tab_display(void) {
                         "white stay as they are.", false))
             g_settings.brightness = 50 + bi * 10;
     }
+    opt_toggle("Hide HUD", &g_settings.hide_hud, false,
+               "Hides the hearts, counters and items in levels. The pause menu still shows.");
     {   // on / off, and its corner under it (user 2026-11-12): show_fps is the corner shown (or off), fps_corner the one
         // it comes back to
         static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
@@ -852,6 +863,23 @@ static void tab_display(void) {
         opt_toggle("Show advanced information", &g_settings.fps_advanced, false,
                    "Adds a frame time graph, CPU and GPU load, memory, the renderer's work, shader builds and the "
                    "current level. Mostly for testing and bug reports.");
+        opt_child_end();
+    }
+    {   // the input display (runtime/ui/input_display.mm): as Show FPS, on / off and its corner
+        static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
+        bool on = g_settings.input_display != FPS_OFF;
+        if (g_settings.input_corner <= FPS_OFF || g_settings.input_corner >= N_FPS_CORNERS) g_settings.input_corner = FPS_BOTTOM_LEFT;
+        if (opt_toggle("Input display", &on, false, "Shows the buttons you press in a corner of the screen."))
+            g_settings.input_display = on ? g_settings.input_corner : FPS_OFF;
+        opt_child_begin(on);
+        if (!on) opt_disable_next(), opt_needs_next("Input display");
+        int ci = g_settings.input_corner - FPS_TOP_LEFT;
+        if (opt_choice("Position", &ci, corners, 4, 2, "Which corner the input display sits in.")) {
+            g_settings.input_corner = FPS_TOP_LEFT + ci;
+            if (on) g_settings.input_display = g_settings.input_corner;
+        }
+        if (!on) opt_disable_next(), opt_needs_next("Input display");
+        opt_toggle("Show in recordings", &g_settings.input_display_rec, true, "Videos recorded with F12 show it too.");
         opt_child_end();
     }
 #ifdef __APPLE__
@@ -1044,6 +1072,228 @@ static void tab_display(void) {
     opt_end();
 }
 
+// Recording (F12, runtime/record.h): every option is read when a recording starts, so they're greyed out while one runs
+static void rec_size_text(char *out, size_t cap, double bytes) {  // "245 MB", "1.4 GB"
+    if (bytes >= 1e9) snprintf(out, cap, "%.1f GB", bytes / 1e9);
+    else snprintf(out, cap, "%.0f MB", bytes / 1e6);
+}
+
+// A choice of values (minutes, MB: 0 Off) as a row
+static void rec_value_choice(const char *label, int *v, const int *vals, const char *const *names, int n, const char *desc,
+                             bool off) {
+    int i = 0;
+    for (int k = 0; k < n; k++) if (vals[k] == *v) i = k;
+    if (off) opt_disable_next();
+    if (opt_choice(label, &i, (const char **)names, n, 0, desc)) *v = vals[i];
+}
+
+static void SDLCALL rec_folder_picked(void *, const char *const *files, int) {
+    if (!files || !files[0]) return;  // (cancelled)
+    snprintf(g_settings.rec_dir, sizeof g_settings.rec_dir, "%s", files[0]);
+    settings_save();
+}
+
+static void tab_recording(void) {
+    opt_begin("##recording", ImGui::GetFontSize() / 34);
+    RecStats st;
+    rec_stats(&st);
+    bool on = st.running;
+    opt_section("Recording");
+    opt_button_next();
+    if (opt_action(on ? "Stop recording" : "Start recording", "",
+                   "Records every frame the game draws, with its sound and without the menu. F12 starts and stops it at "
+                   "any time.")) {
+        rec_toggle();
+        if (!on) set_open(false);  // (back to the game: the recording starts there)
+    }
+    if (!on) opt_disable_next();
+    opt_button_next();
+    if (opt_action(st.paused ? "Resume recording" : "Pause recording", "",
+                   "Leaves everything out of the video until you resume, so the video goes on from where it stopped. "
+                   "Shift+F12 pauses and resumes at any time."))
+        rec_pause_toggle();
+    char status[256], size[32];
+    rec_size_text(size, sizeof size, (double)st.bytes);
+    if (on) {
+        int t = (int)st.seconds;
+        snprintf(status, sizeof status, "%s %d:%02d, %s", st.paused ? L("Paused") : L("Recording"), t / 60, t % 60, size);
+    } else snprintf(status, sizeof status, "%s", rec_last_error()[0] ? L("Couldn't record") : L("Not recording"));
+    char sdesc[768] = "";
+    size_t o = 0;
+    if (rec_last_error()[0] && !on) o += snprintf(sdesc + o, sizeof sdesc - o, "%s\n\n", rec_last_error());
+    if (on || st.frames) {  // (stopped: the last recording's)
+        o += snprintf(sdesc + o, sizeof sdesc - o, "%s %llu", L("Frames:"), (unsigned long long)st.frames);
+        if (st.repeats) o += snprintf(sdesc + o, sizeof sdesc - o, " (%llu %s)", (unsigned long long)st.repeats, L("repeated while loading"));
+        o += snprintf(sdesc + o, sizeof sdesc - o, "\n%s %s", L("Size:"), size);
+        if (st.part > 1) o += snprintf(sdesc + o, sizeof sdesc - o, ", %d %s", st.part, L("files"));
+        if (st.mbps > 0) o += snprintf(sdesc + o, sizeof sdesc - o, "\n%s %.0f Mbit/s", L("Average:"), st.mbps);
+        o += snprintf(sdesc + o, sizeof sdesc - o, "\n");
+    }
+    if (rec_encoder_used()[0]) snprintf(sdesc + o, sizeof sdesc - o, "%s %s", L("Encoder:"), rec_encoder_used());
+    if (rec_last_error()[0] && !on) opt_warn_next();
+    opt_shown_next();
+    opt_action("Status", status, sdesc[0] ? sdesc : L("Whether a recording is running, how long it is and its size so far."));
+    {  // the size a minute of video takes: the bitrate, or the last recording's average with constant quality
+        ImGuiIO &io = ImGui::GetIO();
+        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160};
+        double h = heights[g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : 0];
+        double w = h ? h * 16 / 9 : io.DisplaySize.x * io.DisplayFramebufferScale.x;
+        if (!h) h = io.DisplaySize.y * io.DisplayFramebufferScale.y;
+        double hz = g_settings.frame_rate == 120 ? 120 : 60;
+        double v = on ? st.mbps : g_settings.rec_rc != REC_RC_CQ ? (g_settings.rec_mbps ? g_settings.rec_mbps : w * h * hz * 0.25 / 1e6) : st.mbps;
+        if (!on && v > 0 && g_settings.rec_audio) {
+            static const double lossless[N_REC_ACODECS] = {0, 0, 0.9, 1.5};
+            int a = g_settings.rec_acodec >= 0 && g_settings.rec_acodec < N_REC_ACODECS ? g_settings.rec_acodec : 0;
+            v += lossless[a] ? lossless[a] : g_settings.rec_akbps / 1000.0;
+        }
+        char est[64];
+        if (v > 0) {
+            char m[32];
+            rec_size_text(m, sizeof m, v * 1e6 / 8 * 60);
+            snprintf(est, sizeof est, "%s %s %s", L("about"), m, L("a minute"));
+        } else snprintf(est, sizeof est, "%s", L("After a recording"));
+        opt_shown_next();
+        opt_action("Size", est,
+                   "How much space a minute of video takes. With constant quality it depends on the picture: this is "
+                   "the last recording's average.");
+    }
+
+    opt_section("Video");
+    bool pics = g_settings.rec_format == REC_FMT_PNG;  // (pictures: no video codec, the sound as PCM)
+    static const char *sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K"};
+    if (on) opt_disable_next();
+    opt_choice("Resolution", &g_settings.rec_size, sizes, N_REC_SIZES, REC_SIZE_WINDOW,
+               "The video's size. Window records the picture at the size it has in the window. The others keep the "
+               "window's shape at that height.");
+    static const char *codecs[] = {"H.264", "H.265 (HEVC)", "AV1"};
+    if (on || pics) opt_disable_next();
+    opt_choice("Codec", &g_settings.rec_codec, codecs, N_REC_CODECS, REC_CODEC_H264,
+               "H.264 plays everywhere. H.265 and AV1 make smaller files at the same quality. AV1 needs a newer "
+               "graphics card (NVIDIA RTX 40, AMD RX 7000, Intel Arc).");
+    static const char *encs[] = {LN("Auto"), "NVIDIA NVENC", "AMD AMF", "Media Foundation"};
+    if (on || pics) opt_disable_next();
+    opt_choice("Encoder", &g_settings.rec_encoder, encs, N_REC_ENCS, REC_ENC_AUTO,
+               "What compresses the video, on your graphics card. Auto picks the first that works. Media Foundation is "
+               "Windows' own and works with any graphics card, Intel's too.");
+    static const char *rcs[] = {LN("Constant quality"), LN("Variable bitrate"), LN("Constant bitrate")};
+    if (on || pics) opt_disable_next();
+    opt_choice("Rate control", &g_settings.rec_rc, rcs, N_REC_RCS, REC_RC_CQ,
+               "Constant quality keeps the picture the same and lets the file size change. The bitrates keep the file "
+               "size steady: variable lets busy scenes take more.");
+    opt_child_begin(true);
+    if (on || pics || g_settings.rec_rc != REC_RC_CQ) opt_disable_next();
+    opt_int("Quality level", &g_settings.rec_cq, 1, 51, 1, 20, "%d",
+            "Constant quality: lower is sharper with bigger files. 15 to 25 suits most videos.");
+    if (on || pics || g_settings.rec_rc == REC_RC_CQ) opt_disable_next();
+    opt_int("Bitrate", &g_settings.rec_mbps, 0, 300, 5, 0, "%d Mbit/s",
+            "Variable and constant bitrate: the video's data rate. Auto is about 30 Mbit/s at 1080p 60 fps.", LN("Auto"));
+    opt_child_end();
+    static const char *presets[] = {LN("Fastest"), LN("Fast"), LN("Balanced"), LN("Quality"), LN("Best")};
+    if (on || pics) opt_disable_next();
+    opt_choice("Preset", &g_settings.rec_preset, presets, N_REC_PRESETS, REC_PRESET_BALANCED,
+               "How hard the encoder works. Best looks better at the same size and is slower. Media Foundation has "
+               "no presets.");
+    {  // HDR video: the game's own HDR picture (Settings > Video > HDR), 10-bit BT.2020 PQ (record.c)
+        int hs = vk_hdr_status();
+        bool game_hdr = hs == 1 || hs == 2;
+        const char *why = !game_hdr ? L("Turn on HDR in Settings > Video first.")
+                        : g_settings.rec_hdr && pics ? L("Pictures are recorded in SDR.")
+                        : g_settings.rec_hdr && g_settings.rec_codec == REC_CODEC_H264 ? L("HDR needs H.265 or AV1: choose one in Codec.")
+                        : g_settings.rec_hdr && g_settings.rec_encoder == REC_ENC_MF ? L("HDR needs the NVIDIA or AMD encoder.")
+                                                                                       : "";
+        char d[768];
+        snprintf(d, sizeof d, "%s%s%s",
+                 L("10-bit video with the game's HDR highlights, for HDR displays and YouTube. Uses the white and peak "
+                   "brightness from Settings > Video."),
+                 why[0] ? "\n\n" : "", why);
+        if (g_settings.rec_hdr && game_hdr && why[0]) opt_warn_next();
+        if (on || !game_hdr) opt_disable_next();
+        opt_shown_next();
+        opt_toggle(L("HDR"), &g_settings.rec_hdr, false, d);
+    }
+
+    opt_section("Audio");
+    if (on) opt_disable_next();
+    opt_toggle("Record sound", &g_settings.rec_audio, true, "The game's sound in the video.");
+    opt_child_begin(g_settings.rec_audio);
+    static const char *acodecs[] = {"AAC", "Opus", "FLAC", "PCM"};
+    if (on || pics || !g_settings.rec_audio) opt_disable_next();
+    opt_choice("Audio codec", &g_settings.rec_acodec, acodecs, N_REC_ACODECS, REC_ACODEC_AAC,
+               "AAC plays everywhere. Opus is smaller at the same quality. FLAC and PCM keep the sound exactly as the "
+               "game made it, in bigger files.");
+    {
+        static const char *kb[] = {"128 kbps", "192 kbps", "256 kbps", "320 kbps"};
+        static const int kv[] = {128, 192, 256, 320};
+        int ki = 1;
+        for (int i = 0; i < 4; i++) if (kv[i] == g_settings.rec_akbps) ki = i;
+        bool lossy = g_settings.rec_acodec == REC_ACODEC_AAC || g_settings.rec_acodec == REC_ACODEC_OPUS;
+        if (on || pics || !g_settings.rec_audio || !lossy) opt_disable_next();
+        if (opt_choice("Audio bitrate", &ki, kb, 4, 1, "AAC and Opus: higher sounds better, with bigger files.", false))
+            g_settings.rec_akbps = kv[ki];
+        static const char *rates[] = {"48 kHz", "44.1 kHz"};
+        int ri = g_settings.rec_arate == 44100 ? 1 : 0;
+        if (on || !g_settings.rec_audio || g_settings.rec_acodec == REC_ACODEC_OPUS) opt_disable_next();
+        if (opt_choice("Sample rate", &ri, rates, 2, 0, "48 kHz is the game's own. Opus is always 48 kHz."))
+            g_settings.rec_arate = ri ? 44100 : 48000;
+    }
+    opt_child_end();
+
+    opt_section("Files");
+    static const char *fmts[] = {"MP4", "MKV", "MOV", LN("PNG pictures")};
+    bool fits = rec_combo_ok(g_settings.rec_format, g_settings.rec_codec, g_settings.rec_acodec, g_settings.rec_audio);
+    if (!fits) opt_warn_next();
+    if (on) opt_disable_next();
+    opt_choice("File type", &g_settings.rec_format, fmts, N_REC_FMTS, REC_FMT_MP4,
+               fits ? "MP4 plays everywhere. MKV keeps what was recorded if the game closes suddenly. MOV is for "
+                      "editing on a Mac. PNG pictures saves every frame as a picture in a folder, with the sound as a "
+                      "WAV: the most exact, and very big."
+                    : "This file type can't hold the codecs chosen above. Choose another file type or codec.");
+    if (on) opt_disable_next();
+    opt_text("File name", g_settings.rec_name, sizeof g_settings.rec_name, "Unbarreled {date} {time}",
+             "The videos' names. {date}, {time}, {res}, {fps} and {codec} are filled in.");
+    char where[1100];
+    rec_folder(where, sizeof where);
+#ifdef _WIN32
+    for (char *p = where; *p; p++) if (*p == '/') *p = '\\';
+#endif
+    opt_shown_next();
+    opt_action("Folder", where, "Where videos are saved.");
+    if (on) opt_disable_next();
+    opt_button_next();
+    if (opt_action("Choose folder", "", "Pick any folder for your videos."))
+        SDL_ShowOpenFolderDialog(rec_folder_picked, NULL, SDL_GetKeyboardFocus(), g_settings.rec_dir[0] ? g_settings.rec_dir : NULL, false);
+    if (g_settings.rec_dir[0]) {
+        if (on) opt_disable_next();
+        opt_button_next();
+        if (opt_action("Use the default folder", "", "Saves videos in the recordings folder next to the game again."))
+            g_settings.rec_dir[0] = 0, settings_save();
+    }
+    opt_button_next();
+    if (opt_action("Open folder", "", "Shows your videos in the file browser.")) {
+        char dir[1100], url[1200];
+        rec_folder(dir, sizeof dir);
+        SDL_CreateDirectory(dir);
+        snprintf(url, sizeof url, "file:///%s", dir);
+        for (char *p = url; *p; p++) if (*p == '\\') *p = '/';
+        SDL_OpenURL(url);
+    }
+
+    opt_section("Length");
+    static const int split_mins[] = {0, 5, 10, 15, 30, 60};
+    static const char *split_min_names[] = {LN("Off"), "5 min", "10 min", "15 min", "30 min", "1 h"};
+    rec_value_choice("Split every", &g_settings.rec_split_min, split_mins, split_min_names, 6,
+                     "Starts a new file after this much video. Each file plays on its own.", on);
+    static const int split_mbs[] = {0, 1024, 2048, 4096, 8192};
+    static const char *split_mb_names[] = {LN("Off"), "1 GB", "2 GB", "4 GB", "8 GB"};
+    rec_value_choice("Split at size", &g_settings.rec_split_mb, split_mbs, split_mb_names, 5,
+                     "Starts a new file when one reaches this size.", on);
+    static const int limits[] = {0, 1, 5, 10, 15, 30, 60, 120};
+    static const char *limit_names[] = {LN("Off"), "1 min", "5 min", "10 min", "15 min", "30 min", "1 h", "2 h"};
+    rec_value_choice("Stop after", &g_settings.rec_limit_min, limits, limit_names, 8,
+                     "Stops the recording after this much video.", on);
+    opt_end();
+}
+
 // Touch screens, a page of the bar's own: called right after opt_begin: the page's own X at the top right of the rows' panel with the page's name on its line
 // (a title for the whole page, as the Randomizer's column headings: the sections scroll under it), then the rows in a
 // list that scrolls on its own (the panel itself doesn't, so the X stays). The X in the screen's corner was under the
@@ -1130,7 +1380,7 @@ static void tab_mods(bool in_game) {
         if (opt_action("Restart game to apply", "", "Mods change when the game starts. Progress since your last save is lost.")) {
             LOG("[menu] mods changed: the game boots again\n");
             settings_save();
-            rt_request_reboot(RT_REBOOT_GAME);
+            game_restart(RT_REBOOT_GAME);
             set_open(false);
         }
     }
@@ -1234,16 +1484,17 @@ static void ask_popup(float scale) {
     else if (pick == ASK_RESET) {
         LOG("[menu] reset: the game boots again\n");
         settings_save();
-        rt_request_reboot(RT_REBOOT_GAME);
+        game_restart(RT_REBOOT_GAME);
         set_open(false);
     } else if (pick == ASK_LAUNCHER) {
         LOG("[menu] quit: back to the start screen\n");
         settings_save();
-        rt_request_reboot(RT_REBOOT_TITLE);
+        game_restart(RT_REBOOT_TITLE);
         set_open(false);
     } else if (pick == ASK_QUIT) {
         LOG("[menu] quit: to the desktop\n");
         settings_save();
+        if (net_menu_locked()) net_leave();  // (the friend is told at once)
         SDL_Event q = {};
         q.type = SDL_EVENT_QUIT;
         SDL_PushEvent(&q);
@@ -1532,7 +1783,7 @@ static void general_draw(float scale) {
                            "The game starts again in this language. Progress since your last save is lost.")) {
                 LOG("[menu] language %s chosen: the game boots again\n", settings_language());
                 settings_save();
-                rt_request_reboot(RT_REBOOT_GAME);
+                game_restart(RT_REBOOT_GAME);
                 set_open(false);
             }
         }
@@ -1559,7 +1810,7 @@ static void general_draw(float scale) {
                            "The game starts again with this version. Progress since your last save is lost.")) {
                 LOG("[menu] game version %s chosen: the game starts again\n", labels[cur]);
                 settings_save();
-                rt_request_reboot(RT_REBOOT_RELAUNCH);
+                game_restart(RT_REBOOT_RELAUNCH);
                 set_open(false);
             }
         }
@@ -1694,6 +1945,88 @@ extern "C" float menu_page_corner(int tab, float scale) {
 // false: nothing of the game is loaded yet - the tabs that need it are greyed out; prelaunch: the start screen's own
 // first tab, game files and fonts, drawn by launcher.mm). only: one page alone, without the tab bar (the in-game menu
 // bar's pages but Settings).
+// Online (runtime/hle/netplay.c): play with a friend on their own PC. Each picks Host or Join, sends their code and
+// enters the other's; the host's save and settings are used, and both games restart for it.
+static void tab_online(void) {
+    opt_begin("##online", ImGui::GetFontSize() / 34);
+    NetInfo in;
+    net_info(&in);
+    static char friend_code[64];
+    opt_section("Online");
+    if (in.phase == NET_IDLE || in.phase == NET_ENDED) {
+        if (in.phase == NET_ENDED && in.status[0]) {
+            opt_warn_next();
+            opt_shown_next();
+            opt_action("Status", in.status, "What happened last.");
+        }
+        opt_button_next();
+        if (opt_action("Host a game", "", "You're player 1. Your save and settings are used. The game restarts when your "
+                       "friend joins."))
+            friend_code[0] = 0, net_open(true);
+        opt_button_next();
+        if (opt_action("Join a game", "", "You're player 2, on your friend's save. Your own saves aren't touched. The "
+                       "game restarts when you connect."))
+            friend_code[0] = 0, net_open(false);
+        opt_end();
+        return;
+    }
+    opt_shown_next();
+    opt_action("Status", in.status, in.host ? "You're player 1." : "You're player 2.");
+    if (in.phase == NET_LOOKUP || in.phase == NET_CODE) {
+        opt_shown_next();
+        opt_action("Your code", in.code[0] ? in.code : "...",
+                   "Send it to your friend (a message, a chat). It holds your internet address: share it with friends only.");
+        if (!in.code[0]) opt_disable_next();
+        opt_button_next();
+        if (opt_action("Copy your code", "", "Copies your code, to paste in a message to your friend.")) SDL_SetClipboardText(in.code);
+        if (in.strict_router) {
+            opt_warn_next();
+            opt_shown_next();
+            opt_action("Router", "Strict", "Your router may not let your friend's game in. If connecting fails, try another "
+                       "network, or a virtual network app both of you run.");
+        }
+        if (in.phase != NET_CODE) opt_disable_next();
+        opt_text("Friend's code", friend_code, sizeof friend_code, "Paste your friend's code", "The code your friend sent you.");
+        if (in.phase != NET_CODE) opt_disable_next();
+        opt_button_next();
+        if (opt_action("Paste friend's code", "", "Pastes a code you copied.")) {
+            char *t = SDL_GetClipboardText();
+            if (t) snprintf(friend_code, sizeof friend_code, "%s", t), SDL_free(t);
+        }
+        static char why[200];
+        if (in.phase != NET_CODE || !friend_code[0]) opt_disable_next();
+        opt_button_next();
+        if (opt_action("Connect", "", "Both of you press Connect, in any order.")) {
+            why[0] = 0;
+            net_connect(friend_code, why, sizeof why);
+        }
+        if (why[0]) {
+            opt_warn_next();
+            opt_shown_next();
+            opt_action("Code", why, "Check the code and try again.");
+        }
+    }
+    if (in.phase == NET_PLAYING) {
+        char ping[32], delay[32];
+        snprintf(ping, sizeof ping, in.ping_ms < 0 ? "-" : "%d ms", in.ping_ms);
+        snprintf(delay, sizeof delay, "%d %s", in.delay, L("frames"));
+        opt_shown_next();
+        opt_action("Ping", ping, "How long a message takes to your friend's game and back.");
+        opt_shown_next();
+        opt_action("Input delay", delay, "Both games use each controller this many frames after it's pressed, so neither "
+                   "waits for the other.");
+        if (in.out_of_sync) opt_warn_next();
+        opt_shown_next();
+        opt_action("Games", in.out_of_sync ? "Out of sync" : "In sync",
+                   in.out_of_sync ? "Your games no longer match. Leave and connect again." : "Both games are the same.");
+    }
+    opt_button_next();
+    if (opt_action(in.phase == NET_PLAYING ? "Leave" : "Cancel", "",
+                   in.phase == NET_PLAYING ? "Stops playing online. The game restarts on your own save." : "Stops connecting."))
+        net_leave(), friend_code[0] = 0;
+    opt_end();
+}
+
 // The Settings windows on the desktop: a Back button at the foot (B / Esc too) - g_page_foot is its room under the
 // page (0: none), g_back_pressed its click
 static float g_page_foot;
@@ -1704,25 +2037,25 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     g_tabs_in_game = in_game;
     // (id: the page; -1 = Prelaunch)
     struct Tab { const char *name; int id; bool on; };
-    Tab tabs[14];
+    Tab tabs[16];
     int ntabs = 0;
     if (prelaunch) tabs[ntabs++] = {LN("System"), -1, true};
     static const char *names[] = {LN("Video"), LN("Audio"), LN("Save Editor"), LN("Randomizer"), LN("Warp"),
                                   LN("Cheats"), LN("Gameplay"), LN("Cosmetics"), PLAT_TOUCH ? LN("Controller") : LN("Controls"), LN("Quit"),
-                                  LN("Touch"), LN("General"), "", LN("Mods")};
+                                  LN("Touch"), LN("General"), LN("Recording"), LN("Mods"), LN("Online")};
     // General, Controls, Video, Audio, Cheats (ids stay: test hooks; General leads, after the start screen's System).
     // Quit is the in-game menu bar's own entry. LAS's Save Editor, Randomizer, Warp, Gameplay and Cosmetics went with
-    // its features (their ids stay unused), and 12 was Recording. Touch screens: Touch after General. Mods last.
-    // Cheats only in game (greyed out on the start screen)
+    // its features (their ids stay unused). 12 is Recording, 14 Online. Touch screens: Touch after General. Mods last.
+    // Cheats and Online only in game (greyed out on the start screen); Cheats not while playing online (the host's)
 #if PLAT_TOUCH
-    static const int order[] = {11, 10, 8, 0, 1, 5, 13};
+    static const int order[] = {11, 10, 8, 0, 1, 12, 5, 14, 13};
 #else
-    static const int order[] = {11, 8, 0, 1, 5, 13};
+    static const int order[] = {11, 8, 0, 1, 12, 5, 14, 13};
 #endif
     int keep_tab = g_tab;  // (one page alone: the Settings window's tab stays as it was)
     if (only != -1000) tabs[ntabs++] = {names[only], only, true}, g_tab = only;
     else
-        for (int i : order) tabs[ntabs++] = {names[i], i, in_game || i != 5};
+        for (int i : order) tabs[ntabs++] = {names[i], i, (in_game || (i != 5 && i != 14)) && !(i == 5 && net_menu_locked())};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
     if (!tabs[cur].on) cur = 0;
@@ -1903,10 +2236,19 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
         case -1: prelaunch(scale); break;
         case 0: tab_display(); break;
         case 1: tab_audio(); break;
+        case 12: tab_recording(); break;
+        case 14: tab_online(); break;
         case 13: tab_mods(in_game); break;
         case 11: general_draw(scale); break;
         case 8: controls_tab_draw(scale); break;
-        case 5: cheats_draw(scale); break;
+        case 5:
+            if (cheats_draw(scale, in_game)) {
+                LOG("[menu] Always Rambi switched: the game boots again\n");
+                settings_save();
+                game_restart(RT_REBOOT_GAME);
+                set_open(false);
+            }
+            break;
 #if PLAT_TOUCH
         case 10: touch_tab_draw(scale); break;
 #endif
@@ -2316,8 +2658,13 @@ static void status_draw(float scale) {
 }
 
 static bool render_needed(bool open, bool kbd, bool touch) {
-    return open || kbd || g_settings.show_fps || touch || g_status_done.load() >= 0;
+    return open || kbd || g_settings.show_fps || g_settings.input_display || touch || g_status_done.load() >= 0 ||
+           rec_running() || rec_error_recent();
 }
+
+// (runtime/ui/input_display.mm)
+ImFont *menu_overlay_font(void) { return g_font ? g_font : ImGui::GetFont(); }
+ImGuiContext *menu_overlay_context(void) { return g_inited ? g_ctx : NULL; }
 
 #ifdef __APPLE__
 void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> target) {
@@ -2372,8 +2719,15 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_unlock(&q_lock);
             int rw = 0, rh = 0;  // (Dynamic: the render size shown with the frame rate)
             if (g_settings.show_fps && g_settings.dyn_res && fsr_mode_share(g_settings.fsr_mode) <= 0) output_scale_render_size(&rw, &rh);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rw, rh);
+            RecStats rs;  // (the REC mark: its time, pause and size)
+            rec_stats(&rs);
+            InputShown in = {};  // (the input display: what it shows, and how the buttons are named)
+            if (g_settings.input_display) input_shown(&in);
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f %dx%d rec %d %d %llu in %d %x %d %d %d %d %d",
+                                  tw, th, (int)g_settings.show_fps, g_settings.show_fps ? g_fps_shown : 0.0, rw, rh,
+                                  rs.running ? (int)rs.seconds : rec_error_recent() ? -2 : -1, (int)rs.paused,
+                                  (unsigned long long)(rs.bytes / 1000000), g_settings.input_display, in.b, in.lx, in.ly,
+                                  g_settings.prompts, input_pad_family(), g_settings.face_by_label);
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -2451,6 +2805,54 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
                                 ImVec2(right ? 1.0f : 0.0f, bottom ? 1.0f : 0.0f));
         if (g_settings.fps_advanced) perf_overlay(scale);
         else fps_box(scale);
+    }
+    if (!open) input_display_overlay(scale);  // (not over the menu: the game gets no buttons while it's open)
+
+    if (rec_running() || rec_error_recent()) {  // (F12, runtime/record.h; drawn over the window only, never in the
+        // video) - the opposite top corner to a top-right frame rate counter. A recording that couldn't start says why.
+        float m = 20 * scale, r = 9 * scale;
+        bool left = g_settings.show_fps == FPS_TOP_RIGHT;
+        ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
+        float fs = 22 * scale;
+        int t = (int)rec_seconds();
+        char label[256];
+        RecStats st;
+        rec_stats(&st);
+        char size[32];
+        rec_size_text(size, sizeof size, (double)st.bytes);
+        if (rec_running()) snprintf(label, sizeof label, "%s %d:%02d  %s", st.paused ? L("PAUSED") : "REC", t / 60, t % 60, size);
+        else snprintf(label, sizeof label, "%s %s", L("Couldn't record:"), rec_last_error());
+        ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, label);
+        float x = left ? m : io.DisplaySize.x - m - ts.x - 2.6f * r;
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        dl->AddRectFilled(ImVec2(x - 0.6f * r, m - 0.5f * r), ImVec2(x + 2.6f * r + ts.x + 0.4f * r, m + 2.5f * r),
+                          IM_COL32(0, 0, 0, 140), r);
+        if (rec_paused()) {  // (two bars: paused)
+            dl->AddRectFilled(ImVec2(x + 0.2f * r, m + 0.1f * r), ImVec2(x + 0.8f * r, m + 1.9f * r), IM_COL32(255, 255, 255, 255));
+            dl->AddRectFilled(ImVec2(x + 1.2f * r, m + 0.1f * r), ImVec2(x + 1.8f * r, m + 1.9f * r), IM_COL32(255, 255, 255, 255));
+        } else dl->AddCircleFilled(ImVec2(x + r, m + r), r, IM_COL32(230, 40, 40, 255));
+        dl->AddText(f, fs, ImVec2(x + 2.4f * r, m + r - ts.y * 0.5f), IM_COL32(255, 255, 255, 255), label);
+    }
+
+    {   // online play (runtime/hle/netplay.c): waiting for the friend's game, out of sync, or the session ended
+        NetInfo ni;
+        net_info(&ni);
+        static double ended_at = -1;
+        static NetPhase last = NET_IDLE;
+        if (ni.phase == NET_ENDED && last == NET_PLAYING) ended_at = ImGui::GetTime();
+        last = ni.phase;
+        const char *msg = ni.phase == NET_PLAYING && ni.waiting ? L("Waiting for your friend...")
+                        : ni.phase == NET_PLAYING && ni.out_of_sync ? L("Out of sync with your friend")
+                        : ended_at >= 0 && ImGui::GetTime() - ended_at < 8 ? ni.status : NULL;
+        if (msg && msg[0]) {
+            ImFont *f = g_font_big ? g_font_big : ImGui::GetFont();
+            float fs = 22 * scale, m = 20 * scale, pad = 10 * scale;
+            ImVec2 ts = f->CalcTextSizeA(fs, FLT_MAX, 0, msg);
+            float x = (io.DisplaySize.x - ts.x) * 0.5f;
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            dl->AddRectFilled(ImVec2(x - pad, m - pad * 0.6f), ImVec2(x + ts.x + pad, m + ts.y + pad * 0.6f), IM_COL32(0, 0, 0, 160), pad);
+            dl->AddText(f, fs, ImVec2(x, m), IM_COL32(255, 255, 255, 255), msg);
+        }
     }
 
     if (g_status_done.load() >= 0) status_draw(scale);

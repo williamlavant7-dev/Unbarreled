@@ -135,6 +135,16 @@ GA_ADDR(SCRIPT_OBJECT_DATA,               0x38)
 GA_ADDR(SCRIPT_OBJECT_TARGETS,            0x58)
 GA_ADDR(SCRIPT_OBJECT_ACTIVE,             0xa8)
 GA_ADDR(SCRIPT_OBJECTS_CLASS_SLOT,        0x700695e678)
+// Online play and the determinism tests (runtime/hle/det.c): Globals g_tick (the game's tick: it stops while a scene
+// loads), g_random_info and seeds (its random numbers: generators and their seeds), g_all_player_list (the players'
+// List<IScriptObject>, as ScriptGetPlayer reads it), and an IScriptObject's m_frame (its matrix: the position in
+// floats 9-11) and m_editor_id
+GA_ADDR(GLOBALS_TICK,                     0x4a0)
+GA_ADDR(GLOBALS_RANDOM_INFO,              0x548)
+GA_ADDR(GLOBALS_SEEDS,                    0x550)
+GA_ADDR(GLOBALS_PLAYERS,                  0xd70)
+GA_ADDR(SCRIPT_OBJECT_FRAME,              0x68)
+GA_ADDR(SCRIPT_OBJECT_EDITOR_ID,          0x128)
 // Picking a world (finish_world_switch): CMapManager mPath (the paths DK is to walk), mTokenAreaNodeId (the level
 // IScriptObject DK stands on), mLastZoomedAreaId (the world shown), mIslandState and mZoomRequest, a level's
 // mCompleted, and the two functions the map puts DK on a level with: SetCurrentAreaNode, SetTokenAreaNodeId
@@ -161,6 +171,54 @@ GA_ADDR(CLOUD_SET_CAMERA_AS_OVERLAY,      0x7002d6e5f0)
 GA_ADDR(CLOUD_IS_OVERLAY,                 0x90)
 GA_ADDR(CLOUD_ACTIVE_CAMERA,              0x98)
 GA_ADDR(BEHAVIOUR_IS_ACTIVE_AND_ENABLED,  0x70050335c0)
+// DKCR: the HUD in a level (runtime/hle/hud.c): InGameHudUnityAdapter's InGameHudUpdate, InGameHudOnPause and
+// InGameHudOnUnpause (delegates the game calls each frame in play, and as it pauses and goes on) and its
+// m_gameplayUIController; GameplayUIController's parts - m_offscreenIndicatorControllerGO (the bubble a player off
+// screen is shown in), m_basePanelGO (the hearts, items and counters), the HealthPanelController and its own
+// CanvasGroup (the CanvasGroup type comes from it), m_secretUIController (the bonus room's timer and count) - and the
+// Unity functions the parts are given a CanvasGroup of ours with
+GA_ADDR(HUD_UPDATE,                       0x7002e444e0)
+GA_ADDR(HUD_ON_PAUSE,                     0x7002e448d0)
+GA_ADDR(HUD_ON_UNPAUSE,                   0x7002e44ba0)
+GA_ADDR(HUD_UI_CONTROLLER,                0x20)
+GA_ADDR(UI_OFFSCREEN_PANEL,               0x28)
+GA_ADDR(UI_BASE_PANEL,                    0x30)
+GA_ADDR(UI_HEALTH_PANEL,                  0x70)
+GA_ADDR(UI_SECRET_CONTROLLER,             0xb8)
+GA_ADDR(HEALTH_PANEL_CANVAS_GROUP,        0x38)
+GA_ADDR(OBJECT_GET_TYPE,                  0x7004be8340)
+GA_ADDR(COMPONENT_GET_GAME_OBJECT,        0x7005034770)
+GA_ADDR(GAME_OBJECT_GET_COMPONENT,        0x7005034c80)
+GA_ADDR(GAME_OBJECT_ADD_COMPONENT,        0x700503c110)
+GA_ADDR(CANVAS_GROUP_GET_ALPHA,           0x70054f2c20)
+GA_ADDR(CANVAS_GROUP_SET_ALPHA,           0x70054f2d40)
+// DKCR: Always Rambi (runtime/hle/cheats.c): Globals.g_rambi, the level's only Rambi (an IScriptObject, 0 while there's
+// none); RambiCrate.DieAndDeactivate and mIsAlive; basePlayer.Teleport, IsOnGround, mScriptData, mControllerModule,
+// mMountModule and mAlive; CPlayerModuleMount.MountRider and HasAnyRider
+GA_ADDR(GLOBALS_RAMBI,                    0xd80)
+GA_ADDR(RAMBI_CRATE_DIE,                  0x7002c5bd60)
+GA_ADDR(RAMBI_CRATE_ALIVE,                0x38)
+GA_ADDR(PLAYER_TELEPORT,                  0x7002981220)
+GA_ADDR(PLAYER_IS_ON_GROUND,              0x7002980310)
+GA_ADDR(PLAYER_CONTROLLER,                0x1b8)
+GA_ADDR(PLAYER_MOUNT_MODULE,              0x1c0)
+GA_ADDR(PLAYER_DATA,                      0x40)
+GA_ADDR(PLAYER_ALIVE,                     0x11d)
+GA_ADDR(MOUNT_RIDER,                      0x7002a20d00)
+GA_ADDR(MOUNT_HAS_ANY_RIDER,              0x7002a1c640)
+// DKCR: Always Rambi in every level (runtime/hle/cheats.c): IScriptObject.ISO_SetFrame (the frame by reference) and
+// ProcessMessage(message, sender, originator); KONGPlayer.Player_ForceDismount and GetMaster (what DK rides);
+// CPlayerController.mContext.mGrabHeld (the context is a struct, inline at +0x18)
+GA_ADDR(SCRIPT_OBJECT_SET_FRAME,          0x7002bd1380)
+GA_ADDR(SCRIPT_OBJECT_MESSAGE,            0x7002bd4fd0)
+GA_ADDR(PLAYER_FORCE_DISMOUNT,            0x70028ca580)
+GA_ADDR(PLAYER_GET_MASTER,                0x700285d0c0)
+GA_ADDR(CONTROLLER_GRAB_HELD,             0x5c)
+// DKCR: the levels' LevelMain in their scene files (runtime/hle/rambi_levels.c): where its ScriptObjectDataFile's
+// layer list starts (after m_WorldID, five PPtrs, m_IsWorldMap and static_model; 1.0.0's LevelMain has four PPtrs)
+GA_ADDR(LEVEL_MAIN_LAYERS,                108)
+// DKCR: the same, for 1-3's Rambi (level18): where his mrModelObject's m_UseSilhoColor is (1 in 8-4's silhouette Rambi)
+GA_ADDR(RAMBI_MODEL_SILHO_COLOR,          1032)
 // DKCR: Unity's AudioManager in the RomFS file Data/globalgamemanagers (runtime/services/fs.c data_patch): the file's
 // size and where the object starts (Unity 6000.0.28 here, 2022.3.42 in 1.0.0; the same 48-byte layout in both:
 // m_DSPBufferSize at +0x14, m_RequestedDSPBufferSize at +0x2c)

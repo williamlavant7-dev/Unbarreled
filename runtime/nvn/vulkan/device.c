@@ -338,6 +338,9 @@ void vk_log_memory(const char *why) {
             (unsigned long long)(mp->memoryHeaps[i].size >> 20), (unsigned long long)(b[i].budget >> 20),
             (unsigned long long)(b[i].usage >> 20), (unsigned long long)(b[i].statistics.allocationBytes >> 20),
             b[i].statistics.allocationCount);
+    extern uint64_t kernel_window_decommitted(void);  // (kernel.c: blocks of the game's memory window it unmapped)
+    LOG("[vk] memory (%s) game memory given back to the system so far: %llu MB\n", why,
+        (unsigned long long)(kernel_window_decommitted() >> 20));
 }
 
 // ---- pipeline cache file
@@ -1346,7 +1349,10 @@ bool vk_frame_begin(const float clear[4]) {
     if (rq_stopping()) return false;  // quitting: no window image after the window closed (#40)
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
-    if (!w || !h) return false;  // minimised
+    // Minimised: nothing to draw into. Windows keeps reporting the restored size while its surface is 0x0, so the size
+    // alone missed it: every frame then rebuilt the swapchain, failed to acquire and logged it (106,476 lines in a
+    // player's log, 120 a second at 120 fps).
+    if (!w || !h || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return false;
     // The last present (the recorder's, record.c) must be done before the swapchain is used again - acquire and present
     // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain
     WAITING(rec_wait_presents(rec_presents_queued()));
@@ -1934,6 +1940,10 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             if (want != INTERP_OFF) interp_log_stats();
             if (want == INTERP_ON) ip_log();
             else ip_restart = true, ip_hz = ip_rate = 0;  // (off: the next on starts fresh)
+            // Video recording (F12, capture.c): the game's frame, at the picture's size in the window (the window's
+            // own before the first frame placed) - here, so a minimized window's frames are recorded too
+            extern void vk_capture_frame(TexBackend *b, double pw, double ph);
+            vk_capture_frame(b, ip_place.ok ? ip_place.vw : g_vk.sc_extent.width, ip_place.ok ? ip_place.vh : g_vk.sc_extent.height);
         }
     }
     static const float black[4] = {0, 0, 0, 1};
@@ -1975,8 +1985,11 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         }
         OutScale os;
         // (wider than 16:9 with Aspect ratio Unlocked: DKCR's cameras widen with it, tools/patches_dkcr.py. A taller
-        // window keeps the 16:9 picture: a narrower camera would cut the sides off a level)
-        output_scale(dw, dh, g_settings.aspect == ASPECT_UNLOCKED && dw * 9 > dh * 16, SDL_GetTicksNS() / 1e9, game_ms, win_ms, &os);
+        // window keeps the 16:9 picture: a narrower camera would cut the sides off a level. Online, 16:9 for both: what
+        // the cameras see is the game's too - what is on screen - and has to be the same on both PCs)
+        extern bool net_session(void);
+        output_scale(dw, dh, g_settings.aspect == ASPECT_UNLOCKED && dw * 9 > dh * 16 && !net_session(), SDL_GetTicksNS() / 1e9,
+                     game_ms, win_ms, &os);
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         output_scale_log((unsigned long long)frame, dw, dh, &os);  // (diagnostics: [scale] on a change)
         float crop[4] = {0, 0, 1, 1};  // uv origin and size: the whole game image
@@ -2105,6 +2118,8 @@ static void present_hooks(void) {
     pace_frame();  // (pace.c: the game's 30 fps mode when frames don't fit 60)
     extern void input_frame(uint64_t frame);
     input_frame(total_frames);
+    extern void det_frame(uint64_t frame);  // (runtime/hle/det.c: determinism tests)
+    det_frame(total_frames);
     static long slow_ms = -1;  // LARECOMP_SIM_SLOW_FRAME_MS=<ms>: sleep per presented frame (simulate a slow machine)
     if (slow_ms < 0) slow_ms = getenv("LARECOMP_SIM_SLOW_FRAME_MS") ? atol(getenv("LARECOMP_SIM_SLOW_FRAME_MS")) : 0;
     static long slow_until = -1;  // LARECOMP_SLOW_FRAME_UNTIL=<frame>: the stall ends there (frame pacing recovery tests)
@@ -2316,8 +2331,11 @@ int ui_run(void) {
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        // The events there are now, then the polls below. The active controller's motion sensor (hle/motion.c) sends
+        // events hundreds of times a second: waiting for a quiet moment never ended with a DualSense in use, so a reboot
+        // the menu asked for (Restart game: version, language) never came, nor the menu's window changes (Fullscreen).
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
+        for (bool got = SDL_WaitEventTimeout(&e, 16); got; got = SDL_PollEvent(&e)) {
             input_rumble_poll();
             if (e.type == SDL_EVENT_QUIT) {
                 input_rumble_stop();

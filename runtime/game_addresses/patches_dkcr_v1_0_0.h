@@ -169,6 +169,23 @@ GA_ADDR(MAIN_UPDATE_SITE,                 0x70024ea790)
 // DKCR: Unity's Camera::GetProjectionMatrix (native), its first instruction: a camera whose aspect is from an
 // earlier picture shape gets a new one first (tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
 GA_ADDR(CAMERA_PROJECTION_SITE,           0x7000965e1c)
+// DKCR: FMOD's stream thread, how often it wakes (mov w8, #10 ms, before it creates "FMOD stream thread") and its
+// IMA ADPCM block decoder's first instruction (tools/patches_dkcr.py, runtime/hle/hooks.c)
+GA_ADDR(FMOD_STREAM_PERIOD_SITE,          0x70000a5f18)
+GA_ADDR(FMOD_IMA_DECODE_SITE,             0x700009cdd0)
+// DKCR: the sound a level starts with (#65): dk3ds CGraphicalTransition.PlaySoundOverEverything right after it has
+// started it (mov x19, x0: x0 and w1 are its handle), and AudioManager.ISOM_DestroyBeforeFactories releasing each
+// sound still playing when a scene is unloaded (bl AudioEffectInstance.ReleaseSoundEffect) (tools/patches_dkcr.py
+// HOOKS, runtime/hle/hooks.c)
+GA_ADDR(START_SOUND_SITE,                 0x70026ee7d4)
+GA_ADDR(SOUND_RELEASE_SITE,               0x70028922a4)
+// DKCR: an animation's root motion, dk3ds RootMotionState.Update right after UpdateRootMotion (ldr x8, [x20, #0x38]):
+// its rotation step is made a unit quaternion before it is handed out (#66; tools/patches_dkcr.py HOOKS,
+// runtime/hle/hooks.c)
+GA_ADDR(ROOT_MOTION_SITE,                 0x70026a477c)
+// DKCR: Always Rambi: dk3ds BarrelCannon.CheckForPlayerGrab calling GrabPlayer(x1 the player): a barrel about to take
+// Rambi with DK on him takes DK alone (runtime/hle/cheats.c; tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
+GA_ADDR(BARREL_GRAB_SITE,                 0x7002386ee8)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s, _14 and _15 1/30 s (the game's 30 Hz mode); 1.0.0 has no Turbo mode (_16.._26) and loads
 // _4 itself (no FRAME_HZ_SITE)
@@ -200,3 +217,16 @@ GA_ADDR(FRAME_STEP_SITES_24,              0x0)
 GA_ADDR(FRAME_STEP_SITES_25,              0x0)
 GA_ADDR(FRAME_STEP_SITES_26,              0x0)
 GA_ADDR(FRAME_HZ_SITE,                    0x0)
+// DKCR: two places the game counts in its 60 Hz frames, made to keep that pace at 120 fps (tools/patches_dkcr.py):
+// dk3ds.Trigger.UpdateInhabitant's frame step (ldr s15, [x8, #0x3f4]: Globals.DELTA_T) and push divisor
+// (mov w8, #0x43160000: 150.0), and SequenceTimer.set_new_time once a looping timer wraps (mov w9, #1)
+GA_ADDR(TRIGGER_FORCE_DT_SITE,            0x700281cfa0)
+GA_ADDR(TRIGGER_FORCE_DIV_SITE,           0x700281d484)
+GA_ADDR(SEQUENCE_WRAP_SITE,               0x70027f6f40)
+// DKCR: BasePlatform.mgi_handle_fast_platform's per-frame move limits for a fast platform (fmov s0, #0.25 and
+// fmov s0, #5.0; tools/patches_dkcr.py)
+GA_ADDR(FAST_PLATFORM_MIN_SITE,           0x70026d294c)
+GA_ADDR(FAST_PLATFORM_MAX_SITE,           0x70026d295c)
+// DKCR: dk3ds.AnimNodeStream.SetupIntervalTime, where a sequence's next part gets its start time from how far into
+// that part the sequence is (fmul s1, s1, s2: frames in the part times that fraction; tools/patches_dkcr.py)
+GA_ADDR(ANIM_INTERVAL_START_SITE,         0x70025f9250)

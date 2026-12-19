@@ -24,9 +24,10 @@ typedef struct {
 // Lays out the RomFS image of the folder `dir`. false = failed (why: a short message).
 bool romfs_layout(const char *dir, RomfsLayout *out, char *why, size_t why_size);
 // The same with mod folders laid over it, in order (a later one's file wins): same path = the mod's file, new paths
-// added. replaced / added (may be NULL): files replaced, files and folders added.
+// added. replaced / added (may be NULL): files replaced, files and folders added. size_of (may be NULL): the size a
+// file is served at, given its host path and its own size (a file made as it's read: runtime/hle/rambi_levels.c).
 bool romfs_layout_mods(const char *dir, const char *const *mods, int nmods, RomfsLayout *out, char *why, size_t why_size,
-                       int *replaced, int *added);
+                       int *replaced, int *added, uint64_t (*size_of)(const char *path, uint64_t size));
 void romfs_layout_free(RomfsLayout *l);
 
 // Bytes of file data under dir (the image is about this plus its tables).

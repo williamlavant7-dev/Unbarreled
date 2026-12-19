@@ -38,6 +38,13 @@ typedef struct {
 static Sensor g_sensor[3];
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int g_sensors;  // bit per sensor the active controller has (0: no motion)
+// For the log (a player's "shaking does nothing"): the controller's name, its readings a second once they arrive, and
+// each shake's strength
+static char g_pad_name[64];
+static uint64_t g_first_ns, g_readings, g_shake_ns;
+static bool g_rate_logged;
+static float g_shake_peak, g_shake_turn;
+static int g_shakes_logged;
 
 static void lock(void) { pthread_mutex_lock(&g_lock); }
 static void unlock(void) { pthread_mutex_unlock(&g_lock); }
@@ -96,6 +103,9 @@ void motion_use_pad(SDL_Gamepad *pad) {
         if (SDL_GamepadHasSensor(pad, types[i]) && SDL_SetGamepadSensorEnabled(pad, types[i], true)) have |= 1 << (i / 2);
     lock();
     for (int i = 0; i < 3; i++) reset_sensor(&g_sensor[i]);
+    snprintf(g_pad_name, sizeof g_pad_name, "%s", pad ? SDL_GetGamepadName(pad) : "");
+    g_first_ns = g_readings = 0;
+    g_rate_logged = false;
     unlock();
     if (have != g_sensors || pad)
         LOG("[motion] %s: %s\n", pad ? SDL_GetGamepadName(pad) : "no controller",
@@ -116,37 +126,52 @@ void motion_sensor_event(int type, const float v[3], uint64_t ns) {
     if (accel) {
         to_game(v, m->accel, 1.0f / SDL_STANDARD_GRAVITY, true);
         add_sample(m, ns);  // (a sample per accelerometer reading, with the latest gyro)
+        uint64_t now = SDL_GetTicksNS();
+        if (!g_first_ns) g_first_ns = now;
+        g_readings++;
+        if (!g_rate_logged && now - g_first_ns >= 2000000000ull) {
+            g_rate_logged = true;
+            LOG("[motion] %s: %llu readings a second\n", g_pad_name[0] ? g_pad_name : "test", (unsigned long long)g_readings / 2);
+        }
+        float g = sqrtf(m->accel[0] * m->accel[0] + m->accel[1] * m->accel[1] + m->accel[2] * m->accel[2]);
+        float turn = sqrtf(m->gyro[0] * m->gyro[0] + m->gyro[1] * m->gyro[1] + m->gyro[2] * m->gyro[2]);
+        if (g > 1.8f) {  // (a shake: gravity alone reads 1)
+            if (!g_shake_ns) g_shake_peak = g_shake_turn = 0;
+            g_shake_ns = now;
+            if (g > g_shake_peak) g_shake_peak = g;
+        } else if (g_shake_ns && now - g_shake_ns > 300000000ull) {
+            if (g_shakes_logged++ < 20) LOG("[motion] shaken: up to %.1f G, %.1f turns a second\n", g_shake_peak, g_shake_turn);
+            g_shake_ns = 0;
+        }
+        if (g_shake_ns && turn > g_shake_turn) g_shake_turn = turn;
     } else {
         to_game(v, m->gyro, (float)(1 / (2 * M_PI)), false);
     }
     unlock();
 }
 
-// (test) LARECOMP_SHAKE=<frame>:<frames>[,...]: the controller shaken hard (side to side, 8 times a second) for that
-// many presented frames, with or without a controller.
-static bool test_shake(SixAxisState *out) {
+// (test) LARECOMP_SHAKE=<frame>:<frames>[,...]: the controller's own sensor shaken side to side with a twist (3 G, 2 turns
+// a second, 5 times a second) for that many presented frames, read as SDL reports a controller's (250 readings a
+// second), with or without one. 1.0.0 counts a shake only with the twist: 3 G turning half a turn a second did nothing
+// there, while 1.1.0 pounded and rolled with 2.2 G at that turn.
+static void test_shake(void) {
     const char *spec = ENV("LARECOMP_SHAKE");
-    if (!spec) return false;
+    if (!spec) return;
     extern uint64_t renderer_present_count(void);
-    uint64_t f = renderer_present_count();
-    for (const char *p = spec; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL) {
-        long at, n;
-        if (sscanf(p, "%ld:%ld", &at, &n) != 2) break;
-        if ((long)f < at || (long)f >= at + n) continue;
-        static int64_t count;
-        double t = SDL_GetTicksNS() * 1e-9, w = sin(2 * M_PI * 8 * t);
-        memset(out, 0, sizeof *out);
-        out->delta_time = 5000000;
-        out->sampling = ++count;
-        out->accel[0] = (float)(3.5 * w);
-        out->accel[1] = (float)(1.5 * w);
-        out->accel[2] = (float)(-1 + 2.5 * w);
-        out->gyro[2] = (float)(2 * w);
-        out->dir[0][0] = out->dir[1][1] = out->dir[2][2] = 1;
-        out->attributes = 1;
-        return true;
+    long f = (long)renderer_present_count(), at, n;
+    bool on = false;
+    for (const char *p = spec; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL)
+        if (sscanf(p, "%ld:%ld", &at, &n) == 2 && f >= at && f < at + n) on = true;
+    static uint64_t last;
+    uint64_t now = SDL_GetTicksNS();
+    if (!last) last = now;
+    for (; last + 4000000 <= now; last += 4000000) {
+        uint64_t t = last + 4000000;
+        double w = on ? sin(2 * M_PI * 5 * t * 1e-9) : 0;
+        float a[3] = {(float)(3 * w * SDL_STANDARD_GRAVITY), SDL_STANDARD_GRAVITY, 0}, g[3] = {0, 0, (float)(4 * M_PI * w)};
+        motion_sensor_event(SDL_SENSOR_GYRO, g, t);
+        motion_sensor_event(SDL_SENSOR_ACCEL, a, t);
     }
-    return false;
 }
 
 // SixAxisSensorHandle: style index (3 FullKey, 4 Handheld, 5 JoyDual, 6 JoyLeft, 7 JoyRight), player, device (0 left,
@@ -157,7 +182,7 @@ static int handle_sensor(uint32_t h) {
     return 0;
 }
 static int pick(int want) {  // the sensor that answers for that one
-    int have = g_sensors;
+    int have = ENV("LARECOMP_SHAKE") ? 1 : g_sensors;
     if (have & (1 << want)) return want;
     if (have & 1) return 0;
     if (have & 2) return 1;
@@ -188,7 +213,7 @@ HLE_FUNC("_ZN2nn3hid17StopSixAxisSensorERKNS0_19SixAxisSensorHandleE", hid_sixax
 // The newest count samples of that handle's sensor, newest first; the number written
 static int states(SixAxisState *out, int count, uint32_t h) {
     if (count <= 0) return 0;
-    if (test_shake(out)) return 1;
+    test_shake();
     lock();
     int s = pick(handle_sensor(h)), n = 0;
     if (s >= 0) {

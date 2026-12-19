@@ -2,7 +2,11 @@
 # make deps-windows (MSYS2 UCRT64 shell): what the shipped Windows build links against instead of MSYS2's packages,
 # built from pinned sources into build/deps-win. MSYS2's FFmpeg is a GPLv3 build (x264, x265, xvid, ...); the
 # release uses an LGPL-only FFmpeg with just what the game's movies need - WebM: VP9 video + Vorbis audio, plus
-# VP8 / Opus / H.264 / AAC in WebM or MP4 (the same configuration as tools/build_deps_macos.sh) - and swscale.
+# VP8 / Opus / H.264 / AAC in WebM or MP4 (the same configuration as tools/build_deps_macos.sh) - and swscale. Video
+# recording (runtime/hle/record.c) adds the MP4 / MOV / MKV muxers, H.264 / HEVC / AV1 encoders on the GPU - NVIDIA's
+# NVENC and AMD's AMF (headers only, MIT: the drivers bring the libraries) and Windows' Media Foundation (any GPU's
+# encoder through Windows, Intel's included) - the AAC / Opus / FLAC / PCM sound encoders, and PNG (zlib, from
+# MSYS2) and WAV for image sequences. All LGPL.
 # SDL3 (zlib licence) and the compiler runtime DLLs still come from MSYS2.
 # Needs: the packages from tools/setup_windows.ps1 (clang, make, nasm). Skipped when its output exists
 # (delete build/deps-win to redo). FFmpeg stores its configure line (with --prefix) in the DLLs, so it is configured
@@ -24,17 +28,22 @@ unpack() { rm -rf "$S/$2" && mkdir -p "$S/$2" && tar -xf "$S/$1" -C "$S/$2" --st
 fetch https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz \
       8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e ffmpeg-9.0.2.tar.xz
 
+GPU_ENC=  # (x64: NVENC and AMF; ARM64 PCs have neither)
+[ "${MSYSTEM_CARCH:-x86_64}" = x86_64 ] && GPU_ENC="--enable-ffnvcodec --enable-nvenc --enable-amf \
+    --enable-encoder=h264_nvenc,hevc_nvenc,av1_nvenc,h264_amf,hevc_amf,av1_amf"
 if [ ! -f "$P/lib/libavcodec.dll.a" ]; then
     unpack ffmpeg-9.0.2.tar.xz ffmpeg
     (cd "$S/ffmpeg" && ./configure --prefix="$NEUTRAL" --cc=clang --cxx=clang++ --arch="${MSYSTEM_CARCH:-x86_64}" --target-os=mingw32 \
         --enable-shared --disable-static \
         --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
-        --disable-swresample --disable-everything \
-        --enable-protocol=file --enable-demuxer=matroska,mov \
+        --disable-everything --enable-swresample \
+        --enable-protocol=file --enable-demuxer=matroska,mov --enable-muxer=mp4,mov,matroska,wav \
         --enable-decoder=vp9,vp8,vorbis,opus,h264,aac --enable-parser=vp9,vp8,vorbis,opus,h264,aac \
+        --enable-mediafoundation --enable-d3d11va --enable-encoder=h264_mf,hevc_mf,av1_mf,aac,opus,flac,pcm_s16le,png --enable-zlib \
+        $GPU_ENC \
         && make -j"$JOBS" && rm -rf "$S/ffmpeg-root" && make install DESTDIR="$S/ffmpeg-root")
     cp -R "$S/ffmpeg-root$NEUTRAL"/. "$P"/
-    sed -i "s|$NEUTRAL|$P|g" "$P"/lib/pkgconfig/lib{avformat,avcodec,avutil,swscale}.pc  # (pkg-config: the real place)
+    sed -i "s|$NEUTRAL|$P|g" "$P"/lib/pkgconfig/lib{avformat,avcodec,avutil,swscale,swresample}.pc  # (pkg-config: the real place)
 fi
 if [ "${CI:-}" != true ]; then  # (no path of this machine inside: FFmpeg's configure line; not on CI: no one's paths)
     for f in "$P"/bin/*.dll; do

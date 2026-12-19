@@ -60,7 +60,27 @@ HOOKS = {
     A.MAIN_UPDATE_SITE: (0xfc1a0fe8, (), 'str d8, [sp, #-0x60]!: dk3ds.Main.Update, the cheats once a frame'),
     A.CAMERA_PROJECTION_SITE: ((0xfc1b0fec, 0xd10143ff), (), 'str d12, [sp, #-0x50]! (1.1.0), sub sp, sp, #0x50 '
                                '(1.0.0): Camera::GetProjectionMatrix, the aspect after the picture changes shape'),
+    A.FMOD_IMA_DECODE_SITE: (0x34001342, (), 'cbz w2, <return 0>: FMOD\'s IMA ADPCM block decoder, replaced by '
+                             'runtime/hle/hooks.c'),
+    A.START_SOUND_SITE: (0xaa0003f3, (), 'mov x19, x0: CGraphicalTransition.PlaySoundOverEverything has started the '
+                         'sound a level starts with (x0, w1 its handle)'),
+    A.SOUND_RELEASE_SITE: ((0x97fff8ca, 0x97fff853), (), 'bl AudioEffectInstance.ReleaseSoundEffect (1.1.0, 1.0.0): '
+                           'AudioManager.ISOM_DestroyBeforeFactories, each sound still playing as a scene is unloaded'),
+    A.ROOT_MOTION_SITE: (0xf9401e88, (), 'ldr x8, [x20, #0x38]: RootMotionState.Update after UpdateRootMotion, its '
+                         'rotation step made a unit quaternion (runtime/hle/hooks.c)'),
+    A.BARREL_GRAB_SITE: ((0x97fffafa, 0x97fffb0a), (), 'bl BarrelCannon.GrabPlayer (1.1.0, 1.0.0): '
+                         'BarrelCannon.CheckForPlayerGrab, skipped for Rambi carrying DK (runtime/hle/cheats.c)'),
 }
+
+
+# Sound: FMOD's stream thread wakes every 10 ms. When a level starts loading, the game's main thread stops every
+# playing sound and waits (Sleep 2 ms at a time) until that thread has released each streamed one, one wake each:
+# a freeze of up to 140 ms in the fade on Windows, whose sleeps overshoot. Waking every 1 ms takes it to 40-60 ms.
+# Each wake runs every open stream's update, as before, only sooner.
+def _fmod_stream_period(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x52800148, hex(w)  # mov w8, #10 (ms; passed on the stack to the thread create)
+    return f'c->x[8] = 1;  /* {a:#x}: mov w8, #10 -> #1 (FMOD stream thread: wakes every 1 ms) */'
 
 
 # Frame rate (Video tab, runtime/hle/vi.c rt_frame_hz): the game draws a frame per vsync. In menus and levels
@@ -106,3 +126,87 @@ for _a in FRAME_STEP_SITES:
     PATCHES[_a + 4] = _frame_step_hi
 if FRAME_HZ_SITE:
     PATCHES[FRAME_HZ_SITE] = _frame_hz
+PATCHES[A.FMOD_STREAM_PERIOD_SITE] = _fmod_stream_period
+
+
+# Three places that count in the game's 60 Hz frames, not in its frame step, made to keep that pace at 120. All three
+# showed in 9-7's pistons, which fling Donkey Kong up as they rise: at 120 the first fling went too high, each one
+# after it lower, and then none.
+#
+# A force-field trigger (dk3ds.Trigger.UpdateInhabitant) with effect flag 8 pushes by the force times its scalar / 150
+# each frame, with no frame step in it: twice the push a second at 120. With a top speed, it first works out the force
+# that reaches that speed in one frame step (Globals.DELTA_T). The function now steps as at 60: its frame step is
+# DELTA_T * rate / 60 (1/60 s) and the divisor 150 * rate / 60. A flag 8 push is then halved at 120, the top speed is
+# caught up with at the 60 Hz pace, and a push of force times the frame step (flag 8 off) is the same as before. At
+# 60 both are the game's own values.
+def _trigger_force_dt(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0xbd43f50f, hex(w)  # ldr s15, [x8, #0x3f4]: Globals.DELTA_T
+    return ('{ extern int rt_frame_hz(void); uint32_t u = LD32(c->x[8] + 0x3f4); float f; memcpy(&f, &u, 4); '
+            'f *= (float)rt_frame_hz() / 60.0f; memcpy(&u, &f, 4); c->v[15] = u; }'
+            f'  /* {a:#x}: ldr s15, [x8, #0x3f4] (the frame step, as a 60 Hz frame) */')
+
+
+def _trigger_force_div(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x52a862c8, hex(w)  # mov w8, #0x43160000: 150.0
+    return ('{ extern int rt_frame_hz(void); float f = 150.0f * (float)rt_frame_hz() / 60.0f; uint32_t u; '
+            f'memcpy(&u, &f, 4); c->x[8] = u; }}  /* {a:#x}: mov w8, #0x43160000 (150.0, a push a 60 Hz frame) */')
+
+
+# A looping SequenceTimer with snap_to_60 wraps on the first frame its time reaches its end, then starts again at that
+# frame count's parity (round(time / frame step) & 1 frame steps). Levels put the end half a 60 Hz frame early
+# (2.99167 s for a 3 s loop), so at 60 it wraps on frame 180 and starts at 0. At 120 it wraps on frame 359 and starts
+# a frame in: 358 frames a loop. 9-7's piston timers switch on the push over each piston; against the piston's own 360
+# they came 1/60 s earlier each time, until the push ended before the piston stopped. At 120 the wrap now waits for the
+# 60 Hz frame and starts at that frame's parity, as at 60. For the frame in between the timer runs on unwrapped, held
+# just short of its end, so an event at the very end still fires once, on the wrap (from the old time on, as at 60).
+def _sequence_wrap(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x52800029, hex(w)  # mov w9, #1: the timer wrapped (s8 its new time, [x19 + 0x28] the time reached)
+    return ('{ extern int rt_frame_hz(void); int hz = rt_frame_hz(); c->x[9] = 1; '
+            'if (hz != 60 && LD8(c->x[19] + 0x40)) { uint32_t u = LD32(c->x[19] + 0x28), m = LD32(c->x[19] + 0x20); '
+            'float t, s; memcpy(&t, &u, 4); long n = (long)(t * (float)hz + 0.5f), k = hz / 60; '
+            'if (n % k) { c->v[8] = m && !(m >> 31) ? m - 1 : u; c->x[9] = 0; } '
+            'else { s = (float)((n / k) & 1) / 60.0f; memcpy(&u, &s, 4); c->v[8] = u; } } }'
+            f'  /* {a:#x}: mov w9, #1 (a looping SequenceTimer wrapped: on a 60 Hz frame at any rate) */')
+
+
+# A platform counts as fast when it moves more than 0.25 (and less than 5) a frame: then a player it runs into is
+# pushed along with it instead of landing on it. A piston rising at 30 a second moves 0.5 a 60 Hz frame but only 0.25
+# a 120 Hz one, so at 120 Donkey Kong landed on it again each time it pushed him up. The limits are now that far in a
+# 60 Hz frame (0.25 * 60 / rate).
+def _fast_platform_limit(value, word):
+    def patch(gen, a):
+        w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+        assert w == word, hex(w)  # fmov s0, #value
+        return (f'{{ extern int rt_frame_hz(void); float f = {value}f * 60.0f / (float)rt_frame_hz(); uint32_t u; '
+                f'memcpy(&u, &f, 4); c->v[0] = u; }}  /* {a:#x}: fmov s0, #{value} (a 60 Hz frame\'s move) */')
+    return patch
+
+
+PATCHES[A.FAST_PLATFORM_MIN_SITE] = _fast_platform_limit('0.25', 0x1e2a1000)
+PATCHES[A.FAST_PLATFORM_MAX_SITE] = _fast_platform_limit('5.0', 0x1e229000)
+PATCHES[A.TRIGGER_FORCE_DT_SITE] = _trigger_force_dt
+PATCHES[A.TRIGGER_FORCE_DIV_SITE] = _trigger_force_div
+PATCHES[A.SEQUENCE_WRAP_SITE] = _sequence_wrap
+
+
+# An animation made of parts (an AnimNodeSequence) starts each part where the sequence's own clock is in it: frames into
+# the part times the fraction of it already played. Adding up 120 Hz frame steps leaves that fraction a rounding error
+# past 0 (4.7e-8) when a part starts, where the 60 Hz steps land on 0. The part's clock then starts just past its
+# first frame, and an animation event on that frame counts as already passed and never fires. In 9-7 that was the
+# fire robot's "flame on" event: at 120 its fire showed but its hitbox stayed off, so the fire didn't hurt. A start
+# less than a thousandth of a frame into the part is that error: the part starts on its first frame. (At 60, as the
+# game had it.)
+def _anim_interval_start(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x1e220821, hex(w)  # fmul s1, s1, s2
+    return ('{ extern int rt_frame_hz(void); uint32_t u = (uint32_t)c->v[1], k = (uint32_t)c->v[2]; float f, s; '
+            'memcpy(&f, &u, 4); memcpy(&s, &k, 4); f *= s; '
+            'if (rt_frame_hz() != 60 && f > 0.0f && f < 1e-3f) f = 0.0f; '
+            'memcpy(&u, &f, 4); c->v[1] = u; }'
+            f'  /* {a:#x}: fmul s1, s1, s2 (frames into the part a sequence starts it at) */')
+
+
+PATCHES[A.ANIM_INTERVAL_START_SITE] = _anim_interval_start

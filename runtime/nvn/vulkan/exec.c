@@ -3258,6 +3258,7 @@ static bool snap_on(void) {
             snap_state = 0;
             LOG("[vk] storage snapshots off: the game's heap fills the range\n");
         } else {
+            kernel_window_keep_all();  // (the ring's blocks are pinned past the game's mappings)
             plat_commit(HEAP_BASE + snap_base, SNAP_RING);  // (Windows: backed before the import pins it)
             LOG("[vk] storage buffers the CPU rewrites: copies at %llx (%llu MB ring after the game's heap)\n",
                 (unsigned long long)(HEAP_BASE + snap_base), (unsigned long long)(SNAP_RING >> 20));
@@ -4029,6 +4030,7 @@ static bool whole_import_probe_oom(void) {
 static bool gmem_import(uint64_t size) {
     VkBuffer buf;
     VkDeviceMemory mem;
+    kernel_window_keep_all();  // (the import pins the whole window: none of it may go back to the OS)
     if (!host_import(0, size, &buf, &mem, false)) return false;
     if (gmem_buf) vk_defer_buffer(gmem_buf, gmem_mem);  // the heap grew: the pending submission may still use the old import
     gmem_buf = buf;
@@ -4536,10 +4538,10 @@ static bool host_import(uint64_t off, uint64_t size, VkBuffer *buf, VkDeviceMemo
 // pages: touching them first didn't help), and the render thread did each one mid-frame the first time a draw reached
 // the chunk: from the title screen to the file select, ~30 frames of 25-80 ms (RTX 3060, Windows). The chunks a run
 // imports are scattered over the heap but the same each run, so each one is listed, in order, in
-// cache/gmem_prefetch.txt; the next run imports the listed chunks on the helper as soon as the game has mapped them,
-// and gc_import takes a ready import over instead of making one. The shaders see a chunk only once gc_import has
-// taken it, as before (the chunk tables are unchanged): unlike LARECOMP_VK_GMEM_REMEMBER, which put ~160 chunks in
-// them at the start. LARECOMP_VK_GMEM_PREFETCH=0: off.
+// cache/gmem_prefetch.txt; the next run imports the listed chunks on the helper as soon as the game has mapped them
+// (kernel_window_keep), and gc_import takes a ready import over instead of making one. The shaders see a chunk
+// only once gc_import has taken it, as before (the chunk tables are unchanged): unlike LARECOMP_VK_GMEM_REMEMBER, which
+// put ~160 chunks in them at the start. LARECOMP_VK_GMEM_PREFETCH=0: off.
 static struct { VkBuffer buf; VkDeviceMemory mem; uint64_t size, refused; uint8_t state; } gc_pre[GC_MAX];  // (state below)
 enum { PRE_NONE, PRE_BUSY, PRE_READY, PRE_TAKEN };
 static pthread_mutex_t gc_pre_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -4569,10 +4571,15 @@ static void *gc_pre_thread(void *arg) {
             int k = gc_pre_order[i];
             uint64_t off = (uint64_t)k << gc_shift, size = 1ull << gc_shift;
             if (off + size > HEAP_MAX) size = HEAP_MAX - off;
-            // (refused: not mapped yet, tried again once the game has mapped more; gc[k].buf only ever goes from unset
-            // to set off a reset, so a stale read here costs one import at most)
-            if (gc_pre[k].state != PRE_NONE || gc_pre[k].refused == gen + 1 || off >= gmem_heap_size() || gc[k].buf) continue;
+            // Only chunks the game has mapped: an import of reserved pages is refused, and NVIDIA's Windows driver then
+            // refused other system memory for seconds. A player's list had 182 chunks the game hadn't mapped yet at the
+            // start, all refused, and the menus' 16 MB font upload (Korean) failed next (RTX 3060, driver 616.92).
+            // (refused: tried again once the game has mapped more; gc[k].buf only ever goes from unset to set off a
+            // reset, so a stale read here costs one import at most)
+            if (gc_pre[k].state != PRE_NONE || gc_pre[k].refused == gen + 1 || off >= gmem_heap_size() || gc[k].buf)
+                continue;
             if (__atomic_load_n(&gc_imported_bytes, __ATOMIC_RELAXED) + gc_pre_bytes + size > gc_pre_budget) break;
+            if (!kernel_window_keep(off, size)) continue;  // (kept: the kernel no longer gives its memory back)
             gc_pre[k].state = PRE_BUSY;
             gc_pre[k].size = size;
             gc_pre_bytes += size;
@@ -4681,7 +4688,9 @@ static bool gc_import(int k) {
     if (off + size > HEAP_MAX) size = HEAP_MAX - off;
     if (gc[k].buf && gc[k].size >= size) return true;
     // DKCR's window is sparse: a uniform buffer's stale pointer (gc_scan_pointers) points at reserved pages, which an
-    // import refuses - every frame. Tried again only once the game has mapped memory since.
+    // import refuses (and a refusal holds up the driver's other allocations: gc_pre_thread) - not asked for.
+    // Other refusals are tried again only once the game has mapped memory since.
+    if (!kernel_window_keep(off, size)) return false;
     uint64_t gen = kernel_window_gen() + 1;
     if (gc[k].refused == gen) return false;
     VkBuffer buf;
@@ -9006,6 +9015,53 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     vk_save_png(path, out.ptr, w, h);
     vkDestroyImageView(g_vk.dev, tv, NULL);
     vmaDestroyImage(g_vk.vma, img, mem);
+}
+
+// Video recording (capture.c): the game image as the window shows it (screen filter, HDR clipped to SDR), scaled to
+// the recording's size in dst (B8G8R8A8: what the encoder takes) and copied into out - all recorded into the pending
+// submission, which the caller reads once it completes. first: dst is new (its layout set first).
+void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t w, uint32_t h, VkBuffer out, bool first,
+                     const float *hdr) {
+    extern const float *vk_shot_crop(void);
+    float crop[4];
+    memcpy(crop, vk_shot_crop(), sizeof crop);
+    float fx = (float)content_extent((int)b->width, b->scalable, b->sx, b->ax) / (float)b->width;
+    float fy = (float)content_extent((int)b->height, b->scalable, b->sy, b->ay) / (float)b->height;
+    crop[0] *= fx; crop[1] *= fy; crop[2] *= fx; crop[3] *= fy;
+    vk_end_pass();
+    VkCommandBuffer cb = vk_cmd();
+    // (before the rendering begins) hdr: {white, peak} nits, 1 for an image not linear - rec_pq.frag into an RGBA16 image, no screen filter
+    VkPipeline p = hdr ? present_pipeline_fs(VK_FORMAT_R16G16B16A16_UNORM, "rec_pq.frag") : present_pipeline(VK_FORMAT_B8G8R8A8_UNORM);
+    vk_full_barrier(cb);
+    if (first) vk_image_init_layout(cb, dst, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = dst_view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    rec_CmdBeginRendering(cb, &ri);
+    VkDescriptorSet ds = vk_alloc_set(present_set_layout);
+    VkDescriptorImageInfo ii = {vk_default_sampler(true), raw_view(b), VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = 0, .descriptorCount = 1,
+                               .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    rec_UpdateDescriptorSets(1, &wr);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, present_layout, 0, 1, &ds, 0, NULL);
+    VkViewport vp = {0, 0, (float)w, (float)h, 0, 1};
+    VkRect2D sc = {{0, 0}, {w, h}};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    rec_CmdSetScissor(cb, 0, 1, &sc);
+    float pv[12] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
+    screen_filter_params(pv + 8);
+    if (b->hdr_window) pv[9] = 1;
+    if (hdr) pv[8] = hdr[0], pv[9] = hdr[1] / hdr[0], pv[10] = hdr[2], pv[11] = 0;
+    rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pv);
+    fullscreen_vertex_bind(cb);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+    rec_CmdEndRendering(cb);
+    vk_full_barrier(cb);
+    VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
+    rec_CmdCopyImageToBuffer(cb, dst, VK_IMAGE_LAYOUT_GENERAL, out, 1, &c);
+    vk_full_barrier(cb);
 }
 
 // ================================================================== executor (renderer.m exec_list)
