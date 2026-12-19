@@ -25,8 +25,9 @@ extern "C" bool cheats_draw(float scale, bool in_game) {
     opt_toggle("Infinite crash guard", &g_settings.cheat_crash_guard, false,
                "Mine carts and rockets survive crashes, without buying a crash guard.");
     opt_toggle("Diddy any time", &g_settings.cheat_diddy, false, "The DK Barrel button calls Diddy whenever he's gone.");
-    opt_toggle("Always Rambi", &g_settings.cheat_rambi, false,
-               "DK rides Rambi in every level and gets him back after a hit. Grab hops off.");
+    opt_toggle("Always Rambi (experimental)", &g_settings.cheat_rambi, false,
+               "DK rides Rambi in every level and gets him back after a hit. Grab hops off. Some spots may not work "
+               "with him yet.");
     if (in_game && g_settings.cheat_rambi != rambi_levels_on()) {
         opt_button_next();
         restart = opt_action("Restart game to apply", "",

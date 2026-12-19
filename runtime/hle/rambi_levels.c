@@ -23,12 +23,19 @@
 // - the Kongs' own script objects: their animation sets the ones for riding him, as 1-3's Kongs have (with their own,
 //   DK lies flat on his back or slides off it). The riding sets add to the Kongs' own, which stay in the list;
 // - the level's spike zones: triggers dealing hazard damage to every player, which hurt Rambi too and knock DK off
-//   him. Rambi's own levels' thorns have zones that leave out Rambi with DK on him (and others that break them: here
-//   the spikes are the level's scenery, so they stay). Zones that kill are left as they are.
+//   him. Rambi's own levels' thorns have zones that leave out Rambi with DK on him, and so do these. Zones that kill
+//   are left as they are;
+// - the floor spikes he can break, as in 1-3: an actor drawing them and a zone around them that breaks them when he
+//   runs in. The spikes are the level's static-batched scenery (art with "spike" in its material's name over a flat
+//   spike zone): their slots of the batch move to the actor's model, one copied from 1-3's thorns. The zone (1-3's
+//   too) turns off the actor and the spike zones under it. Spike zones another object turns on or off (moving or
+//   timed spikes) and art that doesn't cover them are left alone, and most levels have none he can break.
 // The changed objects are written again after the copies; the file's own bytes stay as they are, behind its grown
 // metadata. Only the metadata and the added bytes are kept, for the level being read; they're made again each time
-// another one is.
+// another one is. The spikes are made only then (a level's size is set at start, so its room for them is kept: if they
+// don't fit the level gets Rambi without them).
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,11 +192,12 @@ typedef struct {
     SfExt *ext;
     int ntypes, nobjs, nscripts, next;
     uint64_t data_off, size;
+    uint8_t *mem;  // its objects' bytes, where read at once (NULL: read as needed)
 } Sf;
 
 static void sf_close(Sf *f) {
     if (f->fd >= 0) close(f->fd);
-    free(f->meta), free(f->types), free(f->objs), free(f->scripts), free(f->ext);
+    free(f->meta), free(f->types), free(f->objs), free(f->scripts), free(f->ext), free(f->mem);
     memset(f, 0, sizeof *f);
     f->fd = -1;
 }
@@ -279,7 +287,8 @@ static int32_t sf_cid(const Sf *f, const SfObj *o) { return f->types[o->type].ci
 static uint8_t *sf_body(const Sf *f, const SfObj *o, uint32_t n) {
     if (!n || n > o->size) n = o->size;
     uint8_t *b = malloc(n ? n : 1);
-    if (pread(f->fd, b, n, (off_t)(f->data_off + (uint64_t)o->start)) != (ssize_t)n) { free(b); return NULL; }
+    if (f->mem) memcpy(b, f->mem + o->start, n);
+    else if (pread(f->fd, b, n, (off_t)(f->data_off + (uint64_t)o->start)) != (ssize_t)n) { free(b); return NULL; }
     return b;
 }
 static int sf_ext(const Sf *f, const char *name, int count) {  // 1-based index of a file in the first count, 0: none
@@ -668,11 +677,199 @@ static int silho_sets_read(void) {
     return found;
 }
 
+// ------------------------------------------------------------------ the spikes he breaks
+// In Rambi's levels a pit of thorns is an actor whose model is the thorns, and a zone only Rambi sets off KILLs it (it
+// hides its model as it dies) and turns the pit's spike zone off. Elsewhere spikes are the level's scenery. Laid into a
+// level, made as the game reads it, for each pit of floor spikes: 1-3's thorn actor without its mesh, its model drawing
+// the pit's spikes, and over each of the pit's spike zones 1-3's zone that breaks it. The spikes are the art drawn
+// static batched over a spike zone (its combined mesh's submeshes are in world space) whose material is named "spike"
+// (not "block": spike blocks are solid). A material slot of a renderer that draws more moves to a renderer of its own,
+// on a GameObject of its own (the same submesh). Left as they are: zones that are walls or tilted, ones another object
+// turns on and off (timed spikes), and the zones art over one of those is over too.
+enum { THORN_ID = 0x08000002, BREAK_ID = 0x08000235 };  // 1-3's thorn and its zone (the same ids in both releases)
+enum {
+    ISO_INDEX = 48, ISO_GROUP = 56,  // a script object's place among its type's, and its LevelMain group's size
+    SPIKE_LAYER = 3,                 // (1-3's thorns' and zones')
+    SPIKE_IDS = 0x0800e000,          // the copies' editor ids: from here up, ones the level doesn't use
+    CID_GAME_OBJECT = 1, CID_TRANSFORM = 4, CID_MESH_FILTER = 33, CID_MESH = 43,
+    TPL_MAX = 16, ZONES_MAX = 1024, SLOTS_MAX = 512, PITS_MAX = 64, PIT_ZONES = 16, PIT_RENDERERS = 32,
+    META_ROOM = 16 << 10, TAIL_ROOM = 128 << 10,  // room for them, left as the levels are made at start
+};
+#define FOURCC(s) ((uint32_t)(s)[0] << 24 | (uint32_t)(s)[1] << 16 | (uint32_t)(s)[2] << 8 | (uint32_t)(s)[3])
+static const float k_pad[3] = {0.4f, 0.5f, 0.0f};  // the break zone over the spike zone (1-3's: 2 x 1.5 over 1.6 x 1)
+static const float k_near = 0.3f;                  // art this near a zone is over it
+static const float k_cover = 0.75f;                // and covers at least this much of its width
+
+typedef struct {
+    int n, iso, root;  // its objects; the script object's place, and its GameObject's Transform's
+    int64_t pid[TPL_MAX];
+    uint8_t *body[TPL_MAX];
+    uint32_t size[TPL_MAX];
+    int32_t type[TPL_MAX];
+    struct { uint32_t off; int obj, to; const char *file; } link[64];  // to: an object of the tree (-1: m_Script's file)
+    int nlinks, nids;
+    uint32_t id_at[8], frame[2], scale[2];  // in the script object: its id; its own frame's position and scale (0: none)
+} Tpl;
+static struct {
+    bool ok;
+    Tpl thorn, brk;
+    int model, kids;                     // the thorn's mrModelObject, and the Transform its mesh hung from
+    uint32_t list, kid, sphere, ext[3];  // their m_Renderers and child (counts, of 1), the model's bounding sphere
+                                         // (radius, centre) and extents (min, max on each axis)
+} K;
+
+static void qmul(const float a[4], const float b[4], float out[4]) {
+    float r[4] = {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+    memcpy(out, r, sizeof r);
+}
+static void qrot(const float q[4], const float v[3], float out[3]) {
+    float p[4] = {v[0], v[1], v[2], 0}, c[4] = {-q[0], -q[1], -q[2], q[3]};
+    qmul(q, p, p), qmul(p, c, p);
+    memcpy(out, p, 12);
+}
+static bool ci_has(const char *s, const char *w) {  // w (lower case) in s, case ignored
+    for (size_t n = strlen(w); *s; s++) {
+        size_t i = 0;
+        while (i < n && s[i] && (s[i] | 0x20) == w[i]) i++;
+        if (i == n) return true;
+    }
+    return false;
+}
+
+// 1-3's tree of the script object iso (the thorn's without its mesh: the GameObject with a MeshRenderer)
+static bool tpl_read(Tpl *p, const SfObj *iso, uint32_t id, bool thorn) {
+    Sf *f = &R.src;
+    int64_t all[TREE_MAX], mesh_go = 0, gone[8];
+    int ngone = 0;
+    uint8_t *b = sf_body(f, iso, 12);
+    int n = b ? walk(f, get64(b + 4), all) : -1;
+    free(b);
+    if (n <= 0) return false;
+    for (int i = 0; thorn && i < n; i++) {
+        const SfObj *o = sf_find(f, all[i]);
+        uint8_t *rb = sf_cid(f, o) == CID_MESH_RENDERER ? sf_body(f, o, 12) : NULL;
+        if (rb) mesh_go = mesh_go ? -1 : get64(rb + 4);
+        free(rb);
+    }
+    if (thorn && mesh_go <= 0) return false;
+    p->iso = p->root = -1;
+    for (int i = 0; i < n; i++) {
+        const SfObj *o = sf_find(f, all[i]);
+        uint8_t *ob = sf_body(f, o, 0);
+        if (!ob || o->size < 12) { free(ob); return false; }
+        if (all[i] == mesh_go || (sf_cid(f, o) != CID_GAME_OBJECT && get64(ob + 4) == mesh_go)) {
+            free(ob);
+            if (ngone == 8) return false;
+            gone[ngone++] = all[i];
+            continue;
+        }
+        if (p->n == TPL_MAX) { free(ob); return false; }
+        if (all[i] == iso->pid) p->iso = p->n;
+        if (sf_cid(f, o) == CID_TRANSFORM && get64(ob + 4) == all[0]) p->root = p->n;
+        p->pid[p->n] = all[i], p->body[p->n] = ob, p->size[p->n] = o->size, p->type[p->n++] = o->type;
+    }
+    if (p->iso < 0 || p->root < 0 || p->size[p->root] < 52 || p->size[p->iso] < ISO_CONNECTIONS + 4) return false;
+    // its links: to the tree, a MonoBehaviour's script; and the model's renderer and the Transform's child left out
+    for (int i = 0; i < p->n; i++) {
+        const uint8_t *ob = p->body[i];
+        int32_t cid = f->types[p->type[i]].cid;
+        for (uint32_t off = 0; off + 12 <= p->size[i]; off += 4) {
+            int32_t fi = (int32_t)get32(ob + off);
+            int64_t pid = get64(ob + off + 4);
+            int to = -2;
+            if (cid == 114 && off == MB_SCRIPT) {
+                if (fi < 1 || fi > f->next) return false;
+                to = -1;
+            } else if (!fi) {
+                for (int k = 0; k < p->n && to < -1; k++) if (p->pid[k] == pid) to = k;
+                for (int k = 0; k < ngone && to < -1; k++) {
+                    if (gone[k] != pid) continue;
+                    if (off < 4 || get32(ob + off - 4) != 1) return false;
+                    if (class_of(f, sf_find(f, p->pid[i])) == C_MODEL && !K.list) K.model = i, K.list = off - 4;
+                    else if (cid == CID_TRANSFORM && off == TRANSFORM_KIDS + 4 && !K.kid) K.kids = i, K.kid = off - 4;
+                    else return false;
+                    to = -3;
+                }
+            }
+            if (to < -1) continue;
+            if (p->nlinks == 64) return false;
+            p->link[p->nlinks].off = off, p->link[p->nlinks].obj = i, p->link[p->nlinks].to = to;
+            p->link[p->nlinks++].file = to == -1 ? f->ext[fi - 1].name : NULL;
+        }
+    }
+    if (thorn && (!K.list || !K.kid)) return false;
+    // the script object: its id, its own frame (where its Transform's position is, twice; the scale 16 or 24 on)
+    const uint8_t *ib = p->body[p->iso], *rt = p->body[p->root];
+    uint32_t in = p->size[p->iso], nf = 0;
+    for (uint32_t o = 0; o + 4 <= in; o++)
+        if (get32(ib + o) == id) {
+            if (p->nids == 8) return false;
+            p->id_at[p->nids++] = o;
+        }
+    for (uint32_t o = 0; o + 12 <= in; o += 4) {
+        if (memcmp(ib + o, rt + 28, 12)) continue;
+        if (nf == 2) return false;
+        p->frame[nf] = o;
+        for (uint32_t d = 16; d <= 24 && !p->scale[nf]; d += 8)
+            if (o + d + 12 <= in && !memcmp(ib + o + d, rt + 40, 12)) p->scale[nf] = o + d;
+        nf++;
+    }
+    float q[4];
+    memcpy(q, rt + 12, 16);  // (not turned: its frame's rotation stays as it is)
+    int32_t nc = (int32_t)get32(ib + ISO_CONNECTIONS);
+    return nf == 2 && p->nids && fabsf(q[3]) > 0.9999f && nc >= 0 && ISO_CONNECTIONS + 4 + (uint64_t)CONNECTION * nc <= in;
+}
+
+// The thorn's model: its bounding sphere and extents (ModelExtents/bound references: the sphere is before them)
+static bool thorn_model(void) {
+    static const char cls[] = "ModelExtents/bound";
+    const uint8_t *b = K.thorn.body[K.model];
+    uint32_t n = K.thorn.size[K.model], ref = 0;
+    int ne = 0;
+    for (uint32_t o = 8; o + 4 + sizeof cls - 1 <= n && ne < 3; o += 4) {
+        if (get32(b + o) != sizeof cls - 1 || memcmp(b + o + 4, cls, sizeof cls - 1)) continue;
+        Rd r = {b, n, o, false};
+        uint32_t l;
+        rd_str(&r, &l), rd_str(&r, &l), rd_str(&r, &l), rd_need(&r, 8);
+        if (r.bad) return false;
+        for (uint32_t q = 0; !ne && q + 8 <= o - 8 && !ref; q += 4)
+            if (get64(b + q) == get64(b + o - 8)) ref = q;  // (the reference id, before the class's name)
+        K.ext[ne++] = (uint32_t)r.o;
+    }
+    float radius = 0;
+    if (ne == 3 && ref >= 20) memcpy(&radius, b + (K.sphere = ref - 20), 4);
+    return ne == 3 && K.sphere > K.list && radius > 0 && radius < 100;
+}
+
+static void thorns_read(void) {
+    SfObj *iso[2] = {0};
+    for (int i = 0; i < R.src.nobjs; i++) {
+        SfObj *o = &R.src.objs[i];
+        if (o->size < 56 || class_of(&R.src, o) != C_ISO) continue;
+        uint8_t *b = sf_body(&R.src, o, 56);
+        uint32_t id = b ? get32(b + ISO_ID) : 0;
+        free(b);
+        if (id == THORN_ID) iso[0] = o;
+        if (id == BREAK_ID) iso[1] = o;
+    }
+    K.ok = iso[0] && iso[1] && tpl_read(&K.thorn, iso[0], THORN_ID, true) && thorn_model() &&
+           tpl_read(&K.brk, iso[1], BREAK_ID, false) && K.brk.scale[0] && K.brk.scale[1];
+    if (!K.ok) LOG("[rambi] 1-3's thorns not found: no spikes break\n");
+}
+static void thorns_free(void) {
+    for (int i = 0; i < K.thorn.n; i++) free(K.thorn.body[i]);
+    for (int i = 0; i < K.brk.n; i++) free(K.brk.body[i]);
+    memset(&K, 0, sizeof K);
+}
+
 // ------------------------------------------------------------------ a level with him
 typedef struct {
     char path[1100];
     int scene, fd;
     uint64_t size, head_len, orig_off, orig_len, tail_len;  // the file as the game sees it: head, its own bytes, tail
+    uint32_t meta_max;  // the room for the metadata and the added bytes (the spikes' made in it as the level is read)
+    uint64_t tail_max;
     uint8_t *head, *tail;  // (NULL while not made)
     uint64_t used;
 } Laid;
@@ -703,13 +900,405 @@ static int ext_index(Exts *x, const char *name, bool add) {  // the file's 1-bas
     return x->t->next + x->nadded;
 }
 
-// The level's own objects written again after the copies (their bytes malloc'd)
+// Types of 1-3's objects in the level's list: the level's of the same class (a MonoBehaviour's: of the same script),
+// or 1-3's added
+typedef struct {
+    Sf *t;
+    Exts *x;
+    Buf types, scripts;  // (added: their bytes)
+    int ntypes, nscripts, nadd;
+    int32_t add_cid[TREE_MAX], add_sti[TREE_MAX];
+} Types;
+static int map_type(Types *ty, int32_t src) {  // -1: a script's file missing
+    const SfType *st = &R.src.types[src];
+    const Sf *t = ty->t;
+    int k = -1;  // (a MonoBehaviour's script, in the level's list)
+    if (st->cid == 114) {
+        const SfScript *ss = &R.src.scripts[st->sti];
+        int fi = ext_index(ty->x, ss->file > 0 ? R.src.ext[ss->file - 1].name : "", true);
+        if (!fi) return -1;
+        for (int s = 0; s < t->nscripts && k < 0; s++)
+            if (t->scripts[s].lid == ss->lid && t->scripts[s].file == fi) k = s;
+        for (int s = 0; s < ty->nscripts - t->nscripts && k < 0; s++)
+            if (get64(ty->scripts.b + 12 * s + 4) == ss->lid && (int)get32(ty->scripts.b + 12 * s) == fi) k = t->nscripts + s;
+        if (k < 0) put32(&ty->scripts, (uint32_t)fi), put64(&ty->scripts, ss->lid), k = ty->nscripts++;
+    }
+    for (int s = 0; s < t->ntypes; s++)
+        if (t->types[s].cid == st->cid && (st->cid != 114 || t->types[s].sti == k)) return s;
+    for (int s = 0; s < ty->nadd; s++)
+        if (ty->add_cid[s] == st->cid && (st->cid != 114 || ty->add_sti[s] == k)) return t->ntypes + s;
+    if (ty->nadd == TREE_MAX) return -1;
+    size_t at = ty->types.n;
+    put(&ty->types, R.src.meta + st->at, st->len);
+    if (st->cid == 114) ty->types.b[at + 5] = (uint8_t)k, ty->types.b[at + 6] = (uint8_t)(k >> 8);
+    ty->add_cid[ty->nadd] = st->cid, ty->add_sti[ty->nadd++] = k;
+    return ty->ntypes++;
+}
+
+// The objects added (new path IDs, in order) and the level's own written again after them (their bytes malloc'd)
+typedef struct { int64_t pid; int32_t type; uint8_t *b; uint32_t n; } Add;
+typedef struct { Add *a; int n, cap; int64_t next; } Adds;
+static Add *add_obj(Adds *d, int32_t type, uint8_t *b, uint32_t n) {
+    if (d->n == d->cap) d->a = realloc(d->a, sizeof *d->a * (d->cap = d->cap ? d->cap * 2 : 256));
+    d->a[d->n] = (Add){d->next++, type, b, n};
+    return &d->a[d->n++];
+}
 typedef struct { const SfObj *o; uint8_t *b; uint32_t n; } Edit;
 typedef struct { Edit *e; int n, cap; int *of; } Edits;  // of: an object's edit (its place in the file's list) + 1
 static void edit_add(Edits *d, const Sf *t, const SfObj *o, uint8_t *b, uint32_t n) {
     if (d->n == d->cap) d->e = realloc(d->e, sizeof *d->e * (d->cap = d->cap ? d->cap * 2 : 16));
     d->e[d->n++] = (Edit){o, b, n};
     d->of[o - t->objs] = d->n;
+}
+
+// A spike zone: its trigger and script object, where it is (its half size), whether it can break; the zones its
+// art joins it to (a union: up), whether one of those can't, their pit
+typedef struct { int64_t trig, iso; uint32_t id; float p[3], h[3]; bool can, bad; int up, pit, n; } Zone;
+typedef struct {
+    Sf *t;
+    Exts x;
+    Types ty;
+    Adds ad;
+    Edits ed;
+    Zone *zones;
+    int nzones;
+    struct { int64_t pid; uint32_t id; } iso[PITS_MAX + ZONES_MAX];  // the spikes' script objects
+    int niso, actors, triggers;
+} Lay;
+
+// ------------------------------------------------------------------ the spikes in a level (its bytes in t->mem)
+// A Transform's place in the world (rotation, position, scale), from its parents'. false: not readable
+static bool world(const Sf *f, int64_t tr, float q[4], float p[3], float s[3]) {
+    for (int d = 0; d < 64; d++) {
+        const SfObj *o = sf_find(f, tr);
+        if (!o || sf_cid(f, o) != CID_TRANSFORM || o->size < TRANSFORM_KIDS + 4) return false;
+        const uint8_t *b = f->mem + o->start;
+        float lq[4], lp[3], ls[3];
+        memcpy(lq, b + 12, 16), memcpy(lp, b + 28, 12), memcpy(ls, b + 40, 12);
+        int32_t nk = (int32_t)get32(b + TRANSFORM_KIDS);
+        uint64_t fa = TRANSFORM_KIDS + 4 + 12ull * (uint32_t)nk;
+        if (nk < 0 || fa + 12 > o->size) return false;
+        if (!d) {
+            memcpy(q, lq, 16), memcpy(p, lp, 12), memcpy(s, ls, 12);
+        } else {
+            float v[3] = {p[0] * ls[0], p[1] * ls[1], p[2] * ls[2]};
+            qrot(lq, v, v), qmul(lq, q, q);
+            for (int k = 0; k < 3; k++) p[k] = lp[k] + v[k], s[k] *= ls[k];
+        }
+        if (!(tr = get64(b + fa + 4))) return true;
+    }
+    return false;
+}
+static const SfObj *go_part(const Sf *f, int64_t go, int32_t cid) {  // a GameObject's component of a class
+    const SfObj *o = sf_find(f, go);
+    if (!o || sf_cid(f, o) != CID_GAME_OBJECT || o->size < 4) return NULL;
+    const uint8_t *b = f->mem + o->start;
+    for (uint32_t k = 0, n = get32(b); k < n && 16 + 12ull * k <= o->size; k++) {
+        const SfObj *c = get32(b + 4 + 12 * k) ? NULL : sf_find(f, get64(b + 8 + 12 * k));
+        if (c && sf_cid(f, c) == cid) return c;
+    }
+    return NULL;
+}
+// A MeshRenderer drawn static batched: where its materials' list is, how many, its first submesh. false: not one.
+// (Found by its shape: the fields before it differ by release. The static batch has a submesh per material.)
+static bool batched(const Sf *f, const uint8_t *b, uint32_t n, uint32_t *list, int *count, uint32_t *first) {
+    for (uint32_t o = 40; o <= 120 && o + 4 <= n; o += 4) {
+        int32_t c = (int32_t)get32(b + o);
+        if (c < 1 || c > 32 || o + 8 + 12ull * c > n) continue;
+        bool ok = true;
+        for (int32_t k = 0; k < c && ok; k++) {
+            int32_t fi = (int32_t)get32(b + o + 4 + 12 * k);
+            int64_t pid = get64(b + o + 8 + 12 * k);
+            const SfObj *m = fi ? NULL : sf_find(f, pid);
+            ok = pid > 0 && (fi ? fi > 0 && fi <= f->next : m && sf_cid(f, m) == CID_MATERIAL);
+        }
+        if (!ok) continue;
+        const uint8_t *sb = b + o + 4 + 12 * c;
+        *list = o, *count = c, *first = sb[0] | sb[1] << 8;
+        return (sb[2] | sb[3] << 8) == c;
+    }
+    return false;
+}
+// A copy of a template: its objects added (their links set), its script object with this id, index, connections
+// and frame (its scale too where given). Its first object's place in y->ad, or -1
+typedef struct { const char *state, *message; uint32_t to; } Conn;
+static int tpl_copy(Lay *y, const Tpl *p, uint32_t id, int32_t index, const Conn *cs, int ncs, const float pos[3],
+                    const float *scale) {
+    int32_t type[TPL_MAX];
+    int fi[64];
+    for (int i = 0; i < p->n; i++)
+        if ((type[i] = map_type(&y->ty, p->type[i])) < 0) return -1;
+    for (int k = 0; k < p->nlinks; k++)
+        if (p->link[k].to < 0 && !(fi[k] = ext_index(&y->x, p->link[k].file, true))) return -1;
+    int at = y->ad.n;
+    int64_t base = y->ad.next;
+    for (int i = 0; i < p->n; i++) {
+        uint8_t *b = malloc(p->size[i]);
+        add_obj(&y->ad, type[i], memcpy(b, p->body[i], p->size[i]), p->size[i]);
+    }
+    for (int k = 0; k < p->nlinks; k++) {
+        uint8_t *b = y->ad.a[at + p->link[k].obj].b + p->link[k].off;
+        if (p->link[k].to < 0) set32(b, (uint32_t)fi[k]);
+        else set32(b, 0), set64(b + 4, base + p->link[k].to);
+    }
+    Add *a = &y->ad.a[at + p->iso];
+    uint8_t *b = a->b, *rt = y->ad.a[at + p->root].b;
+    for (int k = 0; k < p->nids; k++) set32(b + p->id_at[k], id);
+    memcpy(rt + 28, pos, 12);
+    if (scale) memcpy(rt + 40, scale, 12);
+    for (int k = 0; k < 2; k++) {
+        memcpy(b + p->frame[k], pos, 12);
+        if (scale && p->scale[k]) memcpy(b + p->scale[k], scale, 12);
+    }
+    set32(b + ISO_INDEX, (uint32_t)index), set32(b + ISO_GROUP, 1), set32(b + ISO_ACTIVE, 1), set32(b + ISO_DELETED, 0);
+    uint32_t end = ISO_CONNECTIONS + 4 + CONNECTION * get32(b + ISO_CONNECTIONS);
+    Buf w = {0};
+    put(&w, b, ISO_CONNECTIONS), put32(&w, (uint32_t)ncs);
+    for (int k = 0; k < ncs; k++)
+        put32(&w, FOURCC(cs[k].state)), put32(&w, FOURCC(cs[k].message)), put32(&w, cs[k].to), put(&w, NULL, 16);
+    put(&w, b + end, a->n - end);
+    free(b);
+    a->b = w.b, a->n = (uint32_t)w.n;
+    return at;
+}
+// An added object's bytes with count of them at off replaced by these
+static void splice(Add *a, uint32_t off, uint32_t count, const void *with, uint32_t n) {
+    Buf w = {0};
+    put(&w, a->b, off), put(&w, with, n), put(&w, a->b + off + count, a->n - off - count);
+    free(a->b);
+    a->b = w.b, a->n = (uint32_t)w.n;
+}
+static uint32_t new_id(const uint8_t *keys, int32_t nk, uint32_t *next) {  // one the level doesn't use
+    for (;; ++*next) {
+        bool used = *next == RAMBI_LAID_ID;
+        for (int32_t k = 0; k < nk && !used; k++) used = get32(keys + 4 * k) == *next;
+        if (!used) return (*next)++;
+    }
+}
+static int by_start(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+static int zone_up(Zone *z, int i) {
+    while (z[i].up != i) i = z[i].up = z[z[i].up].up;
+    return i;
+}
+
+// The level's pits of spikes he breaks: their copies added, the renderers they leave edited. keys: the level's ids.
+static void spikes(Lay *y, const uint8_t *keys, int32_t nkeys) {
+    Sf *t = y->t;
+    Zone *z = y->zones;
+    int nz = y->nzones, nslots = 0, npits = 0, nms = 0;
+    // the zones: where they are; flat and straight, their script objects on and no other object's to turn on and off
+    for (int i = 0; i < nz; i++) {
+        const SfObj *o = sf_find(t, z[i].trig), *tr = go_part(t, get64(t->mem + o->start + 4), CID_TRANSFORM);
+        float q[4], s[3];
+        z[i].up = i, z[i].pit = -1;
+        z[i].can = z[i].iso && tr && world(t, tr->pid, q, z[i].p, s) && fabsf(q[3]) > 0.9999f && fabsf(s[0]) >= fabsf(s[1]);
+        for (int k = 0; k < 3; k++) z[i].h[k] = fabsf(s[k]) / 2;
+    }
+    int32_t top_actr = -1, top_trgr = -1;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < t->nobjs; i++) {
+            const SfObj *o = &t->objs[i];
+            if (o->size < ISO_CONNECTIONS + 4 || class_of(t, o) != C_ISO) continue;
+            const uint8_t *b = t->mem + o->start;
+            uint32_t id = get32(b + ISO_ID), type = get32(b + ISO_TYPE);
+            int32_t ix = (int32_t)get32(b + ISO_INDEX), nc = (int32_t)get32(b + ISO_CONNECTIONS);
+            if (!pass) {
+                if (type == FOURCC("ACTR") && ix > top_actr) top_actr = ix;
+                if (type == FOURCC("TRGR") && ix > top_trgr) top_trgr = ix;
+                for (int k = 0; k < nz; k++)
+                    if (z[k].iso == o->pid) z[k].id = id, z[k].can = z[k].can && get32(b + ISO_ACTIVE) == 1 && !get32(b + ISO_DELETED);
+                continue;
+            }
+            for (int32_t c = 0; c < nc && ISO_CONNECTIONS + 4 + (uint64_t)CONNECTION * (c + 1) <= o->size; c++) {
+                uint32_t to = get32(b + ISO_CONNECTIONS + 4 + CONNECTION * c + 8);
+                for (int k = 0; k < nz && to != id; k++) z[k].can = z[k].can && z[k].id != to;
+            }
+        }
+    bool any = false;
+    for (int i = 0; i < nz; i++) any = (z[i].can = z[i].can && z[i].id) || any;
+    if (!any) return;
+    // the art over them: a slot of a static batched renderer, its submesh's box (centre, half size) over a zone
+    struct { const SfObj *r; uint32_t list, first; int c, k, zone; float box[6]; } *sl = calloc(SLOTS_MAX, sizeof *sl);
+    struct { int64_t pid; int32_t n; const uint8_t *subs; } ms[64];
+    for (int i = 0; i < t->nobjs && nslots < SLOTS_MAX; i++) {
+        const SfObj *o = &t->objs[i];
+        if (sf_cid(t, o) != CID_MESH_RENDERER || o->size < 16) continue;
+        const uint8_t *b = t->mem + o->start;
+        uint32_t list, first;
+        int c, m = 0;
+        float q[4], p[3], s[3];
+        if (!b[12] || !batched(t, b, o->size, &list, &c, &first)) continue;  // (m_Enabled)
+        int64_t go = get64(b + 4);
+        const SfObj *tr = go_part(t, go, CID_TRANSFORM), *mf = go_part(t, go, CID_MESH_FILTER);
+        const uint8_t *fb = mf && mf->size >= 24 ? t->mem + mf->start : NULL;
+        const SfObj *mesh = fb && !get32(fb + 12) ? sf_find(t, get64(fb + 16)) : NULL;
+        if (!tr || !mesh || sf_cid(t, mesh) != CID_MESH || !world(t, tr->pid, q, p, s)) continue;
+        while (m < nms && ms[m].pid != mesh->pid) m++;
+        if (m == nms) {  // (its submeshes: 48 bytes each, their boxes 24 on)
+            if (nms == 64) continue;
+            Rd r = {t->mem + mesh->start, mesh->size, 0, false};
+            uint32_t l;
+            rd_str(&r, &l);
+            int32_t n = (int32_t)rd32(&r);
+            if (n < 0 || n > 100000) r.bad = true;
+            else rd_need(&r, 48ull * n);
+            ms[nms].pid = mesh->pid, ms[nms].n = r.bad ? 0 : n, ms[nms++].subs = r.b + r.o;
+        }
+        if (first + (uint32_t)c > (uint32_t)ms[m].n) continue;
+        for (int k = 0; k < c && nslots < SLOTS_MAX; k++) {
+            float box[6];
+            int over[8], no = 0;
+            char name[200];
+            memcpy(box, ms[m].subs + 48 * (first + k) + 24, 24);
+            for (int j = 0; j < nz; j++) {
+                bool hit = true;
+                for (int a = 0; a < 3 && hit; a++) hit = fabsf(box[a] - z[j].p[a]) <= box[3 + a] + z[j].h[a] + k_near;
+                if (hit && no < 8) over[no++] = j;
+                else if (hit) z[over[0]].bad = true;
+            }
+            if (!no) continue;
+            int32_t fi = (int32_t)get32(b + list + 4 + 12 * k);
+            Sf *mf_ = fi ? ext_file(t->ext[fi - 1].name) : t;
+            const SfObj *mat = mf_ ? sf_find(mf_, get64(b + list + 8 + 12 * k)) : NULL;
+            if (!mat || sf_cid(mf_, mat) != CID_MATERIAL || !obj_name(mf_, mat, name, sizeof name) || !ci_has(name, "spike"))
+                continue;
+            for (int j = 1; j < no; j++) z[zone_up(z, over[j])].up = zone_up(z, over[0]);
+            if (ci_has(name, "block")) { z[over[0]].bad = true; continue; }  // (solid)
+            sl[nslots].r = o, sl[nslots].list = list, sl[nslots].first = first, sl[nslots].c = c, sl[nslots].k = k;
+            sl[nslots].zone = over[0];
+            memcpy(sl[nslots++].box, box, 24);
+        }
+    }
+    // the pits: zones joined by their art, all of which can break
+    for (int i = 0; i < nz; i++) {
+        Zone *r = &z[zone_up(z, i)];
+        r->bad = r->bad || z[i].bad || !z[i].can, r->n++;
+    }
+    struct { int nz, nr, zone[PIT_ZONES]; int64_t rend[PIT_RENDERERS]; float lo[3], hi[3]; bool bad; } *pit =
+        calloc(PITS_MAX, sizeof *pit);
+    for (int s = 0; s < nslots; s++) {
+        Zone *r = &z[zone_up(z, sl[s].zone)];
+        if (r->bad || r->n > PIT_ZONES || (r->pit < 0 && npits == PITS_MAX)) continue;
+        if (r->pit < 0) {
+            r->pit = npits++;
+            for (int k = 0; k < 3; k++) pit[r->pit].lo[k] = 1e30f, pit[r->pit].hi[k] = -1e30f;
+            for (int i = 0; i < nz; i++)
+                if (zone_up(z, i) == r - z) pit[r->pit].zone[pit[r->pit].nz++] = i;
+        }
+        for (int k = 0; k < 3; k++) {
+            pit[r->pit].lo[k] = fminf(pit[r->pit].lo[k], sl[s].box[k] - sl[s].box[3 + k]);
+            pit[r->pit].hi[k] = fmaxf(pit[r->pit].hi[k], sl[s].box[k] + sl[s].box[3 + k]);
+        }
+    }
+    // each zone's width mostly under its pit's art (else not all its spikes are found)
+    float (*iv)[2] = calloc(SLOTS_MAX, sizeof *iv);
+    for (int i = 0; i < npits; i++)
+        for (int k = 0; k < pit[i].nz && !pit[i].bad; k++) {
+            const Zone *zk = &z[pit[i].zone[k]];
+            float a = zk->p[0] - zk->h[0], b = zk->p[0] + zk->h[0], covered = 0, end = a;
+            int n = 0;
+            for (int s = 0; s < nslots; s++)
+                if (z[zone_up(z, sl[s].zone)].pit == i) {
+                    iv[n][0] = fmaxf(a, sl[s].box[0] - sl[s].box[3]), iv[n][1] = fminf(b, sl[s].box[0] + sl[s].box[3]);
+                    n += iv[n][0] < iv[n][1];
+                }
+            qsort(iv, (size_t)n, sizeof *iv, by_start);
+            for (int j = 0; j < n; j++)
+                if (iv[j][1] > end) covered += iv[j][1] - fmaxf(iv[j][0], end), end = iv[j][1];
+            pit[i].bad = covered < k_cover * (b - a);
+        }
+    free(iv);
+    // each renderer's slots in runs of the same pit (or none): the first stays its own, the others get renderers of
+    // their own (a GameObject, Transform, MeshFilter and MeshRenderer)
+    for (int s = 0, e; s < nslots; s = e) {
+        const SfObj *r = sl[s].r;
+        int owner[32], c = sl[s].c;
+        bool mine = false;
+        for (int k = 0; k < c; k++) owner[k] = -1;
+        for (e = s; e < nslots && sl[e].r == r; e++) {
+            int pi = z[zone_up(z, sl[e].zone)].pit;
+            owner[sl[e].k] = pi >= 0 && !pit[pi].bad ? pi : -1;
+            mine = mine || owner[sl[e].k] >= 0;
+        }
+        if (!mine) continue;
+        const uint8_t *rb = t->mem + r->start;
+        int64_t go = get64(rb + 4);
+        const SfObj *g = sf_find(t, go), *tr = go_part(t, go, CID_TRANSFORM), *mf = go_part(t, go, CID_MESH_FILTER);
+        float q[4], p[3], sc[3];
+        world(t, tr->pid, q, p, sc);
+        for (int k0 = 0, k1; k0 < c; k0 = k1) {
+            for (k1 = k0 + 1; k1 < c && owner[k1] == owner[k0]; k1++) {}
+            int n = k1 - k0;
+            uint8_t sb[4] = {(uint8_t)(sl[s].first + k0), (uint8_t)((sl[s].first + k0) >> 8), (uint8_t)n, 0};
+            Buf w = {0};  // the renderer with these slots
+            uint32_t rest = sl[s].list + 4 + 12 * c + 4;
+            put(&w, rb, sl[s].list), put32(&w, (uint32_t)n), put(&w, rb + sl[s].list + 4 + 12 * k0, 12ull * n);
+            put(&w, sb, 4), put(&w, rb + rest, r->size - rest);
+            int64_t pid = r->pid;
+            if (!k0) {
+                if (n < c) edit_add(&y->ed, t, r, w.b, (uint32_t)w.n), w.b = NULL;
+            } else {
+                int64_t gp = y->ad.next;
+                const uint8_t *gb = t->mem + g->start, *tb = t->mem + tr->start;
+                uint32_t gc = get32(gb), kids = get32(tb + TRANSFORM_KIDS), tk = TRANSFORM_KIDS + 4 + 12 * kids;
+                Buf gw = {0}, tw = {0};
+                put32(&gw, 3);
+                for (int j = 1; j <= 3; j++) put32(&gw, 0), put64(&gw, gp + j);
+                put(&gw, gb + 4 + 12 * gc, g->size - 4 - 12 * gc);
+                put(&tw, tb, TRANSFORM_KIDS), put32(&tw, 0), put(&tw, tb + tk, tr->size - tk);
+                set64(tw.b + 4, gp), memcpy(tw.b + 12, q, 16), memcpy(tw.b + 28, p, 12), memcpy(tw.b + 40, sc, 12);
+                set32(tw.b + TRANSFORM_KIDS + 4, 0), set64(tw.b + TRANSFORM_KIDS + 8, 0);  // (m_Father: none)
+                uint8_t *fw = memcpy(malloc(mf->size), t->mem + mf->start, mf->size);
+                set64(fw + 4, gp), set64(w.b + 4, gp);
+                add_obj(&y->ad, g->type, gw.b, (uint32_t)gw.n), add_obj(&y->ad, tr->type, tw.b, (uint32_t)tw.n);
+                add_obj(&y->ad, mf->type, fw, mf->size);
+                pid = add_obj(&y->ad, r->type, w.b, (uint32_t)w.n)->pid, w.b = NULL;
+            }
+            free(w.b);
+            if (owner[k0] >= 0 && pit[owner[k0]].nr < PIT_RENDERERS) pit[owner[k0]].rend[pit[owner[k0]].nr++] = pid;
+        }
+    }
+    // each pit: the thorn (dying, it hides the spikes and turns itself off), a zone that breaks it over each spike zone
+    uint32_t next = SPIKE_IDS;
+    for (int i = 0; i < npits; i++) {
+        if (pit[i].bad) continue;
+        float at[3], ext[6], radius = 0;
+        uint32_t aid = new_id(keys, nkeys, &next);
+        for (int k = 0; k < 3; k++) {
+            at[k] = (pit[i].lo[k] + pit[i].hi[k]) / 2;
+            ext[2 * k] = pit[i].lo[k] - at[k], ext[2 * k + 1] = pit[i].hi[k] - at[k];
+            radius += ext[2 * k + 1] * ext[2 * k + 1];
+        }
+        Conn dead = {"DEAD", "DCTV", aid};
+        int a = tpl_copy(y, &K.thorn, aid, ++top_actr, &dead, 1, at, NULL);
+        if (a < 0) break;
+        y->iso[y->niso].pid = y->ad.a[a + K.thorn.iso].pid, y->iso[y->niso++].id = aid, y->actors++;
+        Add *m = &y->ad.a[a + K.model];
+        float sphere[4] = {sqrtf(radius)};
+        for (int k = 0; k < 3; k++) memcpy(m->b + K.ext[k], ext + 2 * k, 8);
+        memcpy(m->b + K.sphere, sphere, 16);
+        Buf w = {0};
+        put32(&w, (uint32_t)pit[i].nr);
+        for (int k = 0; k < pit[i].nr; k++) put32(&w, 0), put64(&w, pit[i].rend[k]);
+        splice(m, K.list, 16, w.b, (uint32_t)w.n);
+        free(w.b);
+        uint32_t none = 0;
+        splice(&y->ad.a[a + K.kids], K.kid, 16, &none, 4);
+        Conn cs[2 + PIT_ZONES] = {{"ENTR", "DCTV", aid}, {"ENTR", "KILL", aid}};
+        for (int k = 0; k < pit[i].nz; k++) cs[2 + k] = (Conn){"ENTR", "DCTV", z[pit[i].zone[k]].id};
+        for (int k = 0; k < pit[i].nz; k++) {
+            const Zone *zk = &z[pit[i].zone[k]];
+            float size[3] = {2 * zk->h[0] + k_pad[0], 2 * zk->h[1] + k_pad[1], 2 * zk->h[2] + k_pad[2]};
+            uint32_t bid = new_id(keys, nkeys, &next);
+            int b = tpl_copy(y, &K.brk, bid, ++top_trgr, cs, 2 + pit[i].nz, zk->p, size);
+            if (b < 0) break;
+            y->iso[y->niso].pid = y->ad.a[b + K.brk.iso].pid, y->iso[y->niso++].id = bid, y->triggers++;
+        }
+    }
+    free(sl), free(pit);
 }
 
 static int g_riders, g_zones;  // (counted while the levels are made at start, for the log)
@@ -721,23 +1310,21 @@ static void laid_free(Laid *L) {
     L->fd = -1;
 }
 
-
-// Makes the level with Rambi: its size, and with keep its head and tail. false: it can't have him (logged).
-static bool build(Laid *L, bool keep) {
+// Makes the level with Rambi: its size, and with keep its head and tail, with spiked the spikes he breaks (made only
+// as the level is read: in the room left for them). 1: made; 0: it can't have him (logged); -1: the spikes don't fit.
+static int build(Laid *L, bool keep, bool spiked) {
     Sf t;
-    if (!sf_open(&t, L->path)) { LOG("[rambi] level%d: can't read it\n", L->scene); return false; }
-    bool ok = false;
+    if (!sf_open(&t, L->path)) { LOG("[rambi] level%d: can't read it\n", L->scene); return 0; }
+    int ok = 0;
     const char *why = "";
-    Exts x = {.t = &t};
-    Buf types = {0}, scripts = {0}, meta = {0}, data = {0}, nlm = {0}, nwrf = {0}, nwda = {0}, ptrs = {0}, hashes = {0};
-    uint8_t *lm = NULL, *wrf = NULL, *wda = NULL, *body[TREE_MAX] = {0};
-    Edits ed = {.of = calloc((size_t)t.nobjs + 1, sizeof(int))};
+    Lay y = {.t = &t, .x = {.t = &t}, .ed = {.of = calloc((size_t)t.nobjs + 1, sizeof(int))},
+             .zones = calloc(ZONES_MAX, sizeof(Zone))};
+    y.ty.t = &t, y.ty.x = &y.x, y.ty.ntypes = t.ntypes, y.ty.nscripts = t.nscripts;
+    Buf meta = {0}, data = {0}, nlm = {0}, nwrf = {0}, nwda = {0}, ptrs = {0}, hashes = {0};
+    uint8_t *lm = NULL, *wrf = NULL, *wda = NULL;
     int64_t *start = NULL;
     uint32_t *size = NULL;
     int riders = 0, zones = 0;
-    uint32_t csize[TREE_MAX];
-    int32_t type[TREE_MAX], add_cid[TREE_MAX], add_sti[TREE_MAX];
-    int ntypes = t.ntypes, nscripts = t.nscripts, nadd = 0;
     SfObj *olm = find_class(&t, C_LEVEL_MAIN), *owrf = find_class(&t, C_RES_FACTORY), *owda = find_class(&t, C_WORLD_DATA);
     if (!olm || !owrf || !owda) { why = "its lists of objects not found"; goto out; }
     lm = sf_body(&t, olm, 0), wrf = sf_body(&t, owrf, 0), wda = sf_body(&t, owda, 0);
@@ -746,24 +1333,25 @@ static bool build(Laid *L, bool keep) {
     uint32_t name_len = olm->size >= MB_NAME + 4 ? get32(lm + MB_NAME) : UINT32_MAX;
     uint64_t world_at = MB_NAME + 4 + (((uint64_t)name_len + 3) & ~3ull);
     bool silho = R.model >= 0 && world_at + 4 <= olm->size && silhouette_world((int32_t)get32(lm + world_at));
+    y.ad.next = base;
 
     // the copies, their links set for this file
     for (int i = 0; i < R.n; i++) {
-        uint32_t n = csize[i] = R.size[i];
-        uint8_t *b = body[i] = malloc(n);
-        memcpy(b, R.body[i], n);
+        uint32_t n = R.size[i];
+        uint8_t *b = memcpy(malloc(n), R.body[i], n);
+        Add *a = add_obj(&y.ad, -1, b, n);
         for (int k = R.first[i]; k < R.first[i + 1]; k++) {
             const Link *l = &R.links[k];
             if (l->local >= 0) {
                 set32(b + l->off, 0), set64(b + l->off + 4, base + l->local);
             } else if (silho && l->silho) {
-                int fi = ext_index(&x, SILHO_FILE, true);
+                int fi = ext_index(&y.x, SILHO_FILE, true);
                 if (!fi) { why = "8-4's file missing"; goto out; }
                 set32(b + l->off, (uint32_t)fi), set64(b + l->off + 4, l->silho);
             } else if (l->ambiguous) {  // (left as it is: right only where the file has the same index here)
-                if (ext_index(&x, l->file, false) != l->raw) { why = "another file where 1-3 has one of Rambi's"; goto out; }
+                if (ext_index(&y.x, l->file, false) != l->raw) { why = "another file where 1-3 has one of Rambi's"; goto out; }
             } else {
-                int fi = ext_index(&x, l->file, true);
+                int fi = ext_index(&y.x, l->file, true);
                 if (!fi) { why = "a file of Rambi's missing"; goto out; }
                 set32(b + l->off, (uint32_t)fi);
             }
@@ -783,81 +1371,48 @@ static bool build(Laid *L, bool keep) {
         }
         set32(b + ISO_CONNECTIONS, (uint32_t)kept);
         memmove(b + ISO_CONNECTIONS + 4 + CONNECTION * kept, b + end, n - end);
-        csize[i] = n - CONNECTION * (uint32_t)(nc - kept);
+        a->n = n - CONNECTION * (uint32_t)(nc - kept);
     }
+    for (int i = 0; i < R.n; i++)
+        if ((y.ad.a[i].type = map_type(&y.ty, R.type[i])) < 0) { why = "a script's file missing"; goto out; }
 
-    // their types: the level's of the same class (a MonoBehaviour's: of the same script), or 1-3's added
-    for (int i = 0; i < R.n; i++) {
-        const SfType *st = &R.src.types[R.type[i]];
-        int k = -1;  // (a MonoBehaviour's script, in the level's list)
-        type[i] = -1;
-        if (st->cid == 114) {
-            const SfScript *ss = &R.src.scripts[st->sti];
-            const char *file = ss->file > 0 ? R.src.ext[ss->file - 1].name : "";
-            int fi = ext_index(&x, file, true);
-            if (!fi) { why = "a script's file missing"; goto out; }
-            for (int s = 0; s < t.nscripts && k < 0; s++)
-                if (t.scripts[s].lid == ss->lid && t.scripts[s].file == fi) k = s;
-            for (int s = 0; s < nscripts - t.nscripts && k < 0; s++)
-                if (get64(scripts.b + 12 * s + 4) == ss->lid && (int)get32(scripts.b + 12 * s) == fi) k = t.nscripts + s;
-            if (k < 0) put32(&scripts, (uint32_t)fi), put64(&scripts, ss->lid), k = nscripts++;
-        }
-        for (int s = 0; s < t.ntypes && type[i] < 0; s++)
-            if (t.types[s].cid == st->cid && (st->cid != 114 || t.types[s].sti == k)) type[i] = s;
-        for (int s = 0; s < nadd && type[i] < 0; s++)
-            if (add_cid[s] == st->cid && (st->cid != 114 || add_sti[s] == k)) type[i] = t.ntypes + s;
-        if (type[i] < 0) {
-            size_t at = types.n;
-            put(&types, R.src.meta + st->at, st->len);
-            if (st->cid == 114) types.b[at + 5] = (uint8_t)k, types.b[at + 6] = (uint8_t)(k >> 8);
-            add_cid[nadd] = st->cid, add_sti[nadd++] = k;
-            type[i] = ntypes++;
-        }
-    }
-
-    // LevelMain: a group of one ({1, Rambi}) more on layer 0, the KONG count and the object count one more
-    uint32_t lmn = olm->size, lo = (uint32_t)GA(LEVEL_MAIN_LAYERS), end0 = 0, kong_at = 0, all_at;
+    // LevelMain's lists: its layers of groups (each a count, then the objects), the factories ({type, count, file})
+    // and the object count
+    static const char *const fac_types[3] = {"KONG", "ACTR", "TRGR"};
+    uint32_t lmn = olm->size, lo = (uint32_t)GA(LEVEL_MAIN_LAYERS), cnt_at[256], end_at[256], fac[3] = {0}, all_at;
     Rd r = {lm, lmn, lo, false};
-    int32_t nl = (int32_t)rd32(&r), groups0 = 0;
+    int32_t nl = (int32_t)rd32(&r);
     if (nl < 1 || nl > 256) r.bad = true;
     for (int32_t l = 0; l < nl && !r.bad; l++) {
+        cnt_at[l] = (uint32_t)r.o;
         int32_t ng = (int32_t)rd32(&r);
         if (ng < 0 || ng > 1000000) r.bad = true;
-        if (!l) groups0 = ng;
         for (int32_t g = 0; g < ng && !r.bad; g++) {
             int32_t c = (int32_t)rd32(&r);
             if (c < 0 || c > 1000000) r.bad = true;
             else rd_skip(&r, 12ull * c);
         }
-        if (!l) end0 = (uint32_t)r.o;
+        end_at[l] = (uint32_t)r.o;
     }
-    int32_t nf = (int32_t)rd32(&r);  // the factories: {type, count, file}
+    int32_t nf = (int32_t)rd32(&r);
     if (nf < 1 || nf > 10000) r.bad = true;
     for (int32_t k = 0; k < nf && !r.bad; k++) {
         rd_need(&r, 12);
-        if (!r.bad && get32(lm + r.o) == FOURCC_KONG) kong_at = (uint32_t)r.o + 4;
+        for (int f = 0; f < 3 && !r.bad; f++)
+            if (get32(lm + r.o) == FOURCC(fac_types[f])) fac[f] = (uint32_t)r.o + 4;
         rd_skip(&r, 12);
     }
     all_at = (uint32_t)r.o;
     int32_t all = (int32_t)rd32(&r);
-    if (r.bad || !kong_at || all < 1) { why = "LevelMain's lists"; goto out; }
-    put(&nlm, lm, end0);
-    put32(&nlm, 1), put32(&nlm, 0), put64(&nlm, iso);
-    put(&nlm, lm + end0, lmn - end0);
-    set32(nlm.b + lo + 4, (uint32_t)groups0 + 1);
-    set32(nlm.b + kong_at + 16, get32(lm + kong_at) + 1);
-    set32(nlm.b + all_at + 16, (uint32_t)all + 1);
+    if (r.bad || !fac[0] || all < 1) { why = "LevelMain's lists"; goto out; }
 
-    // WorldResFactory: the id -> Rambi
+    // WorldResFactory's id -> object map
     uint32_t wn = owrf->size;
     int32_t nk = wn >= WRF_KEYS + 4 ? (int32_t)get32(wrf + WRF_KEYS) : -1;
     uint64_t vo = WRF_KEYS + 4 + 4ull * (nk > 0 ? nk : 0);
     if (nk < 1 || vo + 4 + 12ull * nk > wn || (int32_t)get32(wrf + vo) != nk) { why = "WorldResFactory's map"; goto out; }
     for (int32_t k = 0; k < nk; k++)
         if (get32(wrf + WRF_KEYS + 4 + 4 * k) == RAMBI_LAID_ID) { why = "Rambi's id taken"; goto out; }
-    put(&nwrf, wrf, WRF_KEYS), put32(&nwrf, (uint32_t)nk + 1), put(&nwrf, wrf + WRF_KEYS + 4, vo - WRF_KEYS - 4);
-    put32(&nwrf, RAMBI_LAID_ID), put32(&nwrf, (uint32_t)nk + 1), put(&nwrf, wrf + vo + 4, 12ull * nk);
-    put32(&nwrf, 0), put64(&nwrf, iso), put(&nwrf, wrf + vo + 4 + 12ull * nk, wn - vo - 4 - 12ull * nk);
 
     // WorldDataAsset: Rambi's animation sets and the Kongs' on him, those it hasn't
     uint32_t at, names;
@@ -869,7 +1424,7 @@ static bool build(Laid *L, bool keep) {
         bool have = !file;  // (not there either)
         for (int32_t k = 0; k < c; k++) have = have || get32(wda + names + 4 * k) == h;
         if (have) continue;
-        int fi = ext_index(&x, file, true);
+        int fi = ext_index(&y.x, file, true);
         if (!fi) { why = "a file of Rambi's animations missing"; goto out; }
         put32(&ptrs, (uint32_t)fi), put64(&ptrs, s < 4 ? R.set_pid[s] : R.silho_set[s - 4]), put32(&hashes, h);
     }
@@ -877,9 +1432,8 @@ static bool build(Laid *L, bool keep) {
     put(&nwda, wda, at), put32(&nwda, (uint32_t)(c + m)), put(&nwda, wda + at + 4, names - 4 - (at + 4));
     put(&nwda, ptrs.b, ptrs.n), put32(&nwda, (uint32_t)(c + m)), put(&nwda, wda + names, 4ull * c);
     put(&nwda, hashes.b, hashes.n), put(&nwda, wda + names + 4ull * c, owda->size - names - 4ull * c);
-    edit_add(&ed, &t, olm, nlm.b, (uint32_t)nlm.n), edit_add(&ed, &t, owrf, nwrf.b, (uint32_t)nwrf.n);
-    edit_add(&ed, &t, owda, nwda.b, (uint32_t)nwda.n);
-    nlm.b = nwrf.b = nwda.b = NULL;
+    edit_add(&y.ed, &t, owda, nwda.b, (uint32_t)nwda.n);
+    nwda.b = NULL;
 
     // the Kongs: the sets for riding him, where the list has them. (A KONG script object is over 1300 bytes, most others
     // far smaller: only the big ones are read, as every level is made at start.)
@@ -896,7 +1450,7 @@ static bool build(Laid *L, bool keep) {
             have = (k < c ? get32(wda + names + 4 * k) : get32(hashes.b + 4 * (k - c))) == want;
         if (!have) { free(b); continue; }
         set32(b + ci, want);
-        edit_add(&ed, &t, o, b, o->size);
+        edit_add(&y.ed, &t, o, b, o->size);
         riders++;
     }
     // the spike zones: not hurting Rambi with DK on him
@@ -905,21 +1459,63 @@ static bool build(Laid *L, bool keep) {
         if (class_of(&t, o) != C_TRIGGER) continue;
         uint8_t *b = sf_body(&t, o, 0);
         uint32_t z = b ? spike_zone(b, o->size) : 0;
-        if (!z || get32(b + z) != ZONE_PLAYERS || get32(b + z - ZONE_DETECTION + ZONE_EFFECTS) != ZONE_SPIKES) {
+        bool spiky = z && get32(b + z) == ZONE_PLAYERS && get32(b + z - ZONE_DETECTION + ZONE_EFFECTS) == ZONE_SPIKES;
+        if (z && y.nzones < ZONES_MAX) {  // (every hazard: art over one that isn't a spike zone doesn't break)
+            const uint8_t *so = b + z - ZONE_DETECTION;  // (its m_Object: its script object)
+            y.zones[y.nzones].trig = o->pid, y.zones[y.nzones++].iso = !spiky || get32(so) ? 0 : get64(so + 4);
+        }
+        if (!spiky) {
             free(b);
             continue;
         }
         set32(b + z, ZONE_NOT_RIDING);
-        edit_add(&ed, &t, o, b, o->size);
+        edit_add(&y.ed, &t, o, b, o->size);
         zones++;
     }
+    // the spikes he breaks, with the level's bytes read at once
+    bool room = zones && K.ok;
+    if (spiked && keep && room && nl > SPIKE_LAYER && fac[1] && fac[2]) {
+        uint64_t n = t.size - t.data_off;
+        t.mem = malloc(n ? n : 1);
+        if (pread(t.fd, t.mem, n, (off_t)t.data_off) == (ssize_t)n) spikes(&y, wrf + WRF_KEYS + 4, nk);
+        ext_close();
+    }
+
+    // LevelMain: a group of one ({1, Rambi}) more on layer 0, one each for the spikes' on their layer; the KONG count
+    // and the object count one more, the ACTR and TRGR counts the spikes' more
+    uint32_t e0 = end_at[0], e3 = y.niso ? end_at[SPIKE_LAYER] : lmn;
+#define LM_AT(a) ((a) + ((a) >= e0 ? 16u : 0) + ((a) >= e3 ? 16u * y.niso : 0))
+    put(&nlm, lm, e0);
+    put32(&nlm, 1), put32(&nlm, 0), put64(&nlm, iso);
+    put(&nlm, lm + e0, e3 - e0);
+    for (int k = 0; k < y.niso; k++) put32(&nlm, 1), put32(&nlm, 0), put64(&nlm, y.iso[k].pid);
+    put(&nlm, lm + e3, lmn - e3);
+    set32(nlm.b + cnt_at[0], get32(lm + cnt_at[0]) + 1);
+    if (y.niso) set32(nlm.b + LM_AT(cnt_at[SPIKE_LAYER]), get32(lm + cnt_at[SPIKE_LAYER]) + (uint32_t)y.niso);
+    set32(nlm.b + LM_AT(fac[0]), get32(lm + fac[0]) + 1);
+    if (y.actors) set32(nlm.b + LM_AT(fac[1]), get32(lm + fac[1]) + (uint32_t)y.actors);
+    if (y.triggers) set32(nlm.b + LM_AT(fac[2]), get32(lm + fac[2]) + (uint32_t)y.triggers);
+    set32(nlm.b + LM_AT(all_at), (uint32_t)(all + 1 + y.niso));
+#undef LM_AT
+    // WorldResFactory: the ids -> Rambi, the spikes'
+    uint32_t more = 1 + (uint32_t)y.niso;
+    put(&nwrf, wrf, WRF_KEYS), put32(&nwrf, (uint32_t)nk + more), put(&nwrf, wrf + WRF_KEYS + 4, vo - WRF_KEYS - 4);
+    put32(&nwrf, RAMBI_LAID_ID);
+    for (int k = 0; k < y.niso; k++) put32(&nwrf, y.iso[k].id);
+    put32(&nwrf, (uint32_t)nk + more), put(&nwrf, wrf + vo + 4, 12ull * nk);
+    put32(&nwrf, 0), put64(&nwrf, iso);
+    for (int k = 0; k < y.niso; k++) put32(&nwrf, 0), put64(&nwrf, y.iso[k].pid);
+    put(&nwrf, wrf + vo + 4 + 12ull * nk, wn - vo - 4 - 12ull * nk);
+    edit_add(&y.ed, &t, olm, nlm.b, (uint32_t)nlm.n), edit_add(&y.ed, &t, owrf, nwrf.b, (uint32_t)nwrf.n);
+    nlm.b = nwrf.b = NULL;
 
     // the added bytes, after the file's own (each 16-aligned): the copies, then the changed objects
+    int na = y.ad.n, ne = y.ed.n;
     uint64_t own = t.size - t.data_off, cur = own;
-    start = malloc(sizeof *start * (size_t)(R.n + ed.n)), size = malloc(sizeof *size * (size_t)(R.n + ed.n));
-    for (int k = 0; k < R.n + ed.n; k++) {
-        const uint8_t *b = k < R.n ? body[k] : ed.e[k - R.n].b;
-        uint32_t n = k < R.n ? csize[k] : ed.e[k - R.n].n;
+    start = malloc(sizeof *start * (size_t)(na + ne)), size = malloc(sizeof *size * (size_t)(na + ne));
+    for (int k = 0; k < na + ne; k++) {
+        const uint8_t *b = k < na ? y.ad.a[k].b : y.ed.e[k - na].b;
+        uint32_t n = k < na ? y.ad.a[k].n : y.ed.e[k - na].n;
         uint64_t s = (cur + 15) & ~15ull;
         put(&data, NULL, s - cur), put(&data, b, n);
         start[k] = (int64_t)s, size[k] = n, cur = s + n;
@@ -927,50 +1523,61 @@ static bool build(Laid *L, bool keep) {
 
     // the metadata: the level's, with the copies' types, objects, scripts and files added
     put(&meta, t.meta, t.prefix_len);
-    put32(&meta, (uint32_t)ntypes);
+    put32(&meta, (uint32_t)y.ty.ntypes);
     for (int i = 0; i < t.ntypes; i++) put(&meta, t.meta + t.types[i].at, t.types[i].len);
-    put(&meta, types.b, types.n);
-    put32(&meta, (uint32_t)(t.nobjs + R.n));
+    put(&meta, y.ty.types.b, y.ty.types.n);
+    put32(&meta, (uint32_t)(t.nobjs + na));
     for (int i = 0; i < t.nobjs; i++) {
         const SfObj *ob = &t.objs[i];
-        int k = ed.of[i] ? R.n + ed.of[i] - 1 : -1;
+        int k = y.ed.of[i] ? na + y.ed.of[i] - 1 : -1;
         put_align(&meta, 4);
         put64(&meta, ob->pid), put64(&meta, k < 0 ? ob->start : start[k]), put32(&meta, k < 0 ? ob->size : size[k]);
         put32(&meta, (uint32_t)ob->type);
     }
-    for (int i = 0; i < R.n; i++) {
+    for (int i = 0; i < na; i++) {
         put_align(&meta, 4);
-        put64(&meta, base + i), put64(&meta, start[i]), put32(&meta, size[i]), put32(&meta, (uint32_t)type[i]);
+        put64(&meta, y.ad.a[i].pid), put64(&meta, start[i]), put32(&meta, size[i]), put32(&meta, (uint32_t)y.ad.a[i].type);
     }
-    put32(&meta, (uint32_t)nscripts);
-    for (int i = 0; i < nscripts; i++) {
+    put32(&meta, (uint32_t)y.ty.nscripts);
+    for (int i = 0; i < y.ty.nscripts; i++) {
         bool own_s = i < t.nscripts;
-        put32(&meta, own_s ? (uint32_t)t.scripts[i].file : get32(scripts.b + 12 * (i - t.nscripts)));
+        put32(&meta, own_s ? (uint32_t)t.scripts[i].file : get32(y.ty.scripts.b + 12 * (i - t.nscripts)));
         put_align(&meta, 4);
-        put64(&meta, own_s ? t.scripts[i].lid : get64(scripts.b + 12 * (i - t.nscripts) + 4));
+        put64(&meta, own_s ? t.scripts[i].lid : get64(y.ty.scripts.b + 12 * (i - t.nscripts) + 4));
     }
-    put32(&meta, (uint32_t)(t.next + x.nadded));
+    put32(&meta, (uint32_t)(t.next + y.x.nadded));
     put(&meta, t.meta + t.ext_at, t.tail_at - t.ext_at);
-    put(&meta, x.ext.b, x.ext.n);
+    put(&meta, y.x.ext.b, y.x.ext.n);
     put(&meta, t.meta + t.tail_at, t.meta_len - t.tail_at);
 
-    uint64_t data_off = (0x30 + meta.n + 15) & ~15ull;
-    L->size = data_off + cur, L->head_len = data_off, L->orig_off = t.data_off, L->orig_len = own, L->tail_len = cur - own;
+    // laid out in the room made at start (with the spikes' there as the level is read)
+    if (!keep) {
+        L->meta_max = (uint32_t)meta.n + (room ? META_ROOM : 0);
+        L->tail_max = cur - own + (room ? TAIL_ROOM : 0);
+    } else if (meta.n > L->meta_max || cur - own > L->tail_max) {
+        ok = -1;
+        goto out;
+    }
+    uint64_t data_off = (0x30 + L->meta_max + 15) & ~15ull;
+    L->size = data_off + own + L->tail_max, L->head_len = data_off, L->orig_off = t.data_off, L->orig_len = own;
+    L->tail_len = L->tail_max;
     if (keep) {
         L->head = calloc(1, data_off);
         memcpy(L->head, t.hdr, 0x30);
         set_be32(L->head + 0x14, (uint32_t)meta.n), set_be64(L->head + 0x18, L->size), set_be64(L->head + 0x20, data_off);
         memcpy(L->head + 0x30, meta.b, meta.n);
+        put(&data, NULL, L->tail_max - (cur - own));
         L->tail = data.b, data.b = NULL;
+        if (y.niso) LOG("[rambi] level%d: %d pits of spikes Rambi breaks (%d zones)\n", L->scene, y.actors, y.triggers);
     }
     if (!keep) g_riders += riders, g_zones += zones;
-    ok = true;
+    ok = 1;
 out:
     if (!ok) LOG("[rambi] level%d: no Rambi (%s)\n", L->scene, why);
-    for (int i = 0; i < R.n; i++) free(body[i]);
-    for (int i = 0; i < ed.n; i++) free(ed.e[i].b);
-    free(ed.e), free(ed.of), free(start), free(size);
-    free(lm), free(wrf), free(wda), free(types.b), free(scripts.b), free(meta.b), free(data.b), free(x.ext.b);
+    for (int i = 0; i < y.ad.n; i++) free(y.ad.a[i].b);
+    for (int i = 0; i < y.ed.n; i++) free(y.ed.e[i].b);
+    free(y.ad.a), free(y.ed.e), free(y.ed.of), free(y.zones), free(start), free(size);
+    free(lm), free(wrf), free(wda), free(y.ty.types.b), free(y.ty.scripts.b), free(meta.b), free(data.b), free(y.x.ext.b);
     free(nlm.b), free(nwrf.b), free(nwda.b), free(ptrs.b), free(hashes.b);
     sf_close(&t);
     return ok;
@@ -988,6 +1595,7 @@ bool rambi_levels_open(const char *romfs_dir) {
     R.src.fd = -1;
     if (!read_classes(R.data_dir)) { LOG("[rambi] the game's script classes not found\n"); return false; }
     bool ok = rambi_read();
+    if (ok) thorns_read();
     ext_close();
     if (ok && R.model >= 0 && silho_sets_read() < 2) LOG("[rambi] 8-4's sets for riding Rambi not found\n");
     if (!ok) { rambi_levels_close(); return false; }
@@ -999,7 +1607,7 @@ bool rambi_levels_open(const char *romfs_dir) {
         memset(L, 0, sizeof *L);
         L->fd = -1, L->scene = n;
         snprintf(L->path, sizeof L->path, "%s/Data/level%d", romfs_dir, n);
-        if (build(L, false)) g_nlaid++;
+        if (build(L, false, false) > 0) g_nlaid++;
         else skipped++;
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -1013,6 +1621,7 @@ void rambi_levels_close(void) {
     g_nlaid = 0;
     for (int i = 0; i < R.n; i++) free(R.body[i]);
     free(R.links);
+    thorns_free();
     sf_close(&R.src);
     memset(&R, 0, sizeof R);
     R.src.fd = -1;
@@ -1048,7 +1657,12 @@ bool rambi_levels_read(const char *path, uint8_t *dst, uint64_t off, uint64_t n,
             }
         if (made >= 2) laid_free(old);
         uint64_t size = L->size;
-        if (!build(L, true) || L->size != size) {
+        int built = build(L, true, true);
+        if (built < 0) {
+            LOG("[rambi] level%d: its spikes don't fit\n", L->scene);
+            built = build(L, true, false);
+        }
+        if (built <= 0 || L->size != size) {
             LOG("[rambi] level%d: can't make it again\n", L->scene);
             laid_free(L);
             L->size = size, *ok = false;
