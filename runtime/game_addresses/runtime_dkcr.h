@@ -218,6 +218,21 @@ GA_ADDR(CONTROLLER_GRAB_HELD,             0x5c)
 // (the levels' and the world map's answer; the Super Guide's game mode says yes)
 GA_ADDR(LEVEL_ALT_SKIN,                   0x7002bb37c0)
 GA_ADDR(MAP_ALT_SKIN,                     0x7002b77fa0)
+// ... the HUD's Super Kong head: CSinglePlayerGameMode.IGM_GetGameType4CC, asked by
+// CharacterHealthPanel.ChangeToActiveHeadDisplay and CharacterTypeSetter.SetForSecondaryCharacter .. SetForCranky
+// (the partner's Super Guide icon; 1.1.0 only), each [start, end)
+GA_ADDR(LEVEL_GAME_TYPE,                  0x7002bb3990)
+GA_ADDR(HUD_HEAD_FN,                      0x7002c12300)
+GA_ADDR(HUD_HEAD_FN_END,                  0x7002c125c0)
+GA_ADDR(HUD_PARTNER_FN,                   0x7002db4410)
+GA_ADDR(HUD_PARTNER_FN_END,               0x7002db4cb0)
+// ... the loading screen's Kongs: Globals.spWorldTransManager -> m_UnityCWorldTransManagerAdapter (+0x10), its
+// m_kongModel and the partners after it (Diddy, Dixie), mrModelObject.SetModelSkin and m_CurrentSkin
+GA_ADDR(GLOBALS_WORLD_TRANS,              0xb10)
+GA_ADDR(LOADING_MODELS,                   0x68)
+GA_ADDR(LOADING_MODEL_COUNT,              3)
+GA_ADDR(MODEL_SET_SKIN,                   0x7002cc6b10)
+GA_ADDR(MODEL_CURRENT_SKIN,               0x22a)
 // DKCR: the levels' LevelMain in their scene files (runtime/hle/rambi_levels.c): where its ScriptObjectDataFile's
 // layer list starts (after m_WorldID, five PPtrs, m_IsWorldMap and static_model; 1.0.0's LevelMain has four PPtrs)
 GA_ADDR(LEVEL_MAIN_LAYERS,                108)
