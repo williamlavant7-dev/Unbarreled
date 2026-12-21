@@ -402,10 +402,30 @@ static void alt_skin(Cpu *c, uint64_t fn) {
     own(c);
 }
 static void level_alt_skin(Cpu *c) { alt_skin(c, GA(LEVEL_ALT_SKIN)); }
+// The HUD shows Super Kong's head (and on 1.1.0 the partner's Super Guide icon) when the game mode's 4CC is the
+// Super Guide's. Only those HUD functions are told so: the levels' own 4CC stays for everything else.
+static void level_game_type(Cpu *c) {
+    uint64_t lr = c->x[30];
+    bool hud = (lr >= GA(HUD_HEAD_FN) && lr < GA(HUD_HEAD_FN_END)) || (lr >= GA(HUD_PARTNER_FN) && lr < GA(HUD_PARTNER_FN_END));
+    c->x[0] = g_settings.cheat_super && hud ? 0x5347474d /* 'SGMG' */ : 0x534e474c /* 'SNGL', the levels' own */;
+}
 static void map_alt_skin(Cpu *c) { alt_skin(c, GA(MAP_ALT_SKIN)); }
 void cheats_init(void) {
     hle_override(GA(LEVEL_ALT_SKIN), level_alt_skin, "CSinglePlayerGameMode.IGM_UseAlternatePlayerSkin");
     hle_override(GA(MAP_ALT_SKIN), map_alt_skin, "CMapGameMode.IGM_UseAlternatePlayerSkin");
+    hle_override(GA(LEVEL_GAME_TYPE), level_game_type, "CSinglePlayerGameMode.IGM_GetGameType4CC");
+}
+
+// The loading screen's Kongs wear the skin the level hands over (UnityCWorldTransManagerAdapter
+// .SetLoadingScreenCharactersModels: 0 normal, 4 the Super Guide's); with Super Kong look on, a normal one is given
+// the Super Guide's skin once the loading screen has set it up
+enum { SKIN_SUPER_GUIDE = 4 };
+static void super_loading_screen(Cpu *c, uint64_t statics) {
+    uint64_t trans = rd64(statics + GA(GLOBALS_WORLD_TRANS)), adapter = trans ? rd64(trans + 0x10) : 0;
+    for (uint64_t k = 0; adapter && k < GA(LOADING_MODEL_COUNT); k++) {
+        uint64_t model = rd64(adapter + GA(LOADING_MODELS) + 8 * k);
+        if (model && rd8(model + GA(MODEL_CURRENT_SKIN)) == 0) call_game_x(c, GA(MODEL_SET_SKIN), model, SKIN_SUPER_GUIDE, 0);
+    }
 }
 
 // A barrel cannon about to take Rambi with DK on him (BarrelCannon.CheckForPlayerGrab, runtime/hle/hooks.c) takes DK
@@ -569,6 +589,7 @@ void cheats_frame(Cpu *c) {
     static bool rambi_was;
     if (g_settings.cheat_rambi) always_rambi(c, statics, !rambi_was);
     rambi_was = g_settings.cheat_rambi;
+    if (g_settings.cheat_super) super_loading_screen(c, statics);
     static int log_items = -1;  // (debug) LARECOMP_CHEATS_LOG=1: log the item counts when they change
     if (log_items < 0) log_items = ENV("LARECOMP_CHEATS_LOG") != NULL;
     if (!g_settings.cheat_lives && !g_settings.cheat_coins && !g_settings.cheat_items && !g_settings.cheat_diddy &&
