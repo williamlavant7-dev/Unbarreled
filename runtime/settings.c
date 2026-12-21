@@ -259,6 +259,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "fps_advanced")) g_settings.fps_advanced = atoi(val) != 0;
         else if (!strcmp(key, "hide_hud")) g_settings.hide_hud = atoi(val) != 0;
+        else if (!strcmp(key, "blue_letters")) g_settings.blue_letters = atoi(val) != 0;
         else if (!strcmp(key, "input_display") || !strcmp(key, "input_corner")) {
             static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
             bool display = !strcmp(key, "input_display");
@@ -497,6 +498,7 @@ void settings_save(void) {
         fprintf(f, "input_display_rec = %d\n", s.input_display_rec);
     }
     fprintf(f, "hide_hud = %d\n", s.hide_hud);
+    fprintf(f, "blue_letters = %d\n", s.blue_letters);
     fprintf(f, "frame_interp = %d\n", s.frame_interp);
 #ifdef __APPLE__
     fprintf(f, "metal_hud = %d\n", s.metal_hud);

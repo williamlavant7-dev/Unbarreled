@@ -85,6 +85,18 @@ static const Sheet k_sheets[] = {
 };
 #define NSHEETS ((int)(sizeof k_sheets / sizeof *k_sheets))
 
+// Blue KONG letters (Settings > Video): in Mirror Mode the levels' KONG letters, red tiles with yellow letters, get
+// blue tiles, as Tropical Freeze's Hard Mode letters have. The four letters are one texture, the same in 1.0.0 and
+// 1.1.0 (BC1, 10 levels; its hash as k_sheets', over level 0's blocks).
+enum { ID_LETTERS = NSHEETS, LETTERS_W = 512, LETTERS_FORMAT = 0x46 };
+static const uint64_t k_letters_hash = 0xc6a28cdba86452feull;
+static volatile bool mirror_mode;
+void texpatch_set_mirror(bool on) {
+    if (on != mirror_mode) LOG("[texpatch] Mirror Mode %s\n", on ? "on" : "off");
+    mirror_mode = on;
+}
+static bool letters_blue(void) { return g_settings.blue_letters && mirror_mode; }
+
 static uint64_t fnv64(const uint8_t *p, uint64_t n) {
     uint64_t h = 0xcbf29ce484222325ull;
     for (uint64_t i = 0; i < n; i++) h = (h ^ p[i]) * 0x100000001b3ull;
@@ -93,6 +105,10 @@ static uint64_t fnv64(const uint8_t *p, uint64_t n) {
 
 static int identify(const NvnTexture *t) {
     if (!t->addr || t->depth > 1) return -1;
+    if (t->width == LETTERS_W && t->height == LETTERS_W && t->format == LETTERS_FORMAT) {
+        LevelLayout l0 = tegra_level(&t->layout, 0);
+        if (fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, (uint64_t)l0.wb * l0.hb * 8) == k_letters_hash) return ID_LETTERS;
+    }
     for (int i = 0; i < NSHEETS; i++) {
         const Sheet *s = &k_sheets[i];
         if (t->width != s->w || t->height != s->h || t->format != s->format) continue;
@@ -180,7 +196,7 @@ static uint32_t labels_hash(void) {
 static bool restyled(int role, int style) { return style != STYLE_NINTENDO || prompt_label(role) != role; }
 
 uint32_t texpatch_generation(void) {  // (a rebind re-uploads the sheets, like a style change)
-    return 1 + (uint32_t)prompt_style() + (labels_hash() << 3);
+    return 1 + (uint32_t)prompt_style() + (labels_hash() << 3) + (letters_blue() ? 1u << 31 : 0);
 }
 
 // ------------------------------------------------------------------ block encoders (BC3, ASTC 4x4)
@@ -667,7 +683,54 @@ done:
     free(px); free(S); free(Lb); free(R); free(id); free(stack); free(cv);
 }
 
+// A red of the letters' tiles as blue: hues from orange-red to orange (the tiles and the letters' outlines) turned to
+// blue, as saturated and as bright; the letters' yellow and the greys stay
+static uint16_t letter_blue(uint16_t c) {
+    float r = (float)(c >> 11) / 31, g = (float)(c >> 5 & 63) / 63, b = (float)(c & 31) / 31;
+    float mx = fmaxf(r, fmaxf(g, b)), mn = fminf(r, fminf(g, b)), d = mx - mn;
+    if (mx <= 0 || d < 0.35f * mx || mx != r) return c;
+    float hue = 60 * (g - b) / d;  // (red the largest: -60 .. 60)
+    if (hue < -30 || hue > 35) return c;
+    float nh = (218 + hue * 0.3f) / 60, s = d / mx, v = mx;
+    int i = (int)nh;
+    float f = nh - (float)i, p = v * (1 - s), q = v * (1 - s * f), u = v * (1 - s * (1 - f)), o[3];
+    switch (i) {  // (nh: 3.5 .. 3.8, but whole for safety)
+    case 2: o[0] = p, o[1] = v, o[2] = u; break;
+    case 3: o[0] = p, o[1] = q, o[2] = v; break;
+    default: o[0] = u, o[1] = p, o[2] = v; break;
+    }
+    return (uint16_t)((int)(o[0] * 31 + 0.5f) << 11 | (int)(o[1] * 63 + 0.5f) << 5 | (int)(o[2] * 31 + 0.5f));
+}
+
+// Each BC1 block's two end colours are turned (every level, nothing decoded), and kept in the order that picks the
+// block's mode: c0 > c1 four colours, else three and transparent (indices swapped with them)
+static void blue_letters(uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
+    for (uint32_t by = 0; by < (h + 3) / 4; by++)
+        for (uint32_t bx = 0; bx < (w + 3) / 4; bx++) {
+            uint8_t *b = blocks + (size_t)by * row + bx * 8;
+            uint16_t c0 = (uint16_t)(b[0] | b[1] << 8), c1 = (uint16_t)(b[2] | b[3] << 8);
+            uint16_t n0 = letter_blue(c0), n1 = letter_blue(c1);
+            uint32_t idx = (uint32_t)(b[4] | b[5] << 8 | b[6] << 16 | (uint32_t)b[7] << 24);
+            bool four = c0 > c1;
+            if (four && n0 == n1) idx = 0;  // (all one colour: index 3 would read as transparent)
+            else if (four ? n0 < n1 : n0 > n1) {
+                uint16_t t = n0;
+                n0 = n1, n1 = t;
+                for (int i = 0; i < 16; i++) {  // 0 <-> 1, and in four colours 2 <-> 3
+                    uint32_t k = idx >> (2 * i) & 3;
+                    if (four || k < 2) idx ^= 1u << (2 * i);
+                }
+            }
+            b[0] = (uint8_t)n0, b[1] = (uint8_t)(n0 >> 8), b[2] = (uint8_t)n1, b[3] = (uint8_t)(n1 >> 8);
+            b[4] = (uint8_t)idx, b[5] = (uint8_t)(idx >> 8), b[6] = (uint8_t)(idx >> 16), b[7] = (uint8_t)(idx >> 24);
+        }
+}
+
 void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
+    if (id == ID_LETTERS) {
+        if (letters_blue()) blue_letters(blocks, w, h, row);
+        return;
+    }
     if (id < 0 || id >= NSHEETS || lv) return;
     const Sheet *s = &k_sheets[id];
     if (s->w != w || s->h != h) return;

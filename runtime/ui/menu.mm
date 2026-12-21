@@ -845,6 +845,7 @@ static void tab_display(void) {
     }
     opt_toggle("Hide HUD", &g_settings.hide_hud, false,
                "Hides the hearts, counters and items in levels. The pause menu still shows.");
+    opt_toggle("Blue KONG letters", &g_settings.blue_letters, false, "In Mirror Mode, the KONG letters in levels are blue.");
     {   // on / off, and its corner under it (user 2026-11-12): show_fps is the corner shown (or off), fps_corner the one
         // it comes back to
         static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
