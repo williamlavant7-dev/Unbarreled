@@ -214,6 +214,10 @@ GA_ADDR(SCRIPT_OBJECT_MESSAGE,            0x7002bd4fd0)
 GA_ADDR(PLAYER_FORCE_DISMOUNT,            0x70028ca580)
 GA_ADDR(PLAYER_GET_MASTER,                0x700285d0c0)
 GA_ADDR(CONTROLLER_GRAB_HELD,             0x5c)
+// DKCR: Super Kong look (runtime/hle/cheats.c): CSinglePlayerGameMode and CMapGameMode IGM_UseAlternatePlayerSkin
+// (the levels' and the world map's answer; the Super Guide's game mode says yes)
+GA_ADDR(LEVEL_ALT_SKIN,                   0x7002bb37c0)
+GA_ADDR(MAP_ALT_SKIN,                     0x7002b77fa0)
 // DKCR: the levels' LevelMain in their scene files (runtime/hle/rambi_levels.c): where its ScriptObjectDataFile's
 // layer list starts (after m_WorldID, five PPtrs, m_IsWorldMap and static_model; 1.0.0's LevelMain has four PPtrs)
 GA_ADDR(LEVEL_MAIN_LAYERS,                108)

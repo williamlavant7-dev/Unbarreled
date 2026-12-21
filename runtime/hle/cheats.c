@@ -387,6 +387,27 @@ static uint64_t find_dk(uint64_t statics, uint64_t *iso) {
     return 0;
 }
 
+// Super Kong look: the levels and the world map answer the game's "use the alternate player skin" question
+// (IGameMode.IGM_UseAlternatePlayerSkin) as the Super Guide's game mode does. A player asks it as he is made
+// (basePlayer.baseInit, BuildAlternateSkins) and DK, Diddy and Dixie then get the Super Guide's silver skin, fur
+// included; given to a player already there (AddSkinFlag) only his model's own materials changed and the fur, which is
+// most of what shows, stayed brown. So the switch shows from the next level, or the map.
+static void alt_skin(Cpu *c, uint64_t fn) {
+    if (g_settings.cheat_super) {
+        c->x[0] = 1;
+        return;
+    }
+    GuestFn own = dispatch_lookup(fn);
+    if (!own) FATAL("no function at a game mode's IGM_UseAlternatePlayerSkin\n");
+    own(c);
+}
+static void level_alt_skin(Cpu *c) { alt_skin(c, GA(LEVEL_ALT_SKIN)); }
+static void map_alt_skin(Cpu *c) { alt_skin(c, GA(MAP_ALT_SKIN)); }
+void cheats_init(void) {
+    hle_override(GA(LEVEL_ALT_SKIN), level_alt_skin, "CSinglePlayerGameMode.IGM_UseAlternatePlayerSkin");
+    hle_override(GA(MAP_ALT_SKIN), map_alt_skin, "CMapGameMode.IGM_UseAlternatePlayerSkin");
+}
+
 // A barrel cannon about to take Rambi with DK on him (BarrelCannon.CheckForPlayerGrab, runtime/hle/hooks.c) takes DK
 // alone: DK is taken off him (the game's own dismount, as with the grab button) and the grab skipped, and the barrel
 // takes DK and Diddy the next frame. Barrels aim their shots for a Kong: with Rambi in them the shot fell short (1-1's
@@ -522,6 +543,7 @@ void cheats_frame(Cpu *c) {
             g_cheat_give_orbs |= strstr(e, "orbs") != NULL;
             g_settings.cheat_levels |= strstr(e, "levels") != NULL;
             g_settings.cheat_rambi |= strstr(e, "rambi") != NULL;
+            g_settings.cheat_super |= strstr(e, "super") != NULL;
             const char *s = strstr(e, "speed");  // speed<percent>
             if (s) g_settings.cheat_speed = atoi(s + 5);
         }

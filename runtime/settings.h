@@ -138,6 +138,7 @@ typedef struct {
     bool cheat_levels;      // every world and level on the world map, and the paths to them, open whenever it's there
     bool cheat_rambi;       // DK rides Rambi from the start of every level and he comes back after a hit (the levels
                             // get him as the game starts: runtime/hle/rambi_levels.c)
+    bool cheat_super;       // DK and Diddy wear Super Kong's silver skin (the Super Guide's skin, given as a player is made)
     int cheat_speed;        // game speed, percent of normal (Unity's time scale)
     // touch screens (runtime/ui/mobile/touch_controls.mm)
     int touch_mode;      // 0 Auto (while no controller is connected), 1 Always, 2 Off
