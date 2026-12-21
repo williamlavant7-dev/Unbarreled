@@ -43,12 +43,15 @@
 #include "../settings.h"
 #include "rambi_levels.h"
 
+void texpatch_set_mirror(bool on);  // runtime/nvn/texpatch.c (Blue KONG letters)
+
 enum {  // NPlayerState.EItemType (the same in both versions)
     ITEM_BANANA_COIN = 1,
     ITEM_DK_BARREL_CHARGE = 6,  // PortableDiddyBarrel_Charges
     ITEM_LIFE = 11,
     ITEM_RARE_ORB_1 = 29,       // Trophy_Key_1 (the 8 Rare Orbs, 29-36)
     ITEM_MIRROR_AWARD = 54,     // Award_MirrorMode
+    ITEM_MIRROR_MODE = 23,      // MirrorMode: had while a level is played in Mirror Mode (Globals.CGameStateIsInMirrorMode)
     ITEM_COUNT = 56,            // the item arrays' length in 1.0.0 (1.1.0's add Dixie's and Cranky's items)
 };
 // Cranky's items: Banana Juice (Shield), Squawks, Heart Boost, DK Barrel, Green Balloon, Crash Guard (and each one's
@@ -570,6 +573,12 @@ void cheats_frame(Cpu *c) {
     }
     uint64_t statics = class_statics(GA(GLOBALS_CLASS_SLOT));  // dk3ds.Globals
     if (!statics) return;
+    if (g_settings.blue_letters) {  // (Blue KONG letters, runtime/nvn/texpatch.c: the game's own Mirror Mode check)
+        uint64_t profile = rd64(statics + GA(GLOBALS_PROFILE));
+        uint64_t player = profile ? rd64(profile + GA(PROFILE_PLAYER_STATE)) : 0;
+        volatile int32_t *count = player ? int_array(rd64(player + GA(PLAYER_INV_COUNT)), ITEM_COUNT) : NULL;
+        texpatch_set_mirror(count && count[ITEM_MIRROR_MODE] > 0);
+    }
     const struct { uint64_t field; bool on; const char *name; } switches[] = {
         {GA(GLOBALS_INVINCIBLE), g_settings.cheat_invincible, "invincible"},
         {GA(GLOBALS_CRASH_GUARD), g_settings.cheat_crash_guard, "infinite crash guard"},

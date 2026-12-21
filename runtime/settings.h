@@ -102,6 +102,7 @@ typedef struct {
     int fps_corner;      // FPS_* (not off): the corner Show FPS goes back to when turned on (the menu's Position row)
     bool fps_advanced;   // Show advanced information: the frame rate counter as a developer overlay (menu.mm perf_overlay)
     bool hide_hud;       // the game's HUD in a level drawn invisible (runtime/hle/hud.c)
+    bool blue_letters;   // Mirror Mode's KONG letters with blue tiles (runtime/nvn/texpatch.c)
     int input_display;   // FPS_*: the input display's corner (FPS_OFF: none; runtime/ui/input_display.mm)
     int input_corner;    // FPS_* (not off): the corner Input display goes back to when turned on
     bool input_display_rec;  // the input display in F12's videos too
