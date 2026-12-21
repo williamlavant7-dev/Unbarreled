@@ -96,6 +96,18 @@ void texpatch_set_mirror(bool on) {
     mirror_mode = on;
 }
 static bool letters_blue(void) { return g_settings.blue_letters && mirror_mode; }
+// ... and the HUD atlas holding the small letter tiles (its hash as k_sheets'). Their boxes in 1.1.0's atlas, in the
+// stored image (row 0 = the picture's bottom), K O N G; div 2: a half-size copy
+typedef struct { uint16_t w, h, format; uint64_t hash; int div; } IconSheet;
+static const IconSheet k_icons[] = {
+    {2048, 2048, 0x87, 0xa0a9a2e7958c0d64ull, 1},  // 1.1.0
+    {2048, 2048, 0x48, 0x9c398b83ce7ad5e2ull, 1},  // 1.0.0 (BC3, the same layout)
+};
+#define NICONS ((int)(sizeof k_icons / sizeof *k_icons))
+static const uint16_t k_icon_boxes[4][4] = {
+    {1665, 1283, 1810, 1416}, {1615, 1711, 1761, 1854}, {1668, 1419, 1811, 1561}, {1804, 0, 1947, 141},
+};
+enum { ID_ICONS = ID_LETTERS + 1 };
 
 static uint64_t fnv64(const uint8_t *p, uint64_t n) {
     uint64_t h = 0xcbf29ce484222325ull;
@@ -109,6 +121,11 @@ static int identify(const NvnTexture *t) {
         LevelLayout l0 = tegra_level(&t->layout, 0);
         if (fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, (uint64_t)l0.wb * l0.hb * 8) == k_letters_hash) return ID_LETTERS;
     }
+    for (int i = 0; i < NICONS; i++)
+        if (t->width == k_icons[i].w && t->height == k_icons[i].h && t->format == k_icons[i].format) {
+            LevelLayout l0 = tegra_level(&t->layout, 0);
+            if (fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, (uint64_t)l0.wb * l0.hb * 16) == k_icons[i].hash) return ID_ICONS + i;
+        }
     for (int i = 0; i < NSHEETS; i++) {
         const Sheet *s = &k_sheets[i];
         if (t->width != s->w || t->height != s->h || t->format != s->format) continue;
@@ -684,13 +701,13 @@ done:
 }
 
 // A red of the letters' tiles as blue: hues from orange-red to orange (the tiles and the letters' outlines) turned to
-// blue, as saturated and as bright; the letters' yellow and the greys stay
-static uint16_t letter_blue(uint16_t c) {
-    float r = (float)(c >> 11) / 31, g = (float)(c >> 5 & 63) / 63, b = (float)(c & 31) / 31;
+// blue, as saturated and as bright; the letters' yellow and the greys stay (false: c left as it is)
+static bool blue_rgb(float c[3]) {
+    float r = c[0], g = c[1], b = c[2];
     float mx = fmaxf(r, fmaxf(g, b)), mn = fminf(r, fminf(g, b)), d = mx - mn;
-    if (mx <= 0 || d < 0.35f * mx || mx != r) return c;
+    if (mx <= 0 || d < 0.35f * mx || mx != r) return false;
     float hue = 60 * (g - b) / d;  // (red the largest: -60 .. 60)
-    if (hue < -30 || hue > 35) return c;
+    if (hue < -30 || hue > 35) return false;
     float nh = (218 + hue * 0.3f) / 60, s = d / mx, v = mx;
     int i = (int)nh;
     float f = nh - (float)i, p = v * (1 - s), q = v * (1 - s * f), u = v * (1 - s * (1 - f)), o[3];
@@ -699,6 +716,12 @@ static uint16_t letter_blue(uint16_t c) {
     case 3: o[0] = p, o[1] = q, o[2] = v; break;
     default: o[0] = u, o[1] = p, o[2] = v; break;
     }
+    memcpy(c, o, sizeof o);
+    return true;
+}
+static uint16_t letter_blue(uint16_t c) {
+    float o[3] = {(float)(c >> 11) / 31, (float)(c >> 5 & 63) / 63, (float)(c & 31) / 31};
+    if (!blue_rgb(o)) return c;
     return (uint16_t)((int)(o[0] * 31 + 0.5f) << 11 | (int)(o[1] * 63 + 0.5f) << 5 | (int)(o[2] * 31 + 0.5f));
 }
 
@@ -726,9 +749,68 @@ static void blue_letters(uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) 
         }
 }
 
+// The changed 4x4 blocks of img (RGBA8, sRGB) back into the texture's own format (ASTC 4x4 or BC3): how many
+static int encode_dirty(const uint8_t *img, const uint8_t *dirty, bool astc, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
+    uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    int nd = 0;
+    for (uint32_t by = 0; by < bh; by++)
+        for (uint32_t bx = 0; bx < bw; bx++) {
+            if (!dirty[by * bw + bx]) continue;
+            uint8_t px[16][4];
+            for (int i = 0; i < 16; i++) {
+                uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                if (x >= w) x = w - 1;
+                if (y >= h) y = h - 1;
+                memcpy(px[i], img + ((size_t)y * w + x) * 4, 4);
+            }
+            uint8_t *b = blocks + (size_t)by * row + bx * 16;
+            if (astc) astc_encode4(px, true, b);
+            else {
+                uint8_t a[16];
+                for (int i = 0; i < 16; i++) a[i] = px[i][3];
+                bc4_encode(a, b), bc1_encode4(px, b + 8);
+            }
+            nd++;
+        }
+    return nd;
+}
+
+// The HUD atlas's KONG letter tiles (the pause menu's KONG sign, the level menu), blue as the levels' letters: their
+// boxes' pixels turned as blue_rgb, then those blocks encoded again
+static void blue_icons(int which, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
+    const IconSheet *s = &k_icons[which];
+    if (s->w != w || s->h != h) return;
+    bool astc = s->format == 0x87;
+    uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    uint8_t *lin = malloc((size_t)bw * bh * 16), *img = malloc((size_t)w * h * 4), *dirty = calloc((size_t)bw * bh, 1);
+    for (uint32_t y = 0; y < bh; y++) memcpy(lin + (size_t)y * bw * 16, blocks + (size_t)y * row, bw * 16);
+    if (astc) astc_decode_ldr(lin, w, h, 4, 4, true, img);
+    else bc_decode(BC3, lin, w, h, img);
+    for (int k = 0; k < 4; k++) {
+        const uint16_t *bx = k_icon_boxes[k];
+        uint32_t x0 = bx[0] / s->div, y0 = bx[1] / s->div, x1 = bx[2] / s->div, y1 = bx[3] / s->div;
+        for (uint32_t y = y0; y < y1 && y < h; y++)
+            for (uint32_t x = x0; x < x1 && x < w; x++) {
+                uint8_t *p = img + ((size_t)y * w + x) * 4;
+                float c[3] = {p[0] / 255.f, p[1] / 255.f, p[2] / 255.f};
+                if (p[3] == 0 || !blue_rgb(c)) continue;
+                for (int i = 0; i < 3; i++) p[i] = (uint8_t)(c[i] * 255 + 0.5f);
+                dirty[(y / 4) * bw + x / 4] = 1;
+            }
+    }
+    int nd = encode_dirty(img, dirty, astc, blocks, w, h, row);
+    static int nlog;
+    if (nlog++ < 8) LOG("[texpatch] HUD atlas: KONG letters blue (%d blocks)\n", nd);
+    free(lin), free(img), free(dirty);
+}
+
 void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
     if (id == ID_LETTERS) {
         if (letters_blue()) blue_letters(blocks, w, h, row);
+        return;
+    }
+    if (id >= ID_ICONS && id < ID_ICONS + NICONS) {
+        if (!lv && letters_blue()) blue_icons(id - ID_ICONS, blocks, w, h, row);
         return;
     }
     if (id < 0 || id >= NSHEETS || lv) return;
@@ -748,26 +830,7 @@ void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h
     else bc_decode(BC3, lin, w, h, img);
     for (int i = 0; i < s->nglyphs; i++)
         if (restyled(s->glyphs[i].role, style)) relabel(img, (int)w, (int)h, &s->glyphs[i], s->div, style, dirty, (int)bw);
-    int nd = 0;
-    for (uint32_t by = 0; by < bh; by++)
-        for (uint32_t bx = 0; bx < bw; bx++) {
-            if (!dirty[by * bw + bx]) continue;
-            uint8_t px[16][4];
-            for (int i = 0; i < 16; i++) {
-                uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
-                if (x >= w) x = w - 1;
-                if (y >= h) y = h - 1;
-                memcpy(px[i], img + ((size_t)y * w + x) * 4, 4);
-            }
-            uint8_t *b = blocks + (size_t)by * row + bx * 16;
-            if (astc) astc_encode4(px, srgb, b);
-            else {
-                uint8_t a[16];
-                for (int i = 0; i < 16; i++) a[i] = px[i][3];
-                bc4_encode(a, b), bc1_encode4(px, b + 8);
-            }
-            nd++;
-        }
+    int nd = encode_dirty(img, dirty, astc, blocks, w, h, row);
     static int nlog;
     static const char *const names[] = {"Nintendo", "Xbox", "PlayStation", "Xbox 360", "PlayStation 4", "PlayStation 3"};
     if (nlog++ < 16) LOG("[texpatch] %s: prompts redrawn (%s style, %d blocks)\n", s->name, names[style], nd);
