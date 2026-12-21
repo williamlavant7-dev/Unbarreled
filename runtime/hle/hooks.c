@@ -24,6 +24,7 @@
 
 void cheats_frame(Cpu *c);  // runtime/hle/cheats.c
 bool cheats_barrel_grab(Cpu *c, uint64_t player);
+void cheats_init(void);
 void hud_init(void);         // runtime/hle/hud.c
 bool rt_dkcr_aspect_stale(float aspect);  // runtime/nvn/output_scale.c
 
@@ -191,6 +192,7 @@ static void root_motion_step(Cpu *c) {
 // (runtime/main.c boot, after dispatch_init: the addresses are the running version's)
 void hooks_init(void) {
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
+    cheats_init();
     hud_init();
 }
 

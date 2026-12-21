@@ -183,6 +183,9 @@ GA_ADDR(SCRIPT_OBJECT_MESSAGE,            0x700274cdd0)
 GA_ADDR(PLAYER_FORCE_DISMOUNT,            0x7002429990)
 GA_ADDR(PLAYER_GET_MASTER,                0x70023be570)
 GA_ADDR(CONTROLLER_GRAB_HELD,             0x5c)
+// DKCR: Super Kong look: see runtime_dkcr.h
+GA_ADDR(LEVEL_ALT_SKIN,                   0x700272dcb0)
+GA_ADDR(MAP_ALT_SKIN,                     0x70026f3320)
 GA_ADDR(LEVEL_MAIN_LAYERS,                96)
 GA_ADDR(RAMBI_MODEL_SILHO_COLOR,          1012)
 // DKCR: Unity's AudioManager in Data/globalgamemanagers: see runtime_dkcr.h

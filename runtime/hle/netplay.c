@@ -842,6 +842,7 @@ static size_t settings_blob(uint8_t *p) {
     for (size_t i = 0; i < sizeof b / sizeof b[0]; i++) p[o++] = b[i];
     put16(p + o, (uint16_t)g_settings.cheat_speed), o += 2;
     p[o++] = g_settings.cheat_rambi;
+    p[o++] = g_settings.cheat_super;
     return o;
 }
 // (settings.c settings_save) What the settings file keeps during a session: the joiner's own values of those
@@ -852,7 +853,7 @@ void net_settings_for_save(Settings *s) {
     s->cheat_coins = o->cheat_coins, s->cheat_items = o->cheat_items, s->cheat_crash_guard = o->cheat_crash_guard;
     s->cheat_diddy = o->cheat_diddy, s->cheat_extras = o->cheat_extras, s->cheat_levels = o->cheat_levels;
     s->audio_low_latency = o->audio_low_latency, s->reverb = o->reverb, s->cheat_speed = o->cheat_speed;
-    s->cheat_rambi = o->cheat_rambi;
+    s->cheat_rambi = o->cheat_rambi, s->cheat_super = o->cheat_super;
 }
 static void apply_settings_blob(const uint8_t *p, size_t n) {
     if (n < 15) return;
@@ -863,6 +864,7 @@ static void apply_settings_blob(const uint8_t *p, size_t n) {
     for (size_t i = 0; i < 10; i++) *b[i] = p[2 + i] != 0;
     g_settings.cheat_speed = get16(p + 12);
     g_settings.cheat_rambi = p[14] != 0;
+    if (n > 15) g_settings.cheat_super = p[15] != 0;
 }
 
 // The save folder's files (path, size, bytes each), the host's; the joiner's copy goes to netplay_save, apart from
