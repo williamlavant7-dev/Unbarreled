@@ -210,3 +210,49 @@ def _anim_interval_start(gen, a):
 
 
 PATCHES[A.ANIM_INTERVAL_START_SITE] = _anim_interval_start
+
+
+# A player's physics step (dk3ds.PhysicsHelper.Update) first moves by the speed times the frame step, then adds
+# gravity and forces to the speed. That puts the path a bit higher the longer the step: after t seconds of a pull a it
+# is a * t * step / 2 above the true arc. The game's jumps and barrel shots are set for the 60 Hz step, so at 120 every
+# arc came out a * t / 240 lower: 0.24 a second under gravity. 3-1's barrel from the far background shoots Donkey Kong
+# at a barrel in front for about 1.2 s; at 120 he passed it that much lower, missed it and fell (issue #69). Each move
+# now uses the speed less the frame's pull times half the difference between a 60 Hz step and this one, which puts
+# the path on the 60 Hz one at any rate. At 60 the move is the game's own.
+#
+# The z move's word tells the version: 1.1.0 added impulses to the helper (m_force at 0x38, this in x19, the move
+# to s2), 1.0.0 has none (m_force at 0x20, this in x20, the move to s1). s8 holds the gravity in both.
+PHYS_LAYOUTS = {0x1e210842: (19, 0x38, 2), 0x1e210841: (20, 0x20, 1)}  # fmul s2, s2, s1 / fmul s1, s2, s1
+PHYS_SLACK = ('extern int rt_frame_hz(void); float k = dt * ((float)rt_frame_hz() / 60.0f - 1.0f) * 0.5f; ')
+
+
+def _phys_layout(gen):
+    w = struct.unpack_from('<I', gen.nso.image, A.PHYS_MOVE_Z_SITE - gen.base)[0]
+    assert w in PHYS_LAYOUTS, hex(w)
+    return PHYS_LAYOUTS[w]
+
+
+def _phys_move_xy(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x0f819000, hex(w)  # fmul v0.2s, v0.2s, v1.s[0]: x and y speed times the frame step (s8 gravity)
+    this, force, _ = _phys_layout(gen)
+    return ('{ uint32_t u = (uint32_t)c->v[1], ux = (uint32_t)c->v[0], uy = (uint32_t)(c->v[0] >> 32), '
+            f'ug = (uint32_t)c->v[8], fx = LD32(c->x[{this}] + {force:#x}), fy = LD32(c->x[{this}] + {force + 4:#x}); '
+            'float dt, x, y, g, ax, ay; memcpy(&dt, &u, 4); memcpy(&x, &ux, 4); memcpy(&y, &uy, 4); '
+            'memcpy(&g, &ug, 4); memcpy(&ax, &fx, 4); memcpy(&ay, &fy, 4); ' + PHYS_SLACK +
+            'if (k != 0.0f) x -= ax * k, y -= (g + ay) * k; x *= dt; y *= dt; memcpy(&ux, &x, 4); memcpy(&uy, &y, 4); '
+            'c->v[0] = (__uint128_t)(((uint64_t)uy << 32) | ux); }'
+            f'  /* {a:#x}: fmul v0.2s, v0.2s, v1.s[0] (the x and y move, as with a 60 Hz step) */')
+
+
+def _phys_move_z(gen, a):
+    this, force, dst = _phys_layout(gen)  # (asserts this site's word)
+    return ('{ uint32_t u = (uint32_t)c->v[1], uz = (uint32_t)c->v[2], '
+            f'fz = LD32(c->x[{this}] + {force + 8:#x}); float dt, z, az; '
+            'memcpy(&dt, &u, 4); memcpy(&z, &uz, 4); memcpy(&az, &fz, 4); ' + PHYS_SLACK +
+            f'if (k != 0.0f) z -= az * k; z *= dt; memcpy(&uz, &z, 4); c->v[{dst}] = uz; }}'
+            f'  /* {a:#x}: {"fmul s2, s2, s1" if dst == 2 else "fmul s1, s2, s1"} (the z move, as with a 60 Hz step) */')
+
+
+PATCHES[A.PHYS_MOVE_XY_SITE] = _phys_move_xy
+PATCHES[A.PHYS_MOVE_Z_SITE] = _phys_move_z

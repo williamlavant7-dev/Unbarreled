@@ -233,3 +233,7 @@ GA_ADDR(FAST_PLATFORM_MAX_SITE,           0x7002b56fcc)
 // DKCR: dk3ds.AnimNodeStream.SetupIntervalTime, where a sequence's next part gets its start time from how far into
 // that part the sequence is (fmul s1, s1, s2: frames in the part times that fraction; tools/patches_dkcr.py)
 GA_ADDR(ANIM_INTERVAL_START_SITE,         0x7002aa6d80)
+// DKCR: dk3ds.PhysicsHelper.Update, where a player's move this frame is worked out from its speed (fmul ... by the
+// frame step: the x and y speeds, then the z speed; tools/patches_dkcr.py)
+GA_ADDR(PHYS_MOVE_XY_SITE,                0x70029c8708)
+GA_ADDR(PHYS_MOVE_Z_SITE,                 0x70029c8700)
