@@ -198,6 +198,8 @@ GA_ADDR(LOADING_MODELS,                   0x68)
 GA_ADDR(LOADING_MODEL_COUNT,              2)
 GA_ADDR(MODEL_SET_SKIN,                   0x7002835900)
 GA_ADDR(MODEL_CURRENT_SKIN,               0x204)
+GA_ADDR(DEATH_SCREEN_CLASS_SLOT,          0x700538b788)
+GA_ADDR(DEATH_SCREEN_MODELS,              0x40)
 GA_ADDR(LEVEL_MAIN_LAYERS,                96)
 GA_ADDR(RAMBI_MODEL_SILHO_COLOR,          1012)
 // DKCR: Unity's AudioManager in Data/globalgamemanagers: see runtime_dkcr.h

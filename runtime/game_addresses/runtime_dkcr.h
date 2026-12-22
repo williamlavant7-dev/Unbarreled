@@ -236,6 +236,10 @@ GA_ADDR(LOADING_MODELS,                   0x68)
 GA_ADDR(LOADING_MODEL_COUNT,              3)
 GA_ADDR(MODEL_SET_SKIN,                   0x7002cc6b10)
 GA_ADDR(MODEL_CURRENT_SKIN,               0x22a)
+// ... the death screen's Kongs: TikiDeathTransitionTextureManager's class slot (Instance, its first static),
+// m_modelsController (+0x58) and DeathTransitionModelsController.m_kongModel and the partners after it
+GA_ADDR(DEATH_SCREEN_CLASS_SLOT,          0x700695f600)
+GA_ADDR(DEATH_SCREEN_MODELS,              0x48)
 // DKCR: the levels' LevelMain in their scene files (runtime/hle/rambi_levels.c): where its ScriptObjectDataFile's
 // layer list starts (after m_WorldID, five PPtrs, m_IsWorldMap and static_model; 1.0.0's LevelMain has four PPtrs)
 GA_ADDR(LEVEL_MAIN_LAYERS,                108)
