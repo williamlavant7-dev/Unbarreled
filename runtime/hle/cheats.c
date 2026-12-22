@@ -431,6 +431,15 @@ static void super_loading_screen(Cpu *c, uint64_t statics) {
         uint64_t model = rd64(adapter + GA(LOADING_MODELS) + 8 * k);
         if (model && rd8(model + GA(MODEL_CURRENT_SKIN)) == 0) call_game_x(c, GA(MODEL_SET_SKIN), model, SKIN_SUPER_GUIDE, 0);
     }
+    // The death screen's Kongs (the tiki swirl and balloon after a death) have their own models too, given a skin as the
+    // screen begins (DeathTransitionModelsController.SetupFur: 0 normal, or 7); the Super Guide never dies, so they had
+    // no Super Kong. A normal one is given the Super Guide's skin as with the loading screen.
+    uint64_t death = class_statics(GA(DEATH_SCREEN_CLASS_SLOT)), manager = death ? rd64(death) : 0;
+    uint64_t models = manager ? rd64(manager + 0x58) : 0;
+    for (uint64_t k = 0; models && k < GA(LOADING_MODEL_COUNT); k++) {
+        uint64_t model = rd64(models + GA(DEATH_SCREEN_MODELS) + 8 * k);
+        if (model && rd8(model + GA(MODEL_CURRENT_SKIN)) == 0) call_game_x(c, GA(MODEL_SET_SKIN), model, SKIN_SUPER_GUIDE, 0);
+    }
 }
 
 // A barrel cannon about to take Rambi with DK on him (BarrelCannon.CheckForPlayerGrab, runtime/hle/hooks.c) takes DK
