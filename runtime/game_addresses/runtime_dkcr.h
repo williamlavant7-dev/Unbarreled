@@ -230,6 +230,7 @@ GA_ADDR(HUD_HEAD_FN,                      0x7002c12300)
 GA_ADDR(HUD_HEAD_FN_END,                  0x7002c125c0)
 GA_ADDR(HUD_PARTNER_FN,                   0x7002db4410)
 GA_ADDR(HUD_PARTNER_FN_END,               0x7002db4cb0)
+GA_ADDR(HUD_PARTNER_DIXIE_FN,             0x7002db4880)  // (SetForDixie, after SetForDiddy)
 // ... and the hint pig's bubbles: KongTextPane.Awake, KongHeadSetActive
 GA_ADDR(HINT_HEAD_FN,                     0x7002da6f00)
 GA_ADDR(HINT_HEAD_FN_END,                 0x7002da7160)
