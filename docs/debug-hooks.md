@@ -41,6 +41,7 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_BIND_TEST` | `frame:pad\|key:<input>:<host>,...` | Start a rebind capture of `<input>` (a `bind_*` name such as `a`, `zl`) at that frame and press `<host>` 90 frames later (`esc` cancels, `wait` times out). `frame:reset:pad\|key` resets to defaults. |
 | `LARECOMP_KBD_AUTO` | text | Answer the game's keyboard dialog (name entry) with this text at once. |
 | `LARECOMP_PAD_TYPE` | `xbox`, `playstation` (or `ps`), other = Nintendo | Pretend the controller is of this family (button labels and confirm/back layout). |
+| `LARECOMP_PAD_PICTURES` | `<p1>,<p2>` | Controller Selection's picture for each player: 0 the game's own, 1 Xbox 360, 2 Xbox, 3 PlayStation, 4 keyboard and mouse (runtime/hle/input.c `input_pad_picture`). |
 | `LARECOMP_REC_AT` | `start,stop` | Video recording (runtime/hle/record.c) started and stopped at those game frames, as F12 does. |
 | `LARECOMP_REC_PAUSE_AT` | `pause,resume` | The recording paused and resumed at those game frames, as Shift+F12 does. |
 | `LARECOMP_REC_SPLIT` | frames | The recording starts a new file every so many frames, as Split every does. |
@@ -116,6 +117,7 @@ Comma-separated entries, each starting with a frame:
 | `LARECOMP_MENU_ROW` | row | Draw the menu page's nth row (from 0) as selected (screenshots of the selection's look). |
 | `LARECOMP_MENU_PRESS` | `label,label,...` | Press those menu rows (their English labels) in turn, each once it's drawn, a second apart. A new process the game starts doesn't press them again. |
 | `LARECOMP_PROMPTS_UNTIL` | frame | `LARECOMP_PROMPTS` only until that frame, then the setting (tests a live change). |
+| `LARECOMP_TEX_DUMP` | `1` or a size | Save each new texture up to 512x512 (or up to that size) once, as `build/texdump/<w>x<h>_<format>_<hash>.png`; the hash is the one `runtime/nvn/texpatch.c` matches on. |
 | `LARECOMP_CHEATS` | `invincible`, `lives`, `coins`, `items`, `crashguard`, `diddy`, `rambi`, `super`, `extras`, `levels`, `mirror`, `orbs`, `speed<percent>`, comma-separated | Turn those cheats on for this run (not saved); `mirror` gives the Mirror Mode award and `orbs` the 8 Rare Orbs once a save is loaded. |
 | `LARECOMP_CHEATS_LOG` | 1 | Log the player's item counts and their most whenever they change, as `item:count/most` by `NPlayerState.EItemType` (1 banana coins, 11 lives, 18-28 Cranky's items, 29-36 the Rare Orbs, 54 the Mirror Mode award). |
 | `LARECOMP_TEXPATCH_ANY` | 1 | Redraw the game's button sheets even when their data hash isn't one we know (a new game release: the log prints each candidate's hash for `runtime/nvn/texpatch.c`). |

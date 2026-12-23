@@ -1,5 +1,5 @@
 // Edits to the game's own UI textures as they're uploaded (runtime/nvn/texpatch.c): DKCR's button prompts in the
-// controller's style, and Mirror Mode's blue KONG letters. The other hooks (Hero Mode icon, heart and bottle tints)
+// controller's style, Mirror Mode's blue KONG letters and Controller Selection's controller pictures. The other hooks (Hero Mode icon, heart and bottle tints)
 // were LAS's, for Link's Awakening's textures: stubs now, the renderer's calls stay until its paths are taken out.
 #pragma once
 #include <stdbool.h>
@@ -11,6 +11,11 @@
 // The backend's marker for a texture (TexBackend.tp): a known texture's id + 1, or -1 for "checked, none" (0 stays
 // "not checked yet"). Kept until the texture's contents change.
 int texpatch_marker(const NvnTexture *t);
+uint64_t texpatch_level0_hash(const NvnTexture *t);
+bool texpatch_is_pad_atlas(int id);
+// A draw with Controller Selection's controller atlas: each player's picture pointed at ours for that player's
+// controller (vertices: position x first, texture coordinates at uv_off)
+void texpatch_pad_draw(uint8_t *vb, uint32_t stride, uint32_t uv_off, const void *ib, int itype, uint32_t count, int32_t base);
 static inline int texpatch_bottle_kind(int id) { (void)id; return 0; }
 static inline NvnTexture *texpatch_hint_icon(void) { return NULL; }
 static inline bool texpatch_is_item_cursor(int id) { (void)id; return false; }

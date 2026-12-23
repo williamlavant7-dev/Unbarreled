@@ -108,6 +108,15 @@ static const uint16_t k_icon_boxes[4][4] = {
     {1665, 1283, 1810, 1416}, {1615, 1711, 1761, 1854}, {1668, 1419, 1811, 1561}, {1804, 0, 1947, 141},
 };
 enum { ID_ICONS = ID_LETTERS + 1 };
+// Controller Selection's controller pictures: one atlas with each Switch controller, a copy per control scheme with the
+// controls it uses lit (its hash as k_sheets'; 1.0.0's is BC3 with the same layout)
+static const IconSheet k_pads[] = {
+    {1024, 2048, 0x87, 0x2a7c3ad230fee7b7ull, 1},  // 1.1.0
+    {1024, 2048, 0x48, 0x1b01b8dbf5ea8e77ull, 1},  // 1.0.0
+};
+#define NPADS ((int)(sizeof k_pads / sizeof *k_pads))
+enum { ID_PADS = ID_ICONS + NICONS };
+bool texpatch_is_pad_atlas(int id) { return id >= ID_PADS && id < ID_PADS + NPADS; }
 
 static uint64_t fnv64(const uint8_t *p, uint64_t n) {
     uint64_t h = 0xcbf29ce484222325ull;
@@ -126,6 +135,11 @@ static int identify(const NvnTexture *t) {
             LevelLayout l0 = tegra_level(&t->layout, 0);
             if (fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, (uint64_t)l0.wb * l0.hb * 16) == k_icons[i].hash) return ID_ICONS + i;
         }
+    for (int i = 0; i < NPADS; i++)
+        if (t->width == k_pads[i].w && t->height == k_pads[i].h && t->format == k_pads[i].format) {
+            LevelLayout l0 = tegra_level(&t->layout, 0);
+            if (fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, (uint64_t)l0.wb * l0.hb * 16) == k_pads[i].hash) return ID_PADS + i;
+        }
     for (int i = 0; i < NSHEETS; i++) {
         const Sheet *s = &k_sheets[i];
         if (t->width != s->w || t->height != s->h || t->format != s->format) continue;
@@ -139,6 +153,12 @@ static int identify(const NvnTexture *t) {
         if (known || getenv("LARECOMP_TEXPATCH_ANY")) return i;
     }
     return -1;
+}
+
+uint64_t texpatch_level0_hash(const NvnTexture *t) {  // (identify's hash: for LARECOMP_TEX_DUMP's file names)
+    LevelLayout l0 = tegra_level(&t->layout, 0);
+    uint32_t bpb = t->layout.fmt ? t->layout.fmt->bpb : 16;  // (16 for the block formats identify knows: the same hash)
+    return fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, (uint64_t)l0.wb * l0.hb * bpb);
 }
 
 int texpatch_marker(const NvnTexture *t) {
@@ -804,7 +824,155 @@ static void blue_icons(int which, uint8_t *blocks, uint32_t w, uint32_t h, uint3
     free(lin), free(img), free(dirty);
 }
 
+// ------------------------------------------------------------------ Controller Selection's controller pictures
+// The game shows each player's Switch controller there: the Pro Controller (the controller we report) in a copy per
+// control scheme, the controls it uses lit in teal. Our pictures of the Xbox 360, Xbox and DualSense controllers (a copy
+// per scheme, lit the same way) and of a keyboard and mouse are drawn into the atlas's free space (below its last
+// picture, the same place in both versions), and each player's picture is pointed at the one for that player's own
+// controller as it's drawn (texpatch_pad_draw). pad_art.h is made by tools/dkcr_pad_art.py from art/controllers.
+#include "pad_art.h"
+
+enum { PAD_SCHEMES = 2, PAD_SLOT_W = 336, PAD_SLOT_H = 244, PAD_SLOTS_Y = 1300 };
+// The Pro Controller's pictures, in the stored image's pixels (x0, y0, x1, y1; row 0 = the picture's bottom), as the
+// game's texture coordinates have them: the default scheme (left stick, L and R lit), the other (left stick, Y and X)
+static const float k_pro_rects[PAD_SCHEMES][4] = {{405.08f, 667.03f, 724.92f, 900.92f}, {632.07f, 0.03f, 951.92f, 228.92f}};
+// Where ours go: slot = picture (0 Xbox 360, 1 Xbox, 2 DualSense) * 2 + scheme; 6 the keyboard and mouse (nothing lit)
+static void pad_slot_origin(int slot, float *x, float *y) {
+    *x = (float)(slot % 3 * PAD_SLOT_W), *y = (float)(PAD_SLOTS_Y + slot / 3 * PAD_SLOT_H);
+}
+
+// What a scheme lights on our controllers, at their parts (Tropical Freeze's tables in its 208x132 layout, which
+// tools/dkcr_pad_art.py keeps, centred and scaled by PAD_ART_K): left shoulder, right shoulder, left stick (x, y,
+// across), top and left button
+typedef struct { float x, y, size; } PadPart;
+enum { PP_LSH, PP_RSH, PP_LSTICK, PP_N, PP_W, NPP };
+static const PadPart k_pad_parts[3][NPP] = {
+    {{62, 14, 0}, {146, 14, 0}, {62.5f, 37.5f, 21}, {146, 26, 11}, {135, 38, 11}},
+    {{63, 12.5f, 0}, {145, 12.5f, 0}, {64.5f, 41, 22}, {144, 32, 11}, {133, 42.5f, 11}},
+    {{52.5f, 13, 0}, {155, 13, 0}, {75, 65.5f, 25}, {159.8f, 30.5f, 12}, {147.5f, 41.8f, 12}},
+};
+static void pad_part_xy(const PadPart *p, float *x, float *y) {
+    *x = PAD_ART_W / 2.f + (p->x - 104) * PAD_ART_K, *y = PAD_ART_H / 2.f + (p->y - 66) * PAD_ART_K;
+}
+// The game's teal: a see-through fill with a solid edge, over a shape given by its distance function (< 0 inside)
+static void pad_light(uint8_t *img, float (*dist)(float, float, const float *), const float *a) {
+    static const float fill[3] = {0, 165, 215}, edge[3] = {0, 140, 200};
+    for (int y = 0; y < PAD_ART_H; y++)
+        for (int x = 0; x < PAD_ART_W; x++) {
+            float d = dist(x + 0.5f, y + 0.5f, a);
+            float ce = sat(1.5f - fabsf(d + 1.5f)), cf = sat(-d) * 0.55f;  // (edge: 3 px just inside)
+            float al = ce > cf ? ce : cf;
+            if (al <= 0) continue;
+            const float *c = ce > cf ? edge : fill;
+            uint8_t *o = img + ((size_t)y * PAD_ART_W + x) * 4;
+            float da = o[3] / 255.f, na = al + da * (1 - al);
+            for (int i = 0; i < 3; i++) o[i] = (uint8_t)((c[i] * al + o[i] * da * (1 - al)) / na + 0.5f);
+            o[3] = (uint8_t)(na * 255 + 0.5f);
+        }
+}
+static float dist_ellipse(float x, float y, const float *a) {  // a: centre, radii
+    float dx = (x - a[0]) / a[2], dy = (y - a[1]) / a[3], r = sqrtf(dx * dx + dy * dy);
+    return (r - 1) * fminf(a[2], a[3]);
+}
+static float dist_capsule(float x, float y, const float *a) {  // a: two ends, radius
+    return seg_dist(x, y, a[0], a[1], a[2], a[3]) - a[4];
+}
+static void pad_picture(int art, int scheme, uint8_t *img) {
+    const uint32_t *src = k_pad_art[art];
+    for (int i = 0; i < PAD_ART_W * PAD_ART_H; i++) {
+        uint32_t v = src[i];
+        img[i * 4] = v & 255, img[i * 4 + 1] = v >> 8 & 255, img[i * 4 + 2] = v >> 16 & 255, img[i * 4 + 3] = v >> 24;
+    }
+    if (art == PAD_ART_KEYBOARD) return;
+    const PadPart *p = k_pad_parts[art];
+    const float k = PAD_ART_K;
+    float x, y, x2, y2;
+    pad_part_xy(&p[PP_LSTICK], &x, &y);
+    float st[4] = {x, y, p[PP_LSTICK].size * k * 0.78f, p[PP_LSTICK].size * k * 0.78f};
+    pad_light(img, dist_ellipse, st);
+    if (scheme == 0) {  // (the shoulders: lit where they stand out at the top, as the game's)
+        for (int s = PP_LSH; s <= PP_RSH; s++) {
+            pad_part_xy(&p[s], &x, &y);
+            float e[4] = {x, y - 3 * k, 22 * k, 8 * k};
+            pad_light(img, dist_ellipse, e);
+        }
+    } else {
+        pad_part_xy(&p[PP_N], &x, &y), pad_part_xy(&p[PP_W], &x2, &y2);
+        float c[5] = {x, y, x2, y2, p[PP_N].size * k * 0.85f};
+        pad_light(img, dist_capsule, c);
+    }
+}
+
+static void draw_pads(const IconSheet *s, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
+    if (s->w != w || s->h != h) return;
+    bool astc = s->format == 0x87;
+    uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+    uint8_t *img = calloc((size_t)w * h, 4), *dirty = calloc((size_t)bw * bh, 1), *pic = malloc((size_t)PAD_ART_W * PAD_ART_H * 4);
+    if (!img || !dirty || !pic) { free(img), free(dirty), free(pic); return; }
+    for (int slot = 0; slot < 7; slot++) {
+        pad_picture(slot == 6 ? PAD_ART_KEYBOARD : slot / 2, slot % 2, pic);
+        float fx, fy;
+        pad_slot_origin(slot, &fx, &fy);
+        uint32_t x0 = (uint32_t)fx, y0 = (uint32_t)fy;
+        for (uint32_t y = 0; y < PAD_SLOT_H - 8; y++)
+            for (uint32_t x = 0; x < PAD_SLOT_W - 16; x++) {  // (the slot's blocks, cleared: the picture drawn in them)
+                uint32_t sx = x, sy = y;
+                if (y0 + y >= h || x0 + x >= w) continue;
+                uint8_t *o = img + ((size_t)(y0 + y) * w + x0 + x) * 4;
+                if (sx < PAD_ART_W && sy < PAD_ART_H)  // (stored bottom row first)
+                    memcpy(o, pic + ((size_t)(PAD_ART_H - 1 - sy) * PAD_ART_W + sx) * 4, 4);
+                dirty[((y0 + y) / 4) * bw + (x0 + x) / 4] = 1;
+            }
+    }
+    int nd = encode_dirty(img, dirty, astc, blocks, w, h, row);
+    static int nlog;
+    if (nlog++ < 4) LOG("[texpatch] controller pictures: ours drawn (%d blocks)\n", nd);
+    free(img), free(dirty), free(pic);
+}
+
+static uint32_t index_at(const void *ib, int itype, uint32_t i) {
+    return itype == 2 ? ((const uint32_t *)ib)[i] : itype == 1 ? ((const uint16_t *)ib)[i] : ((const uint8_t *)ib)[i];
+}
+// (the texture coordinates changed: where, what the game had there, what we wrote)
+enum { PAD_UV_SLOTS = 4096 };
+static struct { uint64_t addr; float orig[2], set[2]; } g_pad_uv[PAD_UV_SLOTS];
+
+void texpatch_pad_draw(uint8_t *vb, uint32_t stride, uint32_t uv_off, const void *ib, int itype, uint32_t count, int32_t base) {
+    extern int input_pad_picture(int player);  // runtime/hle/input.c
+    int pics[2] = {input_pad_picture(0), input_pad_picture(1)};
+    for (uint32_t i = 0; i < count && i < 4096; i++) {
+        uint8_t *v = vb + (size_t)((int64_t)index_at(ib, itype, i) + base) * stride;
+        float *uv = (float *)(v + uv_off), x = *(const float *)v;
+        uint64_t a = (uint64_t)(uintptr_t)uv;
+        uint32_t hs = (uint32_t)((a * 0x9E3779B97F4A7C15ull) >> 52) % PAD_UV_SLOTS, n = 0;
+        while (g_pad_uv[hs].addr && g_pad_uv[hs].addr != a && n++ < PAD_UV_SLOTS) hs = (hs + 1) % PAD_UV_SLOTS;
+        if (n >= PAD_UV_SLOTS) return;
+        // its original coordinates: ours if we changed them and they still hold what we wrote, else what's there
+        if (g_pad_uv[hs].addr != a || uv[0] != g_pad_uv[hs].set[0] || uv[1] != g_pad_uv[hs].set[1])
+            g_pad_uv[hs].addr = a, g_pad_uv[hs].orig[0] = uv[0], g_pad_uv[hs].orig[1] = uv[1];
+        float u = g_pad_uv[hs].orig[0] * 1024, w = g_pad_uv[hs].orig[1] * 2048;  // (both atlases are 1024x2048)
+        float nu = g_pad_uv[hs].orig[0], nv = g_pad_uv[hs].orig[1];
+        int pic = pics[x < 0 ? 0 : 1];  // (player 1's panel is on the left, player 2's on the right)
+        for (int s = 0; pic && s < PAD_SCHEMES; s++) {
+            const float *r = k_pro_rects[s];
+            if (u < r[0] - 0.5f || u > r[2] + 0.5f || w < r[1] - 0.5f || w > r[3] + 0.5f) continue;
+            float ox, oy;
+            pad_slot_origin(pic == 4 ? 6 : (pic - 1) * 2 + s, &ox, &oy);
+            // (centred in the slot's picture, at the same pixel scale)
+            nu = (ox + (PAD_ART_W - (r[2] - r[0])) / 2 + (u - r[0])) / 1024;
+            nv = (oy + (PAD_ART_H - (r[3] - r[1])) / 2 + (w - r[1])) / 2048;
+            break;
+        }
+        uv[0] = nu, uv[1] = nv;
+        g_pad_uv[hs].set[0] = nu, g_pad_uv[hs].set[1] = nv;
+    }
+}
+
 void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
+    if (id >= ID_PADS && id < ID_PADS + NPADS) {
+        if (!lv) draw_pads(&k_pads[id - ID_PADS], blocks, w, h, row);
+        return;
+    }
     if (id == ID_LETTERS) {
         if (letters_blue()) blue_letters(blocks, w, h, row);
         return;

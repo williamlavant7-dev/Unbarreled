@@ -1650,6 +1650,28 @@ void renderer_submit(void);
 void renderer_set_scale(float sx, float sy);
 uint64_t renderer_present_count(void);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
+// (debug) LARECOMP_TEX_DUMP (textures.c): new textures waiting to be saved, each name once
+static struct { TexBackend *b; char name[96]; } tex_dump_q[256];
+static int tex_dump_n;
+void vk_tex_dump_queue(TexBackend *b, const char *name) {
+    if (tex_dump_n < (int)(sizeof tex_dump_q / sizeof *tex_dump_q)) {
+        tex_dump_q[tex_dump_n].b = b;
+        snprintf(tex_dump_q[tex_dump_n].name, sizeof tex_dump_q[0].name, "%s", name);
+        tex_dump_n++;
+    }
+    static int nlog;
+    if (nlog++ < 4) LOG("[texdump] %s\n", name);
+}
+static void vk_tex_dump_drain(void) {
+    if (!tex_dump_n) return;
+    mkdir("build", 0755), mkdir("build/texdump", 0755);
+    for (int i = 0; i < tex_dump_n; i++) {
+        char path[160];
+        snprintf(path, sizeof path, "build/texdump/%s.png", tex_dump_q[i].name);
+        if (access(path, F_OK) != 0) renderer_save_texture_tex(tex_dump_q[i].b, path);
+    }
+    tex_dump_n = 0;
+}
 
 static uint64_t frames, total_frames, g_frame_counter;
 uint64_t renderer_present_count(void) { return total_frames; }  // (the game thread's frame: the HLE hooks')
@@ -2062,6 +2084,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         }
     }
     if (g_debug_frame) LOG("===== debug frame %llu =====\n", (unsigned long long)frame);
+    vk_tex_dump_drain();
     {   // LARECOMP_SHOT_AT=<frame>,<frame>,... (ascending): the game image at those frames -> build/frames/frame_N.png
         static const char *next;
         static int init;
