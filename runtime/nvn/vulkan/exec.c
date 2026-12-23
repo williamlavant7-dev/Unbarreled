@@ -7558,6 +7558,19 @@ static void draw_(CmdRec *r, bool indexed) {
         if (fknown) prof_hook_known++;
     }
 #define FTEX(i) (hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]))
+    if (fknown && indexed && st.nattrib >= 3 && (st.attrib[2] & 0xFF) == 0x2e &&
+        ((st.attrib[2] >> 8) & 0x1F) == ((st.attrib[0] >> 8) & 0x1F) && !(st.attrib[0] >> 13)) {  // Controller Selection's pictures (texpatch.c)
+        for (int i = 0; i < pr->fi->ntex; i++) {
+            NvnTexture *t = FTEX(i);
+            const TexBackend *b = t ? (const TexBackend *)t->backend : NULL;
+            uint32_t sn = (st.attrib[0] >> 8) & 0x1F;
+            if (b && b->tp > 0 && texpatch_is_pad_atlas(b->tp - 1) && st.vbuf[sn].addr && r->x[3]) {
+                texpatch_pad_draw((uint8_t *)(uintptr_t)st.vbuf[sn].addr, st.stream[sn][0], st.attrib[2] >> 13,
+                                  (const void *)(uintptr_t)r->x[3], (int)r->x[1], (uint32_t)r->x[2], (int32_t)r->x[4]);
+                break;
+            }
+        }
+    }
 #if PLAT_TOUCH
     if (fknown) {  // (the title and the file select, seen from their draws: what a tap does there, touch_controls.mm)
         for (int i = 0; i < pr->fi->ntex; i++) {

@@ -980,6 +980,19 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (!identified_now && h != b->data_hash) b->tp = texpatch_marker(t);
     if (b->tp > 0) b->tp_gen = texpatch_generation();
     b->data_hash = h;
+    {   // (debug) LARECOMP_TEX_DUMP=<largest side, 512 when 1>: each new texture up to that size once, to
+        // build/texdump/<w>x<h>_<format>_<hash>.png (saved at the next present, device.c), to find the game's UI images
+        // and their texpatch hashes
+        static int dump = -1;
+        if (dump < 0) dump = getenv("LARECOMP_TEX_DUMP") ? atoi(getenv("LARECOMP_TEX_DUMP")) : 0, dump = dump == 1 ? 512 : dump;
+        if (dump && t->width <= (uint32_t)dump && t->height <= (uint32_t)dump && t->depth <= 1) {
+            extern void vk_tex_dump_queue(TexBackend *b, const char *name);
+            char name[96];
+            snprintf(name, sizeof name, "%ux%u_%x_%016llx", t->width, t->height, t->format,
+                     (unsigned long long)texpatch_level0_hash(t));
+            vk_tex_dump_queue(b, name);
+        }
+    }
     b->uploaded = true;
     if (b->format != mf.vf && !b->astc_bw && !b->cpu_bc) return;  // unsupported format: nothing sensible to copy
     slow_note_upload(total);
