@@ -411,11 +411,16 @@ static void level_alt_skin(Cpu *c) { alt_skin(c, GA(LEVEL_ALT_SKIN)); }
 // CharacterHealthPanel.ChangeToActiveHeadDisplay (x19 = the panel) shows m_superGuideHead for the Super Guide's 4CC on
 // every panel. DK's (m_id 0) and 1.0.0's DK-with-Diddy panel (2) have a Super Kong head; Diddy's (1, player 2's in
 // 2-player) has none and showed a white box.
+// CharacterTypeSetter.SetForDiddy / SetForDixie (x19 = the setter) show DiddySGSprite (+0x68) / DixieSGSprite (+0x60)
+// for it without checking there is one; player 2's panel in 2-player has none (a white box), so it's told only when
+// that sprite is there.
+static bool sprite_there(uint64_t s) { return s && rd64(s + 0x10); }  // (UnityEngine.Object m_CachedPtr: not destroyed)
 static void level_game_type(Cpu *c) {
     uint64_t lr = c->x[30];
     bool head = lr >= GA(HUD_HEAD_FN) && lr < GA(HUD_HEAD_FN_END) && rd32(c->x[19] + 0x34) != 1;
-    bool hud = head || (lr >= GA(HUD_PARTNER_FN) && lr < GA(HUD_PARTNER_FN_END)) ||
-               (lr >= GA(HINT_HEAD_FN) && lr < GA(HINT_HEAD_FN_END));
+    bool partner = lr >= GA(HUD_PARTNER_FN) && lr < GA(HUD_PARTNER_FN_END) &&
+                   sprite_there(rd64(c->x[19] + (lr < GA(HUD_PARTNER_DIXIE_FN) ? 0x68 : 0x60)));
+    bool hud = head || partner || (lr >= GA(HINT_HEAD_FN) && lr < GA(HINT_HEAD_FN_END));
     c->x[0] = g_settings.cheat_super && hud ? 0x5347474d /* 'SGMG' */ : 0x534e474c /* 'SNGL', the levels' own */;
 }
 static void map_alt_skin(Cpu *c) { alt_skin(c, GA(MAP_ALT_SKIN)); }
