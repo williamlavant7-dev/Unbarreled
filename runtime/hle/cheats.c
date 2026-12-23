@@ -408,9 +408,13 @@ static void level_alt_skin(Cpu *c) { alt_skin(c, GA(LEVEL_ALT_SKIN)); }
 // The HUD shows Super Kong's head (and on 1.1.0 the partner's Super Guide icon), and the hint pig's bubbles Super
 // Kong, when the game mode's 4CC is the Super Guide's. Only those functions are told so: the levels' own 4CC stays
 // for everything else.
+// CharacterHealthPanel.ChangeToActiveHeadDisplay (x19 = the panel) shows m_superGuideHead for the Super Guide's 4CC on
+// every panel. DK's (m_id 0) and 1.0.0's DK-with-Diddy panel (2) have a Super Kong head; Diddy's (1, player 2's in
+// 2-player) has none and showed a white box.
 static void level_game_type(Cpu *c) {
     uint64_t lr = c->x[30];
-    bool hud = (lr >= GA(HUD_HEAD_FN) && lr < GA(HUD_HEAD_FN_END)) || (lr >= GA(HUD_PARTNER_FN) && lr < GA(HUD_PARTNER_FN_END)) ||
+    bool head = lr >= GA(HUD_HEAD_FN) && lr < GA(HUD_HEAD_FN_END) && rd32(c->x[19] + 0x34) != 1;
+    bool hud = head || (lr >= GA(HUD_PARTNER_FN) && lr < GA(HUD_PARTNER_FN_END)) ||
                (lr >= GA(HINT_HEAD_FN) && lr < GA(HINT_HEAD_FN_END));
     c->x[0] = g_settings.cheat_super && hud ? 0x5347474d /* 'SGMG' */ : 0x534e474c /* 'SNGL', the levels' own */;
 }
