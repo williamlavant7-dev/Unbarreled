@@ -190,7 +190,50 @@ static void root_motion_step(Cpu *c) {
 }
 
 // (runtime/main.c boot, after dispatch_init: the addresses are the running version's)
+// Controller Selection's Details page shows player 1's controller with our pictures (runtime/nvn/texpatch.c); its title
+// names the Switch controller the game thinks it is. The game sets it from its texts by key, through
+// LocalizationTarget's vtable (dispatch.c hle_override catches that); for ours it's then set again as plain text. The game
+// has no texts for them, so our strings are built here as the game's own (System.String: its class from the text the game
+// just set, the length, UTF-16), outside its heap (the collector leaves what isn't its own alone).
+enum { KEY_PRO_CONTROLLER_TITLE = 1187736880 };  // ("Nintendo Switch Pro Controller", both versions)
+typedef struct { uint64_t klass, monitor; int32_t len; uint16_t c[40]; } GuestString;
+static void loc_set_key(Cpu *c) {
+    uint64_t self = c->x[0];
+    uint32_t key = (uint32_t)c->x[1];
+    GuestFn orig = dispatch_lookup(GA(LOC_SET_KEY));
+    if (!orig) FATAL("no function at LocalizationTarget.SetLocalizationKey\n");
+    orig(c);
+    if (key != KEY_PRO_CONTROLLER_TITLE || !self) return;
+    extern int input_pad_picture(int player);  // runtime/hle/input.c
+    static const char *const names[] = {"Xbox 360 Controller", "Xbox Controller", "DualSense Wireless Controller"};
+    int pic = input_pad_picture(0);
+    if (pic < 1 || pic > 3) return;
+    // m_textsToLocalize (a List<TMP_Text>): its first text's m_text, the string just set
+    uint64_t list = *(volatile uint64_t *)(uintptr_t)(self + 0x20);
+    uint64_t items = list && *(volatile int32_t *)(uintptr_t)(list + 0x18) > 0 ? *(volatile uint64_t *)(uintptr_t)(list + 0x10) : 0;
+    uint64_t text = items ? *(volatile uint64_t *)(uintptr_t)(items + 0x20) : 0;
+    uint64_t str = text ? *(volatile uint64_t *)(uintptr_t)(text + 0xd8) : 0;
+    if (!str) return;
+    static GuestString ours[3];
+    GuestString *g = &ours[pic - 1];
+    g->klass = *(volatile uint64_t *)(uintptr_t)str, g->monitor = 0;
+    const char *n = names[pic - 1];
+    for (g->len = 0; n[g->len]; g->len++) g->c[g->len] = (uint16_t)n[g->len];
+    g->c[g->len] = 0;
+    uint64_t x[32], sp = c->sp, nzcv = c->nzcv;
+    __uint128_t v[32];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    c->x[0] = self, c->x[1] = (uint64_t)(uintptr_t)g;
+    guest_call(c, GA(LOC_SET_PLAIN_TEXT));
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+    c->sp = sp;
+    c->nzcv = nzcv;
+}
+
 void hooks_init(void) {
+    hle_override(GA(LOC_SET_KEY), loc_set_key, "LocalizationTarget.SetLocalizationKey");
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
     cheats_init();
     hud_init();

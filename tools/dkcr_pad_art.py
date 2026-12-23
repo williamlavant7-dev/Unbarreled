@@ -2,10 +2,10 @@
 """Bakes the controller pictures for DKCR's Controller Selection (runtime/nvn/pad_art.h).
 
 The game shows each player's Switch controller there, a copy per control scheme with the controls it uses lit (one
-atlas, texpatch.c). texpatch.c draws ours into the atlas's free space and points each player's picture at the one for
-the controller that player is on. The sources are art/controllers/{xbox360,xbox_series,dualsense,keyboard_mouse}.png:
+atlas), and a bigger one with lines to its controls on the Details page (two more). texpatch.c draws ours into their
+free space and points each picture at the one for the controller that player is on. The sources are art/controllers/{xbox360,xbox_series,dualsense,keyboard_mouse}.png:
 our own artwork, white shells, transparent backgrounds, the controllers at one scale (the keyboard and mouse is fitted
-on its own). This script fits them to the size of the game's pictures with a black outline like the game's and writes
+on its own). This script fits them to the size of the Details page's picture (texpatch.c shrinks them for the other) with a black outline like the game's and writes
 them as C arrays, so the game needs no image reader. The lit controls are drawn by texpatch.c. Run it after changing
 the artwork; it needs Pillow, NumPy and SciPy.
 
@@ -20,10 +20,10 @@ from scipy import ndimage
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 NAMES = ["xbox360", "xbox_series", "dualsense"]  # (the order of k_pad_art)
 SOLO = ["keyboard_mouse"]  # (after them, at its own scale)
-W, H, SS = 320, 234, 4  # the game's pictures' size; drawn at 4x, then shrunk
-K = 1.65  # (Tropical Freeze's layout, tools/tf_pad_art.py, this much bigger: texpatch.c's part positions are in it)
+W, H, SS = 454, 321, 4  # the Details page's picture's size; drawn at 4x, then shrunk
+K = 2.34  # (Tropical Freeze's layout, tools/tf_pad_art.py, this much bigger: texpatch.c's part positions are in it)
 FIT_W, FIT_H = 186 * K, 112 * K  # the controller itself, outline left out
-OUTLINE, INK = 2.6, (12, 12, 14)  # how far the black outline reaches out from the controller, in pixels
+OUTLINE, INK = 3.6, (12, 12, 14)  # how far the black outline reaches out from the controller, in pixels
 
 
 def load(name):
