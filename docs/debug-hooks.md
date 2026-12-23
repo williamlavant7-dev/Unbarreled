@@ -41,7 +41,7 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_BIND_TEST` | `frame:pad\|key:<input>:<host>,...` | Start a rebind capture of `<input>` (a `bind_*` name such as `a`, `zl`) at that frame and press `<host>` 90 frames later (`esc` cancels, `wait` times out). `frame:reset:pad\|key` resets to defaults. |
 | `LARECOMP_KBD_AUTO` | text | Answer the game's keyboard dialog (name entry) with this text at once. |
 | `LARECOMP_PAD_TYPE` | `xbox`, `playstation` (or `ps`), other = Nintendo | Pretend the controller is of this family (button labels and confirm/back layout). |
-| `LARECOMP_PAD_PICTURES` | `<p1>,<p2>` | Controller Selection's picture for each player: 0 the game's own, 1 Xbox 360, 2 Xbox, 3 PlayStation, 4 keyboard and mouse (runtime/hle/input.c `input_pad_picture`). |
+| `LARECOMP_PAD_PICTURES` | `<p1>,<p2>` | Controller Selection's picture for each player (and player 1's on its Details page): 0 the game's own, 1 Xbox 360, 2 Xbox, 3 PlayStation, 4 keyboard and mouse (runtime/hle/input.c `input_pad_picture`). |
 | `LARECOMP_REC_AT` | `start,stop` | Video recording (runtime/hle/record.c) started and stopped at those game frames, as F12 does. |
 | `LARECOMP_REC_PAUSE_AT` | `pause,resume` | The recording paused and resumed at those game frames, as Shift+F12 does. |
 | `LARECOMP_REC_SPLIT` | frames | The recording starts a new file every so many frames, as Split every does. |

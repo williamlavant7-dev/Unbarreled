@@ -149,6 +149,10 @@ GA_ADDR(CLOUD_SET_CAMERA_AS_OVERLAY,      0x70028d4510)
 GA_ADDR(CLOUD_IS_OVERLAY,                 0x90)
 GA_ADDR(CLOUD_ACTIVE_CAMERA,              0x98)
 GA_ADDR(BEHAVIOUR_IS_ACTIVE_AND_ENABLED,  0x70040d0ce0)
+// DKCR: Controller Selection's Details page title (runtime/hle/hooks.c): LocalizationTarget's SetLocalizationKey (a text
+// set from the game's texts, called through its vtable) and SetNonTranslationText (one set as it is); TMP_Text.m_text
+GA_ADDR(LOC_SET_KEY,                      0x70027b5270)
+GA_ADDR(LOC_SET_PLAIN_TEXT,               0x70027b7750)
 // DKCR: the HUD in a level (runtime/hle/hud.c): see runtime_dkcr.h
 GA_ADDR(HUD_UPDATE,                       0x70029856a0)
 GA_ADDR(HUD_ON_PAUSE,                     0x7002985970)
