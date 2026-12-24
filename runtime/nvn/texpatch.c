@@ -120,6 +120,61 @@ static const IconSheet k_pads[] = {
 };
 #define NPADS ((int)(sizeof k_pads / sizeof *k_pads))
 enum { ID_PADS = ID_ICONS + NICONS };
+// Super Kong look's silver heads (silver_heads): the sheets of the Kongs' heads, on a round background (player 2's head
+// in levels, the level menu's character buttons) or plain (1.0.0's player 2 on the map); more plain ones are in the HUD
+// atlas, k_icons. 1.1.0 copies the heads of its map sign and player 2's HUD in from buffers: k_copied_heads. In the
+// stored images' pixels: a head's box (its disk's, for a head on one), and whether it's on a disk.
+enum { KONG_DK, KONG_DIDDY, KONG_DIXIE };
+typedef struct { uint8_t who; uint16_t x0, y0, x1, y1; bool disk; } Head;
+static const Head k_heads_110[] = {  // (1024x256: DK, Dixie and Diddy, each on its disk)
+    {KONG_DK, 12, 12, 244, 244, true}, {KONG_DIXIE, 272, 12, 504, 244, true}, {KONG_DIDDY, 532, 12, 764, 244, true},
+};
+static const Head k_menu_heads_110[] = {  // (the level menu's buttons: the red, pink and blue disks in their teal rings)
+    {KONG_DK, 692, 27, 856, 191, true}, {KONG_DIXIE, 475, 27, 639, 191, true}, {KONG_DIDDY, 692, 232, 856, 396, true},
+};
+static const Head k_legacy_heads_110[] = {  // (1.1.0's copy of 1.0.0's HUD heads)
+    {KONG_DIDDY, 25, 403, 205, 583, true}, {KONG_DIDDY, 750, 513, 930, 693, true}, {KONG_DK, 803, 271, 983, 451, true},
+    {KONG_DK, 1167, 631, 1291, 755, false}, {KONG_DIDDY, 1434, 158, 1550, 282, false},
+};
+static const Head k_heads_100[] = {  // (1.0.0 has both in one sheet)
+    {KONG_DK, 669, 12, 901, 244, true}, {KONG_DIDDY, 12, 144, 244, 376, true},
+    {KONG_DK, 466, 416, 630, 580, true}, {KONG_DIDDY, 28, 636, 192, 800, true},
+};
+static const Head k_hud_heads_100[] = {  // (1.0.0's HUD heads: its disks where 1.1.0's copy has them, the plain ones not)
+    {KONG_DIDDY, 25, 403, 205, 583, true}, {KONG_DIDDY, 750, 513, 930, 693, true}, {KONG_DK, 803, 271, 983, 451, true},
+    {KONG_DK, 1145, 515, 1255, 635, false}, {KONG_DIDDY, 1228, 198, 1368, 342, false},
+};
+// The map's player 2 coin (BC1): its faces, both versions (1.1.0's Dixie ones are drawn like 1.1.0's heads; Cranky's
+// stay, the look isn't his)
+static const Head k_coin_dk_diddy[] = {{KONG_DIDDY, 92, 58, 444, 410, true}};
+static const Head k_coin_dk[] = {{KONG_DK, 92, 58, 444, 410, true}};
+static const Head k_coin_diddy[] = {{KONG_DIDDY, 92, 58, 444, 410, true}};
+static const Head k_coin_dixie[] = {{KONG_DIXIE, 92, 58, 444, 410, true}};
+static const Head k_icon_heads[] = {  // (the HUD atlas, both versions: Diddy, DK, and 1.1.0's Dixie)
+    {KONG_DIDDY, 525, 1889, 637, 2009, false}, {KONG_DK, 987, 1849, 1091, 1967, false},
+    {KONG_DIXIE, 1814, 404, 1926, 507, false},
+};
+// hue_split: the hue (degrees) below which a red is Diddy's cap rather than fur (1.0.0's drawings are darker and redder)
+typedef struct { IconSheet s; float hue_split; const Head *heads; int n; } HeadSheet;
+#define HEADS(a) a, (int)(sizeof a / sizeof *a)
+static const HeadSheet k_head_sheets[] = {
+    {{1024, 256, 0x87, 0x4772c3ff8b867ab7ull, 1}, 11, HEADS(k_heads_110)},
+    {{1024, 1024, 0x87, 0xd13210268bfb98d0ull, 1}, 11, HEADS(k_menu_heads_110)},
+    {{2048, 1024, 0x87, 0x4b05002f2ad68184ull, 1}, 11, HEADS(k_legacy_heads_110)},
+    {{1024, 1024, 0x48, 0xecc75e5f5d898670ull, 1}, 4.5f, HEADS(k_heads_100)},
+    {{2048, 1024, 0x48, 0x1337b6b95a8a5f20ull, 1}, 4.5f, HEADS(k_hud_heads_100)},
+    {{512, 512, 0x46, 0x183690c033bff405ull, 1}, 4.5f, HEADS(k_coin_dk_diddy)},
+    {{512, 512, 0x46, 0x5b84c0f4875e695aull, 1}, 4.5f, HEADS(k_coin_dk)},
+    {{512, 512, 0x46, 0xc66f5283ada82d8aull, 1}, 4.5f, HEADS(k_coin_diddy)},
+    {{512, 512, 0x46, 0x6673e29d945e1863ull, 1}, 11, HEADS(k_coin_dixie)},
+    {{512, 512, 0x46, 0x8166c4505ccf0c5bull, 1}, 11, HEADS(k_coin_dixie)},  // (Dixie and DK)
+};
+#define NHEADS ((int)(sizeof k_head_sheets / sizeof *k_head_sheets))
+static const HeadSheet k_icon_head_sheets[] = {  // (as k_icons)
+    {{2048, 2048, 0x87, 0, 1}, 11, HEADS(k_icon_heads)},
+    {{2048, 2048, 0x48, 0, 1}, 4.5f, k_icon_heads, 2},
+};
+enum { ID_HEADS = ID_PADS + NPADS };
 bool texpatch_is_pad_atlas(int id) { return id >= ID_PADS && id < ID_PADS + NPADS; }
 
 static uint64_t fnv64(const uint8_t *p, uint64_t n) {
@@ -144,6 +199,14 @@ static int identify(const NvnTexture *t) {
             LevelLayout l0 = tegra_level(&t->layout, 0);
             if (fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, (uint64_t)l0.wb * l0.hb * 16) == k_pads[i].hash) return ID_PADS + i;
         }
+    for (int i = 0; i < NHEADS; i++) {
+        const IconSheet *s = &k_head_sheets[i].s;
+        if (t->width == s->w && t->height == s->h && t->format == s->format) {
+            LevelLayout l0 = tegra_level(&t->layout, 0);
+            uint64_t bpb = s->format == 0x46 ? 8 : 16;  // (BC1: 8 bytes a block)
+            if (fnv64((const uint8_t *)(uintptr_t)t->addr + l0.offset, (uint64_t)l0.wb * l0.hb * bpb) == s->hash) return ID_HEADS + i;
+        }
+    }
     for (int i = 0; i < NSHEETS; i++) {
         const Sheet *s = &k_sheets[i];
         if (t->width != s->w || t->height != s->h || t->format != s->format) continue;
@@ -237,7 +300,8 @@ static uint32_t labels_hash(void) {
 static bool restyled(int role, int style) { return style != STYLE_NINTENDO || prompt_label(role) != role; }
 
 uint32_t texpatch_generation(void) {  // (a rebind re-uploads the sheets, like a style change)
-    return 1 + (uint32_t)prompt_style() + (labels_hash() << 3) + (letters_blue() ? 1u << 31 : 0);
+    return (1 + (uint32_t)prompt_style() + (labels_hash() << 3) + (letters_blue() ? 1u << 31 : 0)) ^
+           (g_settings.cheat_super ? 1u << 30 : 0);
 }
 
 // ------------------------------------------------------------------ block encoders (BC3, ASTC 4x4)
@@ -828,6 +892,205 @@ static void blue_icons(int which, uint8_t *blocks, uint32_t w, uint32_t h, uint3
     free(lin), free(img), free(dirty);
 }
 
+// ------------------------------------------------------------------ Super Kong look: silver heads
+// The game has Super Kong's head for the HUD (cheats.c shows it) but none for player 2's head, the level menu's
+// character buttons or the map's partner sign, so with the cheat on those are drawn silver from the game's own: brown fur
+// in the blue-grey of Super Kong's head (fitted to it pixel for pixel), Diddy's cap and Dixie's beret in the blue of
+// the cap on Super Kong's DK-and-Diddy head. A head's disk (the background colour reached from its edge without
+// crossing the black outline) stays.
+static void hsv_of(const uint8_t *p, float *h, float *s, float *v) {
+    int mx = p[0] > p[1] ? (p[0] > p[2] ? p[0] : p[2]) : (p[1] > p[2] ? p[1] : p[2]);
+    int mn = p[0] < p[1] ? (p[0] < p[2] ? p[0] : p[2]) : (p[1] < p[2] ? p[1] : p[2]);
+    float d = (float)(mx - mn);
+    *v = mx / 255.f, *s = mx ? d / mx : 0;
+    if (d <= 0) { *h = 0; return; }
+    float hh = mx == p[0] ? fmodf((p[1] - p[2]) / d + 6, 6) : mx == p[1] ? (p[2] - p[0]) / d + 2 : (p[0] - p[1]) / d + 4;
+    *h = hh * 60;
+}
+enum { SILVER_NONE, SILVER_FUR, SILVER_CLOTH };
+static void silver_fur(uint8_t *p) {
+    float l = 0.3f * p[0] + 0.59f * p[1] + 0.11f * p[2], q = 255 * powf(l / 255, 0.45f) * 0.97f;
+    static const float tint[3] = {0.91f, 1.0f, 1.04f};
+    for (int i = 0; i < 3; i++) { float c = q * tint[i]; p[i] = (uint8_t)(c > 255 ? 255 : c + 0.5f); }
+}
+static void silver_cloth(uint8_t *p) {  // (a red or pink to the blue of the same brightness)
+    float r = p[0], g = p[1];
+    p[0] = (uint8_t)(g * 0.6f + 0.5f), p[1] = (uint8_t)(r * 0.55f + 0.5f), p[2] = (uint8_t)r;
+}
+static int silver_kind(const uint8_t *p, int who, float split) {
+    float h, s, v;
+    hsv_of(p, &h, &s, &v);
+    int mx = (int)(v * 255);
+    if (mx < 24) return SILVER_NONE;  // (the black outlines)
+    if (h >= split && h <= 24 && s > 0.45f && v < 0.7f && p[1] > 0.12f * p[0]) return SILVER_FUR;
+    if (who == KONG_DIDDY && (((h < split || h > 340) && s > 0.5f) || (h <= 18 && v >= 0.7f && s > 0.55f) ||
+                              (h <= 24 && s > 0.75f && p[1] <= 0.12f * p[0])))  // (a red too pure for fur: 1.0.0's cap)
+        return SILVER_CLOTH;
+    if (who == KONG_DIXIE && h >= 300 && h <= 352 && s > 0.3f) return SILVER_CLOTH;
+    return SILVER_NONE;
+}
+static void silver_head(const Head *hd, float k, float split, uint8_t *img, uint8_t *dirty, uint32_t w, uint32_t h) {
+    int x0 = (int)(hd->x0 * k), y0 = (int)(hd->y0 * k), x1 = (int)(hd->x1 * k + 0.999f), y1 = (int)(hd->y1 * k + 0.999f);
+    if (x1 > (int)w) x1 = (int)w;
+    if (y1 > (int)h) y1 = (int)h;
+    int bw = x1 - x0, bh = y1 - y0;
+    if (bw < 8 || bh < 8) return;
+    float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f, r = bw * 0.5f;
+    uint8_t *mark = calloc((size_t)bw * bh, 1);  // 1 disk, 2 near the disk, else SILVER_* + 4
+    int *queue = malloc(sizeof(int) * (size_t)bw * bh);
+#define PX(x, y) (img + ((size_t)(y) * w + (x)) * 4)
+#define IN(x, y) (((x) + 0.5f - cx) * ((x) + 0.5f - cx) + ((y) + 0.5f - cy) * ((y) + 0.5f - cy) < r * r)
+    if (hd->disk) {  // the disk: its colour is the commonest on a circle just inside its edge
+        int ring[64][2], n = 0;
+        float col[64][3];
+        for (int i = 0; i < 64; i++) {
+            int x = (int)(cx + 0.9f * r * cosf(i * 6.2831853f / 64)), y = (int)(cy + 0.9f * r * sinf(i * 6.2831853f / 64));
+            if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
+            ring[n][0] = x, ring[n][1] = y;
+            for (int c = 0; c < 3; c++) col[n][c] = PX(x, y)[c];
+            n++;
+        }
+        float dc[3];
+        for (int c = 0; c < 3; c++) {  // (the median of each channel)
+            float v[64];
+            for (int i = 0; i < n; i++) v[i] = col[i][c];
+            for (int i = 1; i < n; i++) for (int j = i; j > 0 && v[j - 1] > v[j]; j--) { float t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
+            dc[c] = n ? v[n / 2] : 0;
+        }
+#define NEAR_DISK(p, lim) (fabsf((p)[0] - dc[0]) + fabsf((p)[1] - dc[1]) + fabsf((p)[2] - dc[2]) < (lim))
+        int qh = 0, qt = 0;
+        for (int i = 0; i < n; i++)
+            if (NEAR_DISK(PX(ring[i][0], ring[i][1]), 90)) {
+                int at = (ring[i][1] - y0) * bw + ring[i][0] - x0;
+                if (!mark[at]) mark[at] = 1, queue[qt++] = at;
+            }
+        while (qh < qt) {
+            int at = queue[qh++], x = x0 + at % bw, y = y0 + at / bw;
+            static const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (int d = 0; d < 4; d++) {
+                int nx = x + d4[d][0], ny = y + d4[d][1];
+                if (nx < x0 || nx >= x1 || ny < y0 || ny >= y1 || !IN(nx, ny)) continue;
+                int na = (ny - y0) * bw + nx - x0;
+                if (!mark[na] && NEAR_DISK(PX(nx, ny), 110)) mark[na] = 1, queue[qt++] = na;
+            }
+        }
+#undef NEAR_DISK
+        uint8_t *was = malloc((size_t)bw * bh);
+        for (int pass = 0; pass < 2; pass++) {  // (and 2 pixels round it: the disk's dark edge against the outline)
+            memcpy(was, mark, (size_t)bw * bh);
+            for (int y = 0; y < bh; y++)
+                for (int x = 0; x < bw; x++)
+                    if (!was[y * bw + x] && ((x > 0 && was[y * bw + x - 1]) || (x + 1 < bw && was[y * bw + x + 1]) ||
+                                             (y > 0 && was[(y - 1) * bw + x]) || (y + 1 < bh && was[(y + 1) * bw + x])))
+                        mark[y * bw + x] = 2;
+        }
+        free(was);
+    }
+    uint8_t *src = malloc((size_t)bw * bh * 4);
+    for (int y = 0; y < bh; y++) memcpy(src + (size_t)y * bw * 4, PX(x0, y0 + y), (size_t)bw * 4);
+#define SRC(x, y) (src + ((size_t)((y) - y0) * bw + (x) - x0) * 4)
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            int at = (y - y0) * bw + x - x0;
+            if (mark[at] || (hd->disk && !IN(x, y)) || !SRC(x, y)[3]) continue;
+            int kind = silver_kind(SRC(x, y), hd->who, split);
+            if (!kind) continue;
+            if (kind == SILVER_FUR) silver_fur(PX(x, y));
+            else silver_cloth(PX(x, y));
+            mark[at] = (uint8_t)(kind + 4), dirty[(y / 4) * ((w + 3) / 4) + x / 4] = 1;
+        }
+    // A coloured pixel the rules missed (a highlight in the fur, a speck on the cap) with most of its neighbours turned
+    // goes as they did
+    for (int pass = 0; pass < 2; pass++) {
+        uint8_t *was = malloc((size_t)bw * bh);
+        memcpy(was, mark, (size_t)bw * bh);
+        for (int y = y0 + 2; y < y1 - 2; y++)
+            for (int x = x0 + 2; x < x1 - 2; x++) {
+                int at = (y - y0) * bw + x - x0;
+                if (was[at] || (hd->disk && !IN(x, y)) || !SRC(x, y)[3]) continue;
+                float hh, ss, vv;
+                hsv_of(SRC(x, y), &hh, &ss, &vv);
+                if (vv < 40 / 255.f || ss < 0.3f) continue;
+                int nf = 0, nc = 0;
+                for (int dy = -2; dy <= 2; dy++)
+                    for (int dx = -2; dx <= 2; dx++) {
+                        uint8_t m = was[at + dy * bw + dx];
+                        nf += m == SILVER_FUR + 4, nc += m == SILVER_CLOTH + 4;
+                    }
+                if (nf + nc < 14) continue;
+                memcpy(PX(x, y), SRC(x, y), 4);
+                if (nf >= nc) silver_fur(PX(x, y));
+                else silver_cloth(PX(x, y));
+                mark[at] = (uint8_t)((nf >= nc ? SILVER_FUR : SILVER_CLOTH) + 4), dirty[(y / 4) * ((w + 3) / 4) + x / 4] = 1;
+            }
+        free(was);
+    }
+#undef SRC
+#undef IN
+#undef PX
+    free(src), free(queue), free(mark);
+}
+static void silver_heads(const HeadSheet *hs, const char *what, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row) {
+    const IconSheet *s = &hs->s;
+    if (w * s->h != h * s->w || w < 64) return;  // (a level of this sheet: its pixels are k of level 0's)
+    float k = (float)w / s->w;
+    bool astc = s->format == 0x87, bc1 = s->format == 0x46;
+    uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4, bpb = bc1 ? 8 : 16;
+    uint8_t *lin = malloc((size_t)bw * bh * bpb), *img = malloc((size_t)w * h * 4), *dirty = calloc((size_t)bw * bh, 1);
+    for (uint32_t y = 0; y < bh; y++) memcpy(lin + (size_t)y * bw * bpb, blocks + (size_t)y * row, bw * bpb);
+    if (astc) astc_decode_ldr(lin, w, h, 4, 4, true, img);
+    else bc_decode(bc1 ? BC1_RGB : BC3, lin, w, h, img);
+    for (int i = 0; i < hs->n; i++) silver_head(&hs->heads[i], k, hs->hue_split, img, dirty, w, h);
+    int nd = 0;
+    if (bc1)  // (the coins are opaque: BC3's colour half is all of a BC1 block)
+        for (uint32_t by = 0; by < bh; by++)
+            for (uint32_t bx = 0; bx < bw; bx++) {
+                if (!dirty[by * bw + bx]) continue;
+                uint8_t px[16][4];
+                for (int i = 0; i < 16; i++) {
+                    uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                    memcpy(px[i], img + ((size_t)(y < h ? y : h - 1) * w + (x < w ? x : w - 1)) * 4, 4);
+                }
+                bc1_encode4(px, blocks + (size_t)by * row + bx * 8);
+                nd++;
+            }
+    else nd = encode_dirty(img, dirty, astc, blocks, w, h, row);
+    static int nlog;
+    if (nlog++ < 16) LOG("[texpatch] %s: Super Kong look heads (%ux%u, %d blocks)\n", what, w, h, nd);
+    free(lin), free(img), free(dirty);
+}
+
+// The heads the game copies from a buffer into a 256x256 RGBA8 texture each, once at boot (1.1.0): the map's partner
+// sign, player 2's head in a level, Character Selection's and the two-player heads. No upload of ours sees a copy, and
+// the game doesn't make it again: the backend keeps its pixels and copies them again when the look changes (vk.h head).
+// Identified by an FNV-1a hash of level 0's pixels.
+typedef struct { uint64_t hash; Head head; } CopiedHead;
+static const CopiedHead k_copied_heads[] = {
+    {0x0d3862fd3ae05dfcull, {KONG_DK, 0, 0, 256, 256, false}},
+    {0x311d6837c7920981ull, {KONG_DIDDY, 0, 0, 256, 256, false}},
+    {0xe015add2a3cdc3eaull, {KONG_DIXIE, 0, 0, 256, 256, false}},
+    {0x3e1fe72515704d00ull, {KONG_DIXIE, 0, 0, 256, 256, false}},  // (Dixie and DK)
+    {0x58077e7455b94239ull, {KONG_DIXIE, 32, 32, 224, 224, true}},  // (Dixie and DK)
+    {0xe274f06987be97ddull, {KONG_DIXIE, 32, 32, 224, 224, true}},  // (Dixie and DK)
+    {0x7c8b67514e254dd0ull, {KONG_DIXIE, 32, 32, 224, 224, true}},
+};
+int texpatch_copied_head(uint32_t w, uint32_t h, const uint8_t *px) {
+    if (w != 256 || h != 256) return -1;
+    uint64_t hh = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < (size_t)w * h * 4; i++) hh = (hh ^ px[i]) * 0x100000001b3ull;
+    for (int i = 0; i < (int)(sizeof k_copied_heads / sizeof *k_copied_heads); i++)
+        if (k_copied_heads[i].hash == hh) return i;
+    return -1;
+}
+void texpatch_copied_apply(int id, uint8_t *px, uint32_t w, uint32_t h) {
+    if (!g_settings.cheat_super || id < 0 || id >= (int)(sizeof k_copied_heads / sizeof *k_copied_heads) || w < 32) return;
+    uint8_t *dirty = calloc((size_t)((w + 3) / 4) * ((h + 3) / 4), 1);  // (silver_head marks blocks: unused here)
+    silver_head(&k_copied_heads[id].head, w / 256.f, 11, px, dirty, w, h);
+    free(dirty);
+    static int nlog;
+    if (nlog++ < 16) LOG("[texpatch] copied head %d: Super Kong look (%ux%u)\n", id, w, h);
+}
+
 // ------------------------------------------------------------------ Controller Selection's controller pictures
 // The game shows each player's Switch controller there: the Pro Controller (the controller we report) in a copy per
 // control scheme, the controls it uses lit in teal; its Details page (X) a bigger one, its controls lit yellow, and an
@@ -1149,6 +1412,11 @@ void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h
     }
     if (id >= ID_ICONS && id < ID_ICONS + NICONS) {
         if (!lv && letters_blue()) blue_icons(id - ID_ICONS, blocks, w, h, row);
+        if (g_settings.cheat_super) silver_heads(&k_icon_head_sheets[id - ID_ICONS], "HUD atlas", blocks, w, h, row);
+        return;
+    }
+    if (id >= ID_HEADS && id < ID_HEADS + NHEADS) {
+        if (g_settings.cheat_super) silver_heads(&k_head_sheets[id - ID_HEADS], "heads", blocks, w, h, row);
         return;
     }
     if (id < 0 || id >= NSHEETS || lv) return;
