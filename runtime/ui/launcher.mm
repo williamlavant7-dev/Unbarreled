@@ -1181,7 +1181,7 @@ static void draw_folder_example(float w) {
 // The game files page's example: a Finder-style window (the same on every platform) with the folder to choose -
 // "Game files", opened: exefs in it opened (its files), romfs closed. All drawn here (shapes and the page's font, sized from the font: sharp at
 // any scale), up to w wide, at the cursor; it takes its space with a Dummy.
-enum { FOLDER_EXAMPLE_ROWS = 9 };
+enum { FOLDER_EXAMPLE_ROWS = 8 };
 static float folder_example_height(void) {  // (its window, without the Dummy's gap under it)
     float fs = ImGui::GetFontSize();
     return fs * 1.45f + fs * 0.35f * 2 + FOLDER_EXAMPLE_ROWS * fs * 1.12f;
@@ -1193,7 +1193,7 @@ static void draw_folder_example(float w) {
     float rh = fs * 1.12f, bar = fs * 1.45f, pad = fs * 0.35f, r = fs * 0.45f;
     struct Item { const char *name; int depth; int kind; };  // kind: 0 file, 1 folder opened, 2 folder closed
     static const Item items[] = {{LN("Game files"), 0, 1}, {"exefs", 1, 1}, {"main", 2, 0}, {"main.npdm", 2, 0},
-                                 {"rtld", 2, 0}, {"sdk", 2, 0}, {"subsdk0", 2, 0}, {"subsdk1", 2, 0}, {"romfs", 1, 2}};
+                                 {"rtld", 2, 0}, {"sdk", 2, 0}, {"subsdk0", 2, 0}, {"romfs", 1, 2}};
     const int n = FOLDER_EXAMPLE_ROWS;
     static_assert(sizeof items / sizeof items[0] == FOLDER_EXAMPLE_ROWS, "one row per item");
     w = fminf(w, fs * 15);
@@ -2726,8 +2726,8 @@ extern "C" void launcher_run(const char *root) {
                     dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
                 };
                 // (the descriptions put together here in the menus' language: the row finds no English for them)
-                std::string src_d = L("Pick the folder with your extracted exefs and romfs from The Legend of Zelda: Link's "
-                                      "Awakening for Switch. Unbarreled doesn't include the game.");
+                std::string src_d = L("Pick the folder with your own exefs and romfs from Donkey Kong Country Returns HD. "
+                                      "Unbarreled doesn't include the game.");
                 if (!src.empty()) src_d += std::string("\n\n") + L("Chosen:") + " " + folder_shown(src.c_str());
                 // the step that's running / its result, under the rows and in the Set up row's explanation
                 const std::string &job_line = job;

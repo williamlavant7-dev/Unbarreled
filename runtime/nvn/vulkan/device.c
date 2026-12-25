@@ -2164,6 +2164,9 @@ static void present_hooks(void) {
     g_debug_frame = debug_at && total_frames >= (uint64_t)debug_at && total_frames < (uint64_t)debug_at + (uint64_t)debug_n;
 }
 
+// (the window reaches the GPU in chunks: all of it can be used. Metal: metal.m)
+uint64_t backend_window_max(void) { return HEAP_MAX; }
+
 void backend_present(NvnTexture *t) {
     g_last_presented = t;
     uint64_t frame = total_frames, t0 = plat_now_ns();

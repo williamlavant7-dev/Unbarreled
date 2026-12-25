@@ -347,12 +347,33 @@ static KThread *g_threads;  // every thread of this boot (g_klock)
 static KCond g_suspend_cond = KCOND_INIT;  // (g_klock) a thread parked or was resumed
 static int g_suspend_reqs;  // threads asked to pause, for a cheap check at every safe point (__atomic)
 
+// Whether the thread that paused t waits for a mutex t holds, or for one held by a thread that waits for t's, and so on.
+// Such a thread runs on until it lets the mutex go (its unlock is an svc: it parks on the way out). Unity's garbage
+// collector allocates while the world is stopped (its mark stack, through the game's malloc); with a thread paused inside
+// malloc both waited forever (seen leaving 1-1). On the Switch the game's threads share a core, so one is rarely caught
+// in there; here they really run at the same time. The thread touches nothing the collector scans before its unlock.
+// g_klock held.
+static bool holds_up_pauser(const KThread *t, const KThread *pauser, int depth) {
+    if (!pauser || depth > 8) return false;
+    for (const KThread *w = g_waitlist; w; w = w->wnext) {
+        if (w->wait_kind != WAIT_MUTEX) continue;
+        uint32_t v = __atomic_load_n((const uint32_t *)(uintptr_t)w->wait_addr, __ATOMIC_SEQ_CST);
+        if ((v & ~WAITERS_BIT) == t->handle && (w == pauser || holds_up_pauser(w, pauser, depth + 1))) return true;
+    }
+    return false;
+}
+// A thread starts waiting for a mutex: a paused one may hold it up (above). g_klock held.
+static void mutex_wait_begins(void) {
+    if (__atomic_load_n(&g_suspend_reqs, __ATOMIC_SEQ_CST)) kc_broadcast(&g_suspend_cond);
+}
+
 static void suspend_point(KThread *t) {
     if (!__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST)) return;
     klock_lock();
     t->parked = true;
     kc_broadcast(&g_suspend_cond);
-    while (__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST) && !g_rt_unwind) kc_wait(&g_suspend_cond);
+    while (__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST) && !g_rt_unwind && !holds_up_pauser(t, t->paused_by, 0))
+        kc_wait(&g_suspend_cond);
     t->parked = false;
     klock_unlock();
 }
@@ -377,6 +398,7 @@ static uint32_t set_thread_activity(KThread *t, uint64_t activity) {
     klock_lock();
     bool was = t->suspend_req;
     if (activity == 1 && !was) {
+        t->paused_by = t_cur;
         __atomic_store_n(&t->suspend_req, true, __ATOMIC_SEQ_CST);
         __atomic_add_fetch(&g_suspend_reqs, 1, __ATOMIC_SEQ_CST);
     } else if (activity == 0 && was) {
@@ -704,6 +726,7 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) 
     t->wait_kind = WAIT_MUTEX;
     t->wait_addr = addr;
     t->wait_tag = tag;
+    mutex_wait_begins();
     uint32_t r = block_current(-1);
     kt(KT_LOCK_END, addr, 0, rdw(addr), 0, 0, r);
     klock_unlock();
@@ -769,6 +792,7 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
         } else {
             best->wait_kind = WAIT_MUTEX;
             best->wait_addr = m;
+            mutex_wait_begins();
         }
     }
     for (KThread *t = g_waitlist; t; t = t->wnext)
@@ -1161,7 +1185,11 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 0: v = 0xF; break;
         case 1: v = 0xFFFFFFFFFFFFFFFFull; break;
         case 2: v = ALIAS_BASE; break;
-        case 3: v = ALIAS_SIZE; break;
+        case 3: {
+            extern uint64_t backend_window_max(void);  // (what of the window the GPU can reach: nvn/metal.m)
+            v = backend_window_max();
+            break;
+        }
         case 4: v = SETHEAP_BASE; break;
         case 5: v = SETHEAP_SIZE; break;
         case 6: case 21: v = 0xCD500000ull; break;  // application memory (3.2 GB, as on hardware)
