@@ -1477,6 +1477,8 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
     [enc endEncoding];
 }
 
+static void display_sync_apply(void);
+
 // Without frame interpolation: the window's next image, the game image and the overlay. False: no window image.
 static bool present_direct(NvnTexture *t, uint64_t frame) {
     TexBackend *b = t ? t->backend : NULL;
@@ -1595,7 +1597,8 @@ static bool present_direct(NvnTexture *t, uint64_t frame) {
             if (n++ < 20) LOG("[metal] present of frame %llu without an image (texture %p backend %p)\n", (unsigned long long)frame, t, b);
         }
         [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { (void)done; __atomic_sub_fetch(&g_presents_inflight, 1, __ATOMIC_RELAXED); }];
-        if (deadline) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
+        // (VSync off: at once, or the deadline would hold the image back that long)
+        if (deadline && layer.displaySyncEnabled) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
         else [cb presentDrawable:drawable];
         [cb commit];
         if (shot_tex) {
@@ -2465,13 +2468,24 @@ void ui_window_init(void) {
     settings_resolve_defaults(false);  // (Apple GPUs keep MetalFX as the default upscaler)
     layer.device = dev;
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    // The display's vsync stays on: without it frames show as soon as they're done, which tears (seen on a 5120x1440
-    // display), for ~2-3 fps near the limit at most (the game paces itself to vi.c's emulated 60 Hz vsync, and the two
-    // clocks drift). LARECOMP_DISPLAY_SYNC=0: off (tests).
-#if !TARGET_OS_IPHONE
-    layer.displaySyncEnabled = !getenv("LARECOMP_DISPLAY_SYNC") || atoi(getenv("LARECOMP_DISPLAY_SYNC")) != 0;
-#endif  // (iOS: always synced to the display)
+    display_sync_apply();
     layer.framebufferOnly = getenv("LARECOMP_WINDOW_SHOT") ? NO : YES;  // (frame interpolation's shots: their own image)
+}
+
+// VSync (Video tab), at start and from the event loop (main thread). On: no tearing. Off: images show as soon as they're
+// done, which can tear full screen (seen on a 5120x1440 display), but sooner: from the game's tick to the screen 8 to 19 ms
+// instead of 33 to 53 (M3, its 60 Hz screen, full screen), where they queue. Frame interpolation times its images
+// to the display's vsyncs: always on with it. LARECOMP_DISPLAY_SYNC=0 / 1: whatever the setting (tests).
+static void display_sync_apply(void) {
+#if !TARGET_OS_IPHONE  // (iOS: always synced to the display)
+    static int forced = -2;
+    if (forced == -2) forced = getenv("LARECOMP_DISPLAY_SYNC") ? atoi(getenv("LARECOMP_DISPLAY_SYNC")) != 0 : -1;
+    BOOL want = forced >= 0 ? forced : g_settings.vsync || interp_wanted() == INTERP_ON;
+    if (layer.displaySyncEnabled != want) {
+        layer.displaySyncEnabled = want;
+        LOG("[metal] display sync %s\n", want ? "on" : "off");
+    }
+#endif
 }
 
 // The Metal HUD setting (Video tab): Apple's performance overlay, shown and hidden at once through the layer. The
@@ -2552,8 +2566,11 @@ int ui_run(void) {
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        // The events there are now, then the polls below: a DualSense's motion sensor sends events hundreds of times a
+        // second, and waiting for a quiet moment never ended (vulkan/device.c ui_run: the menu's window changes and
+        // Restart game never came).
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
+        for (bool got = SDL_WaitEventTimeout(&e, 16); got; got = SDL_PollEvent(&e)) {
             input_rumble_poll();
             if (e.type == SDL_EVENT_QUIT) { input_rumble_stop(); input_led_stop(); LOG("window closed\n"); backend_quit(); exit(0); }
             if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
@@ -2563,11 +2580,12 @@ int ui_run(void) {
         }
         menu_apply_window_requests(window);
         ui_metal_hud_apply();
+        display_sync_apply();
         input_rumble_poll();
         input_led_poll();
         input_pad_poll();
         int w, h;
         SDL_GetWindowSizeInPixels(window, &w, &h);
-        layer.drawableSize = CGSizeMake(w, h);
+        if (layer.drawableSize.width != w || layer.drawableSize.height != h) layer.drawableSize = CGSizeMake(w, h);
     }
 }
