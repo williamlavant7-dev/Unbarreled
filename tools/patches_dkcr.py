@@ -25,7 +25,7 @@ def _camera_aspect(gen, a):
     # (the camera's flags, written right after the aspect: strb [xN, #off+0x32], strh [xN, #off+0x20])
     assert (b & 0xffffffe0) == 0x39000000 | ((off + 0x32) << 10) | (n << 5), hex(b)
     assert (h & 0xffffffe0) == 0x79000000 | (((off + 0x20) // 2) << 10) | (n << 5), hex(h)
-    return (f'{{ extern float rt_dkcr_aspect(float); uint32_t u = (uint32_t)VS32({t}); float f; memcpy(&f, &u, 4); '
+    return (f'{{ extern float rt_dkcr_aspect(float); uint32_t u = (uint32_t)c->v[{t}]; float f; memcpy(&f, &u, 4); '
             f'f = rt_dkcr_aspect(f); memcpy(&u, &f, 4); c->v[{t}] = u; ST32(c->x[{n}] + {off:#x}ull, u); }}'
             f'  /* {a:#x}: str s{t}, [x{n}, #{off:#x}] (camera aspect) */')
 

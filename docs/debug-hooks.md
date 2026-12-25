@@ -165,7 +165,7 @@ These work on both Metal and Vulkan unless noted.
 | Variable | Values | What it does |
 |---|---|---|
 | `LARECOMP_RENDER_THREAD` | 0 | Translate and submit the game's command lists on the game's GPU thread instead of a separate render thread. |
-| `LARECOMP_GPU_OVERLAP` | 0 / 1 | Let the CPU run a frame ahead of the GPU (on by default where supported). |
+| `LARECOMP_GPU_OVERLAP` | 0 / 1 | Let the CPU run a frame ahead of the GPU (Vulkan: on by default where supported; Metal: off, the game reuses its vertex memory at once). |
 | `LARECOMP_OVERLAP_WATCH` | 0 | Turn off the page-write tracking that GPU overlap uses to catch the game rewriting memory the GPU still reads. |
 | `LARECOMP_CHUNK_PASSES` | number | Submit a command buffer every N render passes (default 8; 0 = one per frame). |
 | `LARECOMP_SYNC_SHADERS` | 1 | Compile shaders on first use and wait for them, instead of in the background (repeatable tests). |
@@ -190,7 +190,7 @@ These work on both Metal and Vulkan unless noted.
 |---|---|---|
 | `LARECOMP_METAL_ARCHIVE` | 0 / 1 | Use a Metal binary archive for pipelines (off by default; off removes the archive). |
 | `LARECOMP_SHADER_SALT` | text | Tag shader sources so Metal's disk cache misses, to measure cold compiles. |
-| `LARECOMP_DISPLAY_SYNC` | 0 | Turn the layer's display sync off. |
+| `LARECOMP_DISPLAY_SYNC` | 0 / 1 | The layer's display sync off / on, whatever the VSync setting. |
 | `LARECOMP_PRESENT_DEADLINE` | 0 | Present without the one-frame deadline. |
 | `LARECOMP_MTL_COUNTER` | `cpu` | Give the game's GPU timing counters the host clock only. |
 | `LARECOMP_SYNC_SUBMIT` | 1 | Wait for the GPU after each command list submit (old behaviour). |

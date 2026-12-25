@@ -58,9 +58,9 @@ struct NvnShaderStage;
 uint64_t shader_stage_hash(const struct NvnShaderStage *s);  // its code up to the end of its constants; 0: unknown
 uint8_t shader_topo_class(uint32_t mode);                     // NVN draw mode -> ShaderRec.topo
 
-// Stale-program detector. The in-process program and compute lookups are keyed by guest code address (Vulkan: and the
+// Stale-program detector. The in-process program and compute lookups are keyed by guest code address and the
 // code's hash taken at nvnProgramSetShaders, NvnShaderStage.hash - shaders the game loads at an address it used before
-// get programs of their own; Metal: the address alone). Code rewritten in place without a new nvnProgramSetShaders
+// get programs of their own. Code rewritten in place without a new nvnProgramSetShaders
 // still hits the old program: each program keeps a fingerprint of the code it was built from (its full hash, taken
 // once, plus its length and a few sampled words); every bind compares only the length and the sampled words. A
 // mismatch logs "[shader] stale program: ..." (16 lines at most) and stops checking that fingerprint. Detection only:

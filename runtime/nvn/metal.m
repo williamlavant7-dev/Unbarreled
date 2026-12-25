@@ -25,7 +25,6 @@
 #include "nvn.h"
 #include "rqueue.h"
 #include "../game_addresses.h"
-#include "../rando.h"
 #include "renderer.h"
 #include "pace.h"
 #include "texpatch.h"
@@ -868,6 +867,21 @@ static const char *present_src =
     SCREEN_FILTER_SRC("float3")  // (the screen filter: screen_filter.h)
     "  return float4(c, 1.0); }\n";
 
+// The guest window is one Metal buffer, and a device takes only so big a one (maxBufferLength: 12 GB on an M3 with
+// 24 GB of memory, less on smaller Macs), where DKCR's window is 16 GB of addresses (rt.h HEAP_MAX): the game is told of
+// as much of the window as the buffer can span (kernel.c GetInfo), so all it maps there is inside. Only addresses are
+// lost: untouched pages of the buffer cost nothing (12 GB wrapped and used: 49 MB).
+uint64_t backend_window_max(void) {
+    static uint64_t size;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        uint64_t max = MTLCreateSystemDefaultDevice().maxBufferLength & ~((16ull << 20) - 1);  // (whole 16 MB blocks: kernel.c)
+        size = max && max < HEAP_MAX ? max : HEAP_MAX;
+        LOG("[metal] game memory window: %llu MB (largest buffer %llu MB)\n", size >> 20, max >> 20);
+    });
+    return size;
+}
+
 void backend_init(void) {
     while (!atomic_load(&ui_ready)) usleep(1000);
     queue = [dev newCommandQueue];
@@ -884,7 +898,7 @@ void backend_init(void) {
     present_sampler = [dev newSamplerStateWithDescriptor:sd];
     // Wrap the guest heap: memory pools live there, and GPU addresses are guest addresses.
     g_guest_buffer_base = HEAP_BASE;
-    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:HEAP_MAX
+    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:backend_window_max()
                                            options:MTLResourceStorageModeShared deallocator:nil];
     if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer (max %llu)\n", (uint64_t)dev.maxBufferLength);
     renderer_init(dev);
@@ -894,7 +908,7 @@ void backend_init(void) {
         LOG("[aspect] constant %f -> %f\n", *k, (float)atof(getenv("LARECOMP_ASPECT_TEST")));
         *k = (float)atof(getenv("LARECOMP_ASPECT_TEST"));
     }
-    LOG("[metal] %s, heap buffer %llu MB\n", dev.name.UTF8String, (uint64_t)HEAP_MAX >> 20);
+    LOG("[metal] %s, heap buffer %llu MB\n", dev.name.UTF8String, backend_window_max() >> 20);
 }
 
 id<MTLCommandQueue> renderer_queue(void) { return queue; }
@@ -922,7 +936,7 @@ void backend_reset(void) {
 
 void backend_guest_memory_reset(void) {
     if (!queue) return;
-    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:HEAP_MAX
+    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:backend_window_max()
                                            options:MTLResourceStorageModeShared deallocator:nil];
     if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer\n");
 }
@@ -1378,10 +1392,6 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
     }];
     if (update) {
         // Next frame's render resolution follows the window: the 1920x1080 image scaled to fit.
-        extern void widescreen_frame_end(uint64_t frame);
-        widescreen_frame_end(frame);
-        extern void widescreen_set_factor(float f);
-        extern bool widescreen_allowed(void);
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Resolution")
         // GPU busy time since the last frame (renderer.m renderer_gpu_busy: the union of the command buffers' spans): the
         // game's command buffers and the window image's (LARECOMP_DYNRES_COUNT_PRESENT=0: the game's only, as before).
@@ -1398,13 +1408,12 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
         if (gpu_prev) output_scale_note_sum((sum_now - sum_prev) / 1e6);  // (the [dynres] line: the spans' plain sum too)
         gpu_prev = gpu_now, win_prev = win_now, sum_prev = sum_now;
         OutScale os;
-        output_scale(dw, dh, widescreen_allowed(), SDL_GetTicksNS() / 1e9, game_ms, win_ms, &os);
-        double vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
-        // interiors / dungeons: their 16:9 centre, or the part inside a room wider than one screen
-        extern void widescreen_present_crop(uint64_t, double, float *, double *, double *, double *, double *);
-        float crop[4];  // uv origin and size
-        widescreen_present_crop(frame, shape, crop, &vx, &vy, &vw, &vh);
-        widescreen_set_factor((float)shape);
+        // (wider than 16:9 with Aspect ratio Unlocked, 16:9 online: as vulkan/device.c backend_present_now)
+        extern bool net_session(void);
+        output_scale(dw, dh, g_settings.aspect == ASPECT_UNLOCKED && dw * 9 > dh * 16 && !net_session(), SDL_GetTicksNS() / 1e9,
+                     game_ms, win_ms, &os);
+        double vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh;
+        static const float crop[4] = {0, 0, 1, 1};  // uv origin and size: the whole game image
         output_scale_log((unsigned long long)frame, dw, dh, &os);  // (diagnostics: [scale] on a change)
         extern void renderer_set_alloc_scale(float ax, float ay);
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);
@@ -1467,6 +1476,8 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
     }
     [enc endEncoding];
 }
+
+static void display_sync_apply(void);
 
 // Without frame interpolation: the window's next image, the game image and the overlay. False: no window image.
 static bool present_direct(NvnTexture *t, uint64_t frame) {
@@ -1586,7 +1597,8 @@ static bool present_direct(NvnTexture *t, uint64_t frame) {
             if (n++ < 20) LOG("[metal] present of frame %llu without an image (texture %p backend %p)\n", (unsigned long long)frame, t, b);
         }
         [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { (void)done; __atomic_sub_fetch(&g_presents_inflight, 1, __ATOMIC_RELAXED); }];
-        if (deadline) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
+        // (VSync off: at once, or the deadline would hold the image back that long)
+        if (deadline && layer.displaySyncEnabled) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
         else [cb presentDrawable:drawable];
         [cb commit];
         if (shot_tex) {
@@ -2379,12 +2391,10 @@ static void present_hooks(void) {
     if (slow_ms > 0 && total_frames > 2600 && (!slow_until || (long)total_frames < slow_until)) usleep((useconds_t)slow_ms * 1000);
     extern void fnprof_frame(uint64_t frame);
     fnprof_frame(total_frames);
-    extern void warp_frame(uint64_t frame);
-    warp_frame(total_frames);
+    extern void det_frame(uint64_t frame);  // (runtime/hle/det.c: determinism tests)
+    det_frame(total_frames);
     extern void reboot_test_frame(uint64_t frame);  // runtime/main.c (LARECOMP_REBOOT_AT)
     reboot_test_frame(total_frames);
-    extern void save_editor_frame(uint64_t frame);
-    save_editor_frame(total_frames);
     extern bool g_debug_frame;
     static long debug_at = -1;
     if (debug_at < 0) { const char *e = getenv("LARECOMP_DEBUG_FRAME"); debug_at = e ? atol(e) : 0; }
@@ -2458,13 +2468,24 @@ void ui_window_init(void) {
     settings_resolve_defaults(false);  // (Apple GPUs keep MetalFX as the default upscaler)
     layer.device = dev;
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    // The display's vsync stays on: without it frames show as soon as they're done, which tears (seen on a 5120x1440
-    // display), for ~2-3 fps near the limit at most (the game paces itself to vi.c's emulated 60 Hz vsync, and the two
-    // clocks drift). LARECOMP_DISPLAY_SYNC=0: off (tests).
-#if !TARGET_OS_IPHONE
-    layer.displaySyncEnabled = !getenv("LARECOMP_DISPLAY_SYNC") || atoi(getenv("LARECOMP_DISPLAY_SYNC")) != 0;
-#endif  // (iOS: always synced to the display)
+    display_sync_apply();
     layer.framebufferOnly = getenv("LARECOMP_WINDOW_SHOT") ? NO : YES;  // (frame interpolation's shots: their own image)
+}
+
+// VSync (Video tab), at start and from the event loop (main thread). On: no tearing. Off: images show as soon as they're
+// done, which can tear full screen (seen on a 5120x1440 display), but sooner: from the game's tick to the screen 8 to 19 ms
+// instead of 33 to 53 (M3, its 60 Hz screen, full screen), where they queue. Frame interpolation times its images
+// to the display's vsyncs: always on with it. LARECOMP_DISPLAY_SYNC=0 / 1: whatever the setting (tests).
+static void display_sync_apply(void) {
+#if !TARGET_OS_IPHONE  // (iOS: always synced to the display)
+    static int forced = -2;
+    if (forced == -2) forced = getenv("LARECOMP_DISPLAY_SYNC") ? atoi(getenv("LARECOMP_DISPLAY_SYNC")) != 0 : -1;
+    BOOL want = forced >= 0 ? forced : g_settings.vsync || interp_wanted() == INTERP_ON;
+    if (layer.displaySyncEnabled != want) {
+        layer.displaySyncEnabled = want;
+        LOG("[metal] display sync %s\n", want ? "on" : "off");
+    }
+#endif
 }
 
 // The Metal HUD setting (Video tab): Apple's performance overlay, shown and hidden at once through the layer. The
@@ -2511,24 +2532,6 @@ void backend_quit(void) {
     }
 }
 
-#if TARGET_OS_IPHONE
-// A Home Screen quick action while the game runs: its seed boots in place, as the Randomizer tab's Play (the seed
-// being played: nothing); one deleted since: the start screen
-static void quick_action_in_game(void) {
-    char seed[128];
-    if (!plat_touch_play_request(seed, sizeof seed)) return;
-    if (!strcmp(seed, g_settings.rando_seed)) return;
-    if (seed[0] && !rando_seed_there(seed)) {
-        LOG("[metal] quick action: seed %s is gone\n", seed);
-        rt_request_reboot(RT_REBOOT_TITLE);
-        return;
-    }
-    LOG("[metal] quick action: playing %s\n", seed[0] ? seed : "vanilla");
-    rando_select(seed);
-    rt_request_reboot(RT_REBOOT_GAME);
-}
-#endif
-
 // The device's thermal state (NSProcessInfo): logged at start and at every change, and handed to Dynamic resolution
 // (output_scale_thermal: its step lines, and its heat rules at serious / critical). A phone that warms up throttles its
 // GPU - the same scene costs more minutes in (an iPhone 15 Pro held 1.00 at 60 fps for 78 s, then never again) - and the
@@ -2563,11 +2566,11 @@ int ui_run(void) {
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
-#if TARGET_OS_IPHONE
-        quick_action_in_game();
-#endif
+        // The events there are now, then the polls below: a DualSense's motion sensor sends events hundreds of times a
+        // second, and waiting for a quiet moment never ended (vulkan/device.c ui_run: the menu's window changes and
+        // Restart game never came).
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
+        for (bool got = SDL_WaitEventTimeout(&e, 16); got; got = SDL_PollEvent(&e)) {
             input_rumble_poll();
             if (e.type == SDL_EVENT_QUIT) { input_rumble_stop(); input_led_stop(); LOG("window closed\n"); backend_quit(); exit(0); }
             if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
@@ -2577,11 +2580,12 @@ int ui_run(void) {
         }
         menu_apply_window_requests(window);
         ui_metal_hud_apply();
+        display_sync_apply();
         input_rumble_poll();
         input_led_poll();
         input_pad_poll();
         int w, h;
         SDL_GetWindowSizeInPixels(window, &w, &h);
-        layer.drawableSize = CGSizeMake(w, h);
+        if (layer.drawableSize.width != w || layer.drawableSize.height != h) layer.drawableSize = CGSizeMake(w, h);
     }
 }

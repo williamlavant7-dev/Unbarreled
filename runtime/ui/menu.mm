@@ -1183,6 +1183,7 @@ static void tab_recording(void) {
     opt_choice("Preset", &g_settings.rec_preset, presets, N_REC_PRESETS, REC_PRESET_BALANCED,
                "How hard the encoder works. Best looks better at the same size and is slower. Media Foundation has "
                "no presets.");
+#ifndef __APPLE__  // (no HDR output on Metal)
     {  // HDR video: the game's own HDR picture (Settings > Video > HDR), 10-bit BT.2020 PQ (record.c)
         int hs = vk_hdr_status();
         bool game_hdr = hs == 1 || hs == 2;
@@ -1201,6 +1202,7 @@ static void tab_recording(void) {
         opt_shown_next();
         opt_toggle(L("HDR"), &g_settings.rec_hdr, false, d);
     }
+#endif
 
     opt_section("Audio");
     if (on) opt_disable_next();
