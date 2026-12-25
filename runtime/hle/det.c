@@ -199,8 +199,8 @@ void det_rng_write(const uint8_t *buf, size_t len) {
 }
 
 // The game, apart from how it's drawn: every level object's frame and flags, the gameplay random generators (game,
-// ai, physics, relay, player - not graphics, sound or animation, which follow the drawing and the sound) and the two
-// players' positions
+// ai, physics, relay, player - not graphics, sound or animation, which follow the drawing and the sound) and every
+// Kong's position
 void det_fingerprint(DetPrint *p) {
     memset(p, 0, sizeof *p);
     uint64_t g = globals();
@@ -223,12 +223,12 @@ void det_fingerprint(DetPrint *p) {
         if ((uint64_t)gameplay[k] < rlen && rlen < 64)
             rh = rh * 0x100000001b3ull ^ hash_block((const uint64_t *)(uintptr_t)(ri + 0x20 + gameplay[k] * 0x19c + 4), 0x198 / 8);
     p->rng = rh;
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < DET_KONGS; k++) {
         uint64_t o = player(g, k);
-        if (!o) continue;
+        if (!o) break;
         const volatile float *m = (const volatile float *)(uintptr_t)(o + SO_FRAME);
-        float *d = k ? p->p2 : p->p1;
-        d[0] = m[9], d[1] = m[10], d[2] = m[11];
+        for (int j = 0; j < 3; j++) p->kong[k][j] = m[9 + j];
+        p->nkongs = (uint32_t)k + 1;
     }
 }
 
@@ -357,7 +357,13 @@ static void game_frame(void) {
     uint32_t aud;
     extern void audio_det_state(uint64_t *played, int *queued, uint32_t *dry);
     audio_det_state(&au, &auq, &aud);
-    fprintf(out, " p2 %.4f %.4f %.4f au %llu %d %u\n", q[0], q[1], q[2], (unsigned long long)au, auq, aud);
+    fprintf(out, " p2 %.4f %.4f %.4f au %llu %d %u", q[0], q[1], q[2], (unsigned long long)au, auq, aud);
+    for (int k = 2; k < DET_KONGS; k++) {  // (the list's others: with two players, the second one can be here)
+        uint64_t o = player(g, k);
+        const volatile float *m = (const volatile float *)(uintptr_t)(o + SO_FRAME);
+        if (o) fprintf(out, " p%d %.4f %.4f %.4f", k + 1, m[9], m[10], m[11]);
+    }
+    fputc('\n', out);
     static uint64_t lines;
     if ((++lines & 63) == 0) fflush(out);
 }
