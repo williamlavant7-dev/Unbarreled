@@ -1,4 +1,5 @@
 // NVN objects, builders, and state objects (everything except command recording).
+#include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
