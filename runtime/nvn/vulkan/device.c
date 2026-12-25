@@ -650,7 +650,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[24];
+    const char *ext[20];
     uint32_t n_ext = 0;
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     g_vk.custom_border = has_ext(ep, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -707,13 +707,6 @@ static void create_device(void) {
     // LARECOMP_VK_SHADER_STATS=1: each pipeline's statistics from the driver (registers, spills, cycles: tuning shaders)
     bool pexec_ext = getenv("LARECOMP_VK_SHADER_STATS") && atoi(getenv("LARECOMP_VK_SHADER_STATS")) &&
                      has_ext(ep, ne, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
-#ifdef VK_EXT_present_mode_fifo_latest_ready
-    // (the KHR name is the same extension, promoted: a driver may list only one of them)
-    const char *latest_ext = has_ext(ep, ne, "VK_KHR_present_mode_fifo_latest_ready") ? "VK_KHR_present_mode_fifo_latest_ready"
-                           : has_ext(ep, ne, "VK_EXT_present_mode_fifo_latest_ready") ? "VK_EXT_present_mode_fifo_latest_ready" : NULL;
-#endif
-    g_vk.latency_log = getenv("LARECOMP_LOG_LATENCY") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
-                       has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
     free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
@@ -740,11 +733,6 @@ static void create_device(void) {
     VkPhysicalDevicePipelineBinaryFeaturesKHR have_pbin = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR};
     VkPhysicalDeviceMaintenance5FeaturesKHR have_m5 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
     if (pbin_ext) have_pbin.pNext = &have_m5, have_m5.pNext = have.pNext, have.pNext = &have_pbin;
-#endif
-#ifdef VK_EXT_present_mode_fifo_latest_ready
-    VkPhysicalDevicePresentModeFifoLatestReadyFeaturesEXT have_latest = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_EXT};
-    if (latest_ext) have_latest.pNext = have.pNext, have.pNext = &have_latest;
 #endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
     {   // what the driver offers for building pipelines (one line, for #92 reports)
@@ -927,23 +915,6 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE};
     if (g_vk.gpl_probe) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
 #endif
-#ifdef VK_EXT_present_mode_fifo_latest_ready
-    VkPhysicalDevicePresentModeFifoLatestReadyFeaturesEXT en_latest = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_EXT, .presentModeFifoLatestReady = VK_TRUE};
-    g_vk.latest_ready = latest_ext && have_latest.presentModeFifoLatestReady;
-    if (g_vk.latest_ready) {
-        en_latest.pNext = f.pNext, f.pNext = &en_latest;
-        ext[n_ext++] = latest_ext;
-    }
-#endif
-    VkPhysicalDevicePresentIdFeaturesKHR en_pid = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, .presentId = VK_TRUE};
-    VkPhysicalDevicePresentWaitFeaturesKHR en_pwait = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR,
-                                                       .presentWait = VK_TRUE, .pNext = &en_pid};
-    if (g_vk.latency_log) {
-        en_pid.pNext = f.pNext, f.pNext = &en_pwait;
-        ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
-        ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
-    }
     VkPhysicalDeviceFeatures *b = &f.features, *h = &have.features;
     b->independentBlend = h->independentBlend;
     b->dualSrcBlend = h->dualSrcBlend;
@@ -1074,15 +1045,11 @@ void vk_pipeline_cache_save(void) {
 static bool sc_interp;  // (the swapchain was made for Frame Generation: FIFO; the menu's toggle makes a new one if the mode differs)
 static bool sc_vsync;   // (the VSync setting it was made with)
 static VkPresentModeKHR sc_mode;  // (the swapchain's present mode)
-#define VK_PRESENT_MODE_LATEST ((VkPresentModeKHR)1000361000)  // (VK_PRESENT_MODE_FIFO_LATEST_READY_EXT; older headers lack it)
 static VkPresentModeKHR present_mode(void) {
     // MAILBOX by default: the game paces itself (vi.c's emulated 60 Hz vsync), and with FIFO every submission
     // queued behind the one waiting for a window image, so the game's fence waits followed the presentation engine:
     // a throttled / captured / busy compositor slowed the whole game (4-21 fps with the GPU mostly idle; mailbox:
-    // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox|latest to choose.
-    // No mailbox (NVIDIA on Linux, AMD on Windows): FIFO latest ready where the driver has it. Each refresh shows the
-    // newest finished image and drops the older ones, where plain FIFO shows them all in turn: with the game
-    // as fast as the display they pile up (RTX 3060, 240 Hz: 19 ms from present to screen, 2 ms with latest ready).
+    // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox to choose.
     // Frame Generation (frame interpolation, backend_present_now) presents its in-betweens before the frame's image,
     // one display refresh apart: FIFO, where they queue (mailbox would replace them before they were shown).
     // VSync off (Video tab): immediate - each image shown as soon as it's done, tearing allowed, a little less delay.
@@ -1093,19 +1060,14 @@ static VkPresentModeKHR present_mode(void) {
     if (!e && sc_interp) e = "fifo";
     if (!e && !sc_vsync) e = "immediate";
     VkPresentModeKHR want = !e || !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                          : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR
-                          : !strcmp(e, "latest") ? VK_PRESENT_MODE_LATEST : VK_PRESENT_MODE_FIFO_KHR;
+                          : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
     if (n > 16) n = 16;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, m);
-    bool latest = false;
-    for (uint32_t i = 0; i < n; i++) {
-        if (m[i] == VK_PRESENT_MODE_LATEST) latest = g_vk.latest_ready;  // (not usable without the device feature)
-        else if (m[i] == want) return want;
-    }
-    return latest && want != VK_PRESENT_MODE_FIFO_KHR ? VK_PRESENT_MODE_LATEST : VK_PRESENT_MODE_FIFO_KHR;
+    for (uint32_t i = 0; i < n; i++) if (m[i] == want) return want;
+    return VK_PRESENT_MODE_FIFO_KHR;
 }
 
 // Frame Generation's toggle needs a new swapchain only when the mode really changes. Where the driver offers no mailbox
@@ -1252,7 +1214,7 @@ static void create_swapchain(void) {
 #endif
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
     LOG("[vk] swapchain %ux%u, %u images, %s\n", phys.width, phys.height, count,
-        ci.presentMode < 4 ? modes[ci.presentMode] : ci.presentMode == VK_PRESENT_MODE_LATEST ? "fifo, latest ready" : "other present mode");
+        ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode");
     for (uint32_t i = 0; i < g_vk.sc_count; i++) vkDestroyImageView(g_vk.dev, g_vk.sc_views[i], NULL);
     for (uint32_t i = 0; g_vk.hdr && i < g_vk.sc_count; i++) {  // (the canvas; the device is idle: recreate_swapchain)
         vkDestroyImageView(g_vk.dev, g_vk.out_views[i], NULL);
