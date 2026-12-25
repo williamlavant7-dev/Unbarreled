@@ -51,6 +51,7 @@
 
 #include "../../platform.h"
 #include "../rqueue.h"
+#include <unistd.h>
 
 // ================================================================== the ring
 typedef void (*PktFn)(const void *args);
