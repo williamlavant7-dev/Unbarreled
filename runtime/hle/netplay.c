@@ -49,6 +49,7 @@ typedef int sock_t;
 #include <sys/stat.h>
 #include <time.h>
 
+#include "../i18n_mark.h"
 #include "../gamelib.h"
 #include "../game_addresses.h"
 #include "../hle.h"
@@ -406,7 +407,7 @@ static void compare_prints(void) {  // (under g_lock)
                         (unsigned long long)a->scene, a->frame, at + 1, a->p.nkongs, a->p.kong[at][0], a->p.kong[at][1],
                         b->p.kong[at][0], b->p.kong[at][1], a->p.rng == b->p.rng ? "same" : "differs",
                         a->p.objs == b->p.objs ? "same" : "differ");
-                    set_status("Out of sync with your friend");
+                    set_status(LN("Out of sync with your friend"));
                 }
                 g_out_of_sync = true;
             } else if (a->p.objs != b->p.objs || a->p.rng != b->p.rng) {
@@ -447,9 +448,9 @@ static void on_message(const uint8_t *m, size_t len) {  // (net thread, under g_
         my_identity(app, lib, game);
         uint16_t proto = get16(m + 1), hz = get16(m + 3);
         const char *their_app = (const char *)m + 5, *their_lib = their_app + 32, *their_game = their_lib + 96;
-        const char *why = proto != NET_PROTO || strncmp(app, their_app, 32) ? "Your friend has another version of Unbarreled."
-                        : strncmp(game, their_game, 48) ? "Your friend has another version of the game (1.0.0 or 1.1.0)."
-                        : strncmp(lib, their_lib, 96) ? "Your friend's game code was built differently (another processor type)."
+        const char *why = proto != NET_PROTO || strncmp(app, their_app, 32) ? LN("Your friend has another version of Unbarreled.")
+                        : strncmp(game, their_game, 48) ? LN("Your friend has another version of the game (1.0.0 or 1.1.0).")
+                        : strncmp(lib, their_lib, 96) ? LN("Your friend's game code was built differently (another processor type).")
                         : NULL;
         (void)hz;
         if (why) {
@@ -473,12 +474,12 @@ static void on_message(const uint8_t *m, size_t len) {  // (net thread, under g_
         free(save);
         rel_send(w, o);
         free(w);
-        set_status("Connected: sending your save to your friend");
+        set_status(LN("Connected: sending your save to your friend"));
         g_phase = NET_SETUP;
         break;
     }
     case M_REFUSE:
-        set_status("%s", len > 1 ? (const char *)m + 1 : "Your friend's game refused.");
+        set_status("%s", len > 1 ? (const char *)m + 1 : LN("Your friend's game refused."));
         g_phase = NET_ENDED;
         break;
     case M_WELCOME: {  // (joiner) the host's settings and save
@@ -492,10 +493,10 @@ static void on_message(const uint8_t *m, size_t len) {  // (net thread, under g_
         o += sl;
         uint32_t slen = get32(m + o);
         o += 4;
-        if (o + slen > len || !write_save(m + o, slen)) { set_status("Couldn't store your friend's save."); g_phase = NET_ENDED; return; }
+        if (o + slen > len || !write_save(m + o, slen)) { set_status(LN("Couldn't store your friend's save.")); g_phase = NET_ENDED; return; }
         uint8_t r[1] = {M_READY};
         rel_send(r, 1);
-        set_status("Connected: starting");
+        set_status(LN("Connected: starting"));
         break;
     }
     case M_READY: {  // (host) the joiner has it all: both start
@@ -509,7 +510,7 @@ static void on_message(const uint8_t *m, size_t len) {  // (net thread, under g_
         if (g_host) return;
         atomic_store(&g_session, 1);
         g_phase = NET_PLAYING;
-        set_status("Playing with your friend (you're player 2)");
+        set_status(LN("Playing with your friend (you're player 2)"));
         rt_request_reboot(RT_REBOOT_GAME);
         break;
     case M_SCENE:
@@ -579,7 +580,7 @@ static void on_packet(const struct sockaddr_in *from, const uint8_t *p, int n) {
         bool peer_host = p[0];
         if (g_phase != NET_CONNECTING && !(g_have_peer && from->sin_addr.s_addr == g_peer.sin_addr.s_addr && from->sin_port == g_peer.sin_port)) return;
         if (peer_host == g_host) {
-            set_status(g_host ? "You both chose Host: one of you chooses Join." : "You both chose Join: one of you chooses Host.");
+            set_status(g_host ? LN("You both chose Host: one of you chooses Join.") : LN("You both chose Join: one of you chooses Host."));
             g_phase = NET_ENDED;
             return;
         }
@@ -595,7 +596,7 @@ static void on_packet(const struct sockaddr_in *from, const uint8_t *p, int n) {
                 rel_send(h, sizeof h);
             }
             g_phase = NET_SETUP;
-            set_status("Connected: checking versions");
+            set_status(LN("Connected: checking versions"));
         }
         if (type == P_PUNCH) {
             uint8_t r[16];
@@ -625,7 +626,7 @@ static void on_packet(const struct sockaddr_in *from, const uint8_t *p, int n) {
         }
         break;
     case P_BYE:
-        end_session("Your friend left.");
+        end_session(LN("Your friend left."));
         break;
     }
 }
@@ -677,7 +678,7 @@ static void *net_thread(void *arg) {
                 g_strict = g_stun_got >= 2 && g_stun_ports[0] != g_stun_ports[1];
                 make_code();
                 g_phase = NET_CODE;
-                set_status(g_stun_got ? "Send your code to your friend, and enter theirs." : "No internet address found: this code works on your own network only.");
+                set_status(g_stun_got ? LN("Send your code to your friend, and enter theirs.") : LN("No internet address found: this code works on your own network only."));
             }
         }
         if (g_phase == NET_CONNECTING && t - g_last_punch > 200000000ull) {  // both PCs send at once (hole punching)
@@ -688,7 +689,7 @@ static void *net_thread(void *arg) {
             if (g_have_peer) send_peer(p, h + 7);
             else for (int i = 0; i < g_ncand; i++) send_to(&g_cand[i], p, h + 7);
             if (!g_have_peer && t - g_connect_at > 60000000000ull) {
-                set_status("Couldn't reach your friend. Check both codes; a strict router or firewall can block it.");
+                set_status(LN("Couldn't reach your friend. Check both codes; a strict router or firewall can block it."));
                 g_phase = NET_ENDED;
             }
         }
@@ -702,14 +703,14 @@ static void *net_thread(void *arg) {
                 send_peer(p, h + 8);
             }
             if (g_inlen && t - g_inpkt_at > 30000000ull) send_peer(g_inpkt, g_inlen), g_inpkt_at = t;
-            if (t - g_last_recv > 15000000000ull) end_session("Lost the connection to your friend.");
+            if (t - g_last_recv > 15000000000ull) end_session(LN("Lost the connection to your friend."));
         }
         // (host) the start was acknowledged (or a second went by): restart
         if (g_host && g_start_at && g_phase == NET_SETUP && (!g_nout || t - g_start_at > 1000000000ull) && t - g_start_at > 100000000ull) {
             g_start_at = 0;
             atomic_store(&g_session, 1);
             g_phase = NET_PLAYING;
-            set_status("Playing with your friend (you're player 1)");
+            set_status(LN("Playing with your friend (you're player 1)"));
             rt_request_reboot(RT_REBOOT_GAME);
         }
         pthread_mutex_unlock(&g_lock);
@@ -738,19 +739,19 @@ void net_open(bool host) {
     // 1.1.0 only for now: on 1.0.0 the two games fell out of step in the first level (its opening scene ended a frame
     // apart on the two PCs: the game's sound threads, which it waits on there, sleep in real time).
     if (game_version() && strcmp(game_version()->key, "dkcr")) {
-        set_status("Online play needs game version 1.1.0 (General > Game version)");
+        set_status(LN("Online play needs game version 1.1.0 (General > Game version)"));
         g_phase = NET_ENDED;
         pthread_mutex_unlock(&g_lock);
         return;
     }
     if (!open_socket()) {
-        set_status("Couldn't open a network socket.");
+        set_status(LN("Couldn't open a network socket."));
         g_phase = NET_ENDED;
         pthread_mutex_unlock(&g_lock);
         return;
     }
     g_phase = NET_LOOKUP;
-    set_status("Getting your code...");
+    set_status(LN("Getting your code..."));
     atomic_store(&g_quit, false);
     g_thread_on = !pthread_create(&g_thread, NULL, net_thread, NULL);
     pthread_mutex_unlock(&g_lock);
@@ -758,16 +759,16 @@ void net_open(bool host) {
 
 bool net_connect(const char *friend_code, char *why, size_t cap) {
     struct sockaddr_in c[2];
-    if (!parse_code(friend_code, c)) { snprintf(why, cap, "That code isn't right: check it."); return false; }
+    if (!parse_code(friend_code, c)) { snprintf(why, cap, LN("That code isn't right: check it.")); return false; }
     pthread_mutex_lock(&g_lock);
-    if (g_phase != NET_CODE) { pthread_mutex_unlock(&g_lock); snprintf(why, cap, "Not ready yet."); return false; }
+    if (g_phase != NET_CODE) { pthread_mutex_unlock(&g_lock); snprintf(why, cap, LN("Not ready yet.")); return false; }
     g_cand[0] = c[0], g_ncand = 1;
     // the same internet address as this PC's: the same network - its local address is the way (routers don't all
     // pass a packet back in to their own network)
     if (c[1].sin_addr.s_addr != c[0].sin_addr.s_addr || c[1].sin_port != c[0].sin_port) g_cand[g_ncand++] = c[1];
     if (c[0].sin_addr.s_addr == g_pub.sin_addr.s_addr && g_ncand == 2) g_cand[0] = c[1], g_ncand = 1;
     g_phase = NET_CONNECTING, g_connect_at = now_ns(), g_last_punch = 0;
-    set_status("Reaching your friend...");
+    set_status(LN("Reaching your friend..."));
     pthread_mutex_unlock(&g_lock);
     return true;
 }
@@ -993,7 +994,7 @@ static bool wait_for(bool (*ready)(void), const char *what) {
         uint64_t t = now_ns();
         if (t - start > 300000000ull && !atomic_load(&g_waiting)) atomic_store(&g_waiting, true);
         if (t - start > 5000000000ull && !told) told = true, LOG("[net] still waiting for the friend (%s)\n", what);
-        if (t - start > 120000000000ull) { end_session("Your friend's game stopped answering."); return false; }
+        if (t - start > 120000000000ull) { end_session(LN("Your friend's game stopped answering.")); return false; }
         if (t - start > 100000000ull && t - shown > 16000000ull) {
             shown = t;
             pthread_mutex_unlock(&g_lock);

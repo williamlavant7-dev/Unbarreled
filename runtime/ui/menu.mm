@@ -1121,7 +1121,7 @@ static void tab_recording(void) {
     }
     if (rec_encoder_used()[0]) snprintf(sdesc + o, sizeof sdesc - o, "%s %s", L("Encoder:"), rec_encoder_used());
     if (rec_last_error()[0] && !on) opt_warn_next();
-    opt_shown_next();
+    opt_value_shown_next();
     opt_action("Status", status, sdesc[0] ? sdesc : L("Whether a recording is running, how long it is and its size so far."));
     {  // the size a minute of video takes: the bitrate, or the last recording's average with constant quality
         ImGuiIO &io = ImGui::GetIO();
@@ -1142,7 +1142,7 @@ static void tab_recording(void) {
             rec_size_text(m, sizeof m, v * 1e6 / 8 * 60);
             snprintf(est, sizeof est, "%s %s %s", L("about"), m, L("a minute"));
         } else snprintf(est, sizeof est, "%s", L("After a recording"));
-        opt_shown_next();
+        opt_value_shown_next();
         opt_action("Size", est,
                    "How much space a minute of video takes. With constant quality it depends on the picture: this is "
                    "the last recording's average.");
@@ -1248,7 +1248,7 @@ static void tab_recording(void) {
 #ifdef _WIN32
     for (char *p = where; *p; p++) if (*p == '/') *p = '\\';
 #endif
-    opt_shown_next();
+    opt_value_shown_next();
     opt_action("Folder", where, "Where videos are saved.");
     if (on) opt_disable_next();
     opt_button_next();
@@ -1948,8 +1948,8 @@ static void tab_online(void) {
     if (in.phase == NET_IDLE || in.phase == NET_ENDED) {
         if (in.phase == NET_ENDED && in.status[0]) {
             opt_warn_next();
-            opt_shown_next();
-            opt_action("Status", in.status, "What happened last.");
+            opt_value_shown_next();
+            opt_action("Status", L(in.status), "What happened last.");
         }
         opt_button_next();
         if (opt_action("Host a game", "", "You're player 1. Your save and settings are used. The game restarts when your "
@@ -1962,10 +1962,10 @@ static void tab_online(void) {
         opt_end();
         return;
     }
-    opt_shown_next();
-    opt_action("Status", in.status, in.host ? "You're player 1." : "You're player 2.");
+    opt_value_shown_next();
+    opt_action("Status", L(in.status), in.host ? "You're player 1." : "You're player 2.");
     if (in.phase == NET_LOOKUP || in.phase == NET_CODE) {
-        opt_shown_next();
+        opt_value_shown_next();
         opt_action("Your code", in.code[0] ? in.code : "...",
                    "Send it to your friend (a message, a chat). It holds your internet address: share it with friends only.");
         if (!in.code[0]) opt_disable_next();
@@ -1973,7 +1973,6 @@ static void tab_online(void) {
         if (opt_action("Copy your code", "", "Copies your code, to paste in a message to your friend.")) SDL_SetClipboardText(in.code);
         if (in.strict_router) {
             opt_warn_next();
-            opt_shown_next();
             opt_action("Router", "Strict", "Your router may not let your friend's game in. If connecting fails, try another "
                        "network, or a virtual network app both of you run.");
         }
@@ -1994,21 +1993,20 @@ static void tab_online(void) {
         }
         if (why[0]) {
             opt_warn_next();
-            opt_shown_next();
-            opt_action("Code", why, "Check the code and try again.");
+            opt_value_shown_next();
+            opt_action("Code", L(why), "Check the code and try again.");
         }
     }
     if (in.phase == NET_PLAYING) {
         char ping[32], delay[32];
         snprintf(ping, sizeof ping, in.ping_ms < 0 ? "-" : "%d ms", in.ping_ms);
         snprintf(delay, sizeof delay, "%d %s", in.delay, L("frames"));
-        opt_shown_next();
+        opt_value_shown_next();
         opt_action("Ping", ping, "How long a message takes to your friend's game and back.");
-        opt_shown_next();
+        opt_value_shown_next();
         opt_action("Input delay", delay, "Both games use each controller this many frames after it's pressed, so neither "
                    "waits for the other.");
         if (in.out_of_sync) opt_warn_next();
-        opt_shown_next();
         opt_action("Games", in.out_of_sync ? "Out of sync" : "In sync",
                    in.out_of_sync ? "Your games no longer match. Leave and connect again." : "Both games are the same.");
     }
