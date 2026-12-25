@@ -897,7 +897,7 @@ static void tab_display(void) {
 
     opt_section("Rendering");
     // (user 2026-11-12) Resolution first, then Dynamic resolution - its own toggle, Resolution set aside while it's
-    // on - with the FPS target it holds and its floor; the Upscaler further down, above Anti-aliasing
+    // on - with its floor; the Upscaler further down, above Anti-aliasing
     // (an AMD FSR 1 quality mode sets Resolution and Dynamic resolution aside: output_scale.c)
     bool fsr_on = fsr_mode_share(g_settings.fsr_mode) > 0;
     bool dyn = g_settings.dyn_res && !fsr_on;
@@ -939,27 +939,16 @@ static void tab_display(void) {
         if (dyn)
             snprintf(now, sizeof now, L("Dynamic is at %.0f%% of the display right now."), output_scale_dynamic_factor() * 100);
         snprintf(d, sizeof d, "%s%s%s",
-                 L("Raises and lowers the resolution as needed to hold your FPS target, up to your screen's resolution. "
+                 L("Raises and lowers the resolution as needed to hold 60 fps, up to your screen's resolution. "
                    "The Resolution setting is set aside while it's on."),
                  now[0] ? "\n\n" : "", now);
         if (fsr_on) opt_disable_next(), opt_needs_next("AMD FSR 1", "Off");
         if (opt_toggle("Dynamic resolution", &g_settings.dyn_res, false, d)) dyn = g_settings.dyn_res;
     }
-    // FPS target and Minimum resolution on Dynamic's line (user 2026-11-12): what it holds and how low it goes, both
-    // Dynamic's own - greyed out while it's off
+    // Minimum resolution on Dynamic's line (user 2026-11-12): how low it goes - greyed out while it's off. (It had an
+    // FPS target too, 60 or 30. DKCR moves its world a fixed step a frame, so aiming for 30 only let a slow GPU play in
+    // slow motion at a higher resolution: 60 always, since 2026-12-24.)
     opt_child_begin(dyn);
-    {   // what Dynamic resolution holds (output_scale.c dyn_update; user 2026-11-12, was "Internal FPS target"). (LAS
-        // Recomp's third choice, "30 outdoors, 60 indoors", went by Link's Awakening's levels: 60 everywhere in DKCR.)
-        static const char *fps[] = {LN("30"), LN("60")};
-        static const int fps_target[] = {FPS_TARGET_30, FPS_TARGET_60};
-        int fi = 1;
-        for (int i = 0; i < 2; i++) if (fps_target[i] == g_settings.fps_target) fi = i;
-        if (!dyn) opt_disable_next(), opt_needs_next("Dynamic resolution");
-        if (opt_choice("FPS target", &fi, fps, 2, 1,
-                       "The frame rate Dynamic resolution aims for. 60FPS will prioritize smoothness, 30FPS will "
-                       "prioritize visual quality."))
-            g_settings.fps_target = fps_target[fi];
-    }
     {  // Dynamic's floor (output_scale.c dyn_set_floor)
         static const char *mins[] = {LN("360p"), LN("540p"), LN("720p")};
         static const int min_lines[] = {360, 540, 720};
@@ -2515,9 +2504,9 @@ static void perf_overlay(float scale) {
     char fps_n[16], head[96];
     snprintf(fps_n, sizeof fps_n, "%.0f", shown);
     // the frame's work against the target's time (user 2026-11-12, as Metal HUD: "8 / 16.7 ms" has room to spare; the
-    // frame's own time sits at the target while it keeps up): 60's, or 30's at Dynamic resolution's FPS target 30; under
-    // Frame Generation the game's own frame rate before it
-    float target = settings_fps_target() == FPS_TARGET_30 ? 33.3f : 16.7f;
+    // frame's own time sits at the target while it keeps up): 60's; under Frame Generation the game's own frame
+    // rate before it
+    float target = 16.7f;
     if (g_settings.frame_interp && ph.fps > 0 && shown > ph.fps * 1.3)
         snprintf(head, sizeof head, L("%.0f game, %.1f / %.1f ms"), ph.fps, ph.work_ms, target);
     else snprintf(head, sizeof head, "%.1f / %.1f ms", ph.work_ms, target);
