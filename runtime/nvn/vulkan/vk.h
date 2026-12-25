@@ -50,6 +50,8 @@ typedef struct {
     VkPipelineCache pcache;
     VkSemaphore timeline;      // value = last completed submission number
     VkCommandPool pool;        // render thread only
+    bool latency_log;   // LARECOMP_LOG_LATENCY: present ids and waits are on (record.c latency_main)
+    bool latest_ready;  // the FIFO latest ready present mode is usable (device.c present_mode)
     bool custom_border, divisor, host_import, dmabuf;
     float aniso_max;  // the device's anisotropic filtering limit (0: no samplerAnisotropy feature)
     // VK_EXT_vertex_input_dynamic_state (exec.c): the vertex layout is set per draw (vkCmdSetVertexInputEXT), not

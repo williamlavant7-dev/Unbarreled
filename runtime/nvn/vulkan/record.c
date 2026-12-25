@@ -607,16 +607,55 @@ void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq) {
     ENQ_END();
 }
 
+// LARECOMP_LOG_LATENCY (debug): from handing an image to the driver to the display showing it (or a newer one), read with
+// VK_KHR_present_wait on a thread of its own. Shows how many images a present mode keeps waiting. Leave the window's
+// size alone while it runs: the wait uses the swapchain the present used.
+static struct { VkSwapchainKHR sc; uint64_t id, t; } lat_q[64];
+static _Atomic uint64_t lat_w;
+static void *latency_main(void *arg) {
+    (void)arg;
+    PFN_vkWaitForPresentKHR wait = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR");
+    uint64_t r = 0, n = 0, late = 0, t0 = NOW();
+    double sum = 0, max = 0;
+    while (wait) {
+        uint64_t w = atomic_load_explicit(&lat_w, memory_order_acquire);
+        if (r == w) { usleep(200); continue; }
+        if (w - r > 32) r = w - 1;
+        if (wait(g_vk.dev, lat_q[r & 63].sc, lat_q[r & 63].id, 200000000) == VK_SUCCESS) {
+            double ms = (NOW() - lat_q[r & 63].t) / 1e6;
+            sum += ms, n++;
+            if (ms > max) max = ms;
+        } else late++;
+        r++;
+        if (NOW() - t0 >= 2000000000) {
+            LOG("[latency] present -> on screen %.1f ms avg, %.1f max (%llu images, %llu not seen)\n", n ? sum / n : 0, max,
+                (unsigned long long)n, (unsigned long long)late);
+            sum = max = 0, n = late = 0, t0 = NOW();
+        }
+    }
+    return NULL;
+}
+
 typedef struct { VkSemaphore wait; VkSwapchainKHR swapchain; uint32_t image; } PresentArgs;
 static void present_run(const void *p) {
     const PresentArgs *a = p;
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &a->wait,
                            .swapchainCount = 1, .pSwapchains = &a->swapchain, .pImageIndices = &a->image};
+    static uint64_t present_id;
+    VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &present_id};
+    if (g_vk.latency_log) present_id++, pi.pNext = &pid;
     uint64_t t0 = NOW();
     rq_watch("vkQueuePresentKHR", a->image);
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     rq_watch(NULL, 0);
     uint64_t dt = NOW() - t0;
+    if (g_vk.latency_log && r >= 0) {
+        uint64_t w = atomic_load_explicit(&lat_w, memory_order_relaxed);
+        lat_q[w & 63].sc = a->swapchain, lat_q[w & 63].id = present_id, lat_q[w & 63].t = t0;
+        atomic_store_explicit(&lat_w, w + 1, memory_order_release);
+        static bool started;
+        if (!started) { pthread_t th; started = true; pthread_create(&th, NULL, latency_main, NULL); pthread_detach(th); }
+    }
     __atomic_fetch_add(&g_vk_frame_waits[2], dt, __ATOMIC_RELAXED);
     if (dt > 250000000) {  // (FIFO waits for the display, a few ms; this long is a stall in the driver or the compositor)
         static int n;
