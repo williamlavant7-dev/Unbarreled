@@ -391,13 +391,20 @@ static void compare_prints(void) {  // (under g_lock)
             // random numbers and its other objects can differ for a while without that and come together again - its
             // sound runs on threads of its own, a moment apart PC to PC, and picks random sounds and animations by it -
             // so those are only logged.
+            // (Every Kong of the game's list, not its first two: the one not playing is in it, so with DK and Dixie the
+            // second player was the third, and never looked at.)
             float d = 0;
-            for (int j = 0; j < 3; j++) d = fmaxf(d, fmaxf(fabsf(a->p.p1[j] - b->p.p1[j]), fabsf(a->p.p2[j] - b->p.p2[j])));
+            int at = 0;
+            for (int q = 0; q < DET_KONGS && q < (int)a->p.nkongs && q < (int)b->p.nkongs; q++)
+                for (int j = 0; j < 3; j++) {
+                    float e = fabsf(a->p.kong[q][j] - b->p.kong[q][j]);
+                    if (e > d) d = e, at = q;
+                }
             if (d > 0.01f) {
                 if (!g_out_of_sync) {
-                    LOG("[net] out of sync at scene %llu frame %u: player 1 %.3f %.3f / %.3f %.3f, player 2 %.3f %.3f / %.3f %.3f, "
-                        "random %s, objects %s\n", (unsigned long long)a->scene, a->frame, a->p.p1[0], a->p.p1[1], b->p.p1[0],
-                        b->p.p1[1], a->p.p2[0], a->p.p2[1], b->p.p2[0], b->p.p2[1], a->p.rng == b->p.rng ? "same" : "differs",
+                    LOG("[net] out of sync at scene %llu frame %u: Kong %d of %u at %.3f %.3f / %.3f %.3f, random %s, objects %s\n",
+                        (unsigned long long)a->scene, a->frame, at + 1, a->p.nkongs, a->p.kong[at][0], a->p.kong[at][1],
+                        b->p.kong[at][0], b->p.kong[at][1], a->p.rng == b->p.rng ? "same" : "differs",
                         a->p.objs == b->p.objs ? "same" : "differ");
                     set_status("Out of sync with your friend");
                 }

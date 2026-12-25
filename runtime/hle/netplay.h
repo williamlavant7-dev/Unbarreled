@@ -56,7 +56,8 @@ void net_frame(const NetScene *s);
 // out-of-sync check, and the gameplay parts of it apart
 size_t det_rng_read(uint8_t *buf, size_t cap);
 void det_rng_write(const uint8_t *buf, size_t len);
-typedef struct { uint64_t objs, rng; float p1[3], p2[3]; } DetPrint;
+#define DET_KONGS 4  // (the game's player list: DK, Diddy, Dixie, the one not playing too, in the order they were made)
+typedef struct { uint64_t objs, rng; uint32_t nkongs, pad; float kong[DET_KONGS][3]; } DetPrint;
 void det_fingerprint(DetPrint *out);
 
 #ifdef __cplusplus
