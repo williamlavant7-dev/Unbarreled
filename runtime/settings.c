@@ -311,8 +311,7 @@ void settings_load(void) {
             int m = atoi(val);  // (anything else, the old 25 / 50 / 75%: 540)
             g_settings.dyn_min = m == 360 || m == 720 ? m : 540;
         }
-        // ("mixed", LAS Recomp's "30 outdoors, 60 indoors": 60, as it always was in DKCR)
-        else if (!strcmp(key, "fps_target")) g_settings.fps_target = !strcmp(val, "30") ? FPS_TARGET_30 : FPS_TARGET_60;
+        // (fps_target, in older files, is passed over: Dynamic resolution aims for 60 always, menu.mm)
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ao_quality = !strcmp(val, "high") ? AO_HIGH : !strcmp(val, "off") ? AO_OFF : AO_SWITCH;
         else if (!strcmp(key, "touch_controls")) g_settings.touch_mode = !strcmp(val, "always") ? 1 : !strcmp(val, "off") ? 2 : 0;
         else if (!strcmp(key, "touch_opacity")) g_settings.touch_opacity = (float)atof(val);
@@ -521,7 +520,6 @@ void settings_save(void) {
     fprintf(f, "resolution = %s\n", s.res_auto ? "auto" : res_name(s.res_mode));
     fprintf(f, "dynamic_resolution = %d\n", s.dyn_res);
     fprintf(f, "dynamic_min = %d\n", s.dyn_min);
-    fprintf(f, "fps_target = %s\n", s.fps_target == FPS_TARGET_30 ? "30" : "60");
     fprintf(f, "touch_controls = %s\n", s.touch_mode == 1 ? "always" : s.touch_mode == 2 ? "off" : "auto");
     fprintf(f, "touch_opacity = %.2f\n", s.touch_opacity);
     fprintf(f, "touch_stick_fixed = %d\ntouch_hide_xy_hud = %d\ntouch_edit_button = %d\n", s.touch_stick_fixed,

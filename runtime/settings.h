@@ -88,7 +88,7 @@ typedef struct {
     int fsr_sharpness;   // FSR 1's sharpen (RCAS), percent: 0 none, 100 the most (fsr_rcas_con)
     int ao_quality;      // AO_*: the resolution of the game's ambient occlusion
     int shadow_quality;  // SHADOW_*: the resolution of the game's shadow map
-    int fps_target;      // FPS_TARGET_*: the frame rate Dynamic resolution holds
+    int fps_target;      // FPS_TARGET_*: always 60 in the game (30 is slow motion there); 30 only in tools/test_dynres.c
     int dyn_min;         // Dynamic resolution's lowest render height in lines: 360, 540 or 720
     float volume;        // master volume, 1 = 100%
     int audio_out;       // AUDIO_OUT_*: speaker layout of the game's sound (runtime/services/audio.c)
