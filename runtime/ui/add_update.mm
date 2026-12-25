@@ -22,6 +22,7 @@ enum { COPIED = 100 };  // (the copy finished, not yet taken in: add_update_stat
 static std::atomic<int> g_state{ADD_UPDATE_IDLE};
 static std::atomic<float> g_frac{0};
 static std::string g_src;
+static bool g_first;  // the game files of a first start (add_game_pick), not the update's
 static char g_err[400];
 
 bool add_update_wanted(void) {
@@ -37,9 +38,11 @@ bool add_update_wanted(void) {
 int add_update_state(void) {
     int expect = COPIED;
     if (g_state.compare_exchange_strong(expect, ADD_UPDATE_COPYING)) {
-        rt_game_versions_refresh();
-        snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", UPDATE_KEY);  // (the update from now on)
-        settings_save();
+        if (!g_first) {  // (a first start's: runtime/main.c looks for them again)
+            rt_game_versions_refresh();
+            snprintf(g_settings.game_version, sizeof g_settings.game_version, "%s", UPDATE_KEY);  // (the update from now on)
+            settings_save();
+        }
         g_state = ADD_UPDATE_DONE;
     }
     int s = g_state;
@@ -61,7 +64,7 @@ static void fail(const char *why) {
 static void *copy_thread(void *) {
     g_frac = 0;
     char err[400] = "";
-    bool ok = rt_game_files_add(g_src.c_str(), UPDATE_DIR, [](int, double f) { g_frac = (float)f; }, err, sizeof err);
+    bool ok = rt_game_files_add(g_src.c_str(), g_first ? "." : UPDATE_DIR, [](int, double f) { g_frac = (float)f; }, err, sizeof err);
     if (!ok) { fail(err); return NULL; }
     g_state = COPIED;
     return NULL;
@@ -71,18 +74,19 @@ static void picked(void *, const char *const *list, int) {
     if (!list || !list[0]) { g_state = ADD_UPDATE_IDLE; return; }  // (closed without a folder)
     g_src = list[0];
     const GameVersion *v = game_version_of(g_src.c_str());
+    if (!v && g_first) { fail("That isn't Donkey Kong Country Returns HD. Choose the folder that has its exefs and romfs folders in it."); return; }
     if (!v) { fail("Those aren't the update's game files. Choose the folder that has its exefs and romfs folders in it."); return; }
-    if (strcmp(v->key, UPDATE_KEY)) { fail("That's the original release (1.0.0). Choose the update's game files (1.1.0)."); return; }
+    if (!g_first && strcmp(v->key, UPDATE_KEY)) { fail("That's the original release (1.0.0). Choose the update's game files (1.1.0)."); return; }
     char why[400];
     if (!game_romfs_fits(g_src.c_str(), v, why, sizeof why)) { fail(why); return; }
-    fprintf(stderr, "[update] adding the update's game files from %s\n", g_src.c_str());
+    fprintf(stderr, "[update] adding %s game files from %s\n", g_first ? "the" : "the update's", g_src.c_str());
     g_state = ADD_UPDATE_COPYING;
     pthread_t th;
     if (pthread_create(&th, NULL, copy_thread, NULL) != 0) { fail("Couldn't start copying."); return; }
     pthread_detach(th);
 }
 
-void add_update_pick(SDL_Window *win) {
+static void pick(SDL_Window *win) {
     int s = g_state;
     if (s == ADD_UPDATE_PICKING || s == ADD_UPDATE_COPYING) return;
     g_err[0] = 0;
@@ -94,3 +98,5 @@ void add_update_pick(SDL_Window *win) {
     }
     SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
 }
+void add_update_pick(SDL_Window *win) { g_first = false; pick(win); }
+void add_game_pick(SDL_Window *win) { g_first = true; pick(win); }

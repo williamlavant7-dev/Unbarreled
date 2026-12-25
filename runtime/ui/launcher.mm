@@ -3096,8 +3096,9 @@ static void test_keys(ImGuiIO &io) {
     }
 }
 
-// The question before the first build: add the update's game files? 0 still asking, 1 not now, 2 added
-static int draw_update_ask(ImVec2 ds) {
+// The question before the first build: add the update's game files? 0 still asking, 1 not now, 2 added.
+// game: the player's own game files first, on a first start without any (1: quit)
+static int draw_update_ask(ImVec2 ds, bool game) {
     static int focus;  // 0 the first button, 1 the second
     int st = add_update_state();
     if (st == ADD_UPDATE_DONE) return 2;
@@ -3106,10 +3107,13 @@ static int draw_update_ask(ImVec2 ds) {
     const PlasticTheme &pt = plastic_theme();
     fg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(0, 0, 0, 150));
     bool copying = st == ADD_UPDATE_COPYING || st == ADD_UPDATE_PICKING, failed = st == ADD_UPDATE_FAILED;
-    const char *title = st == ADD_UPDATE_COPYING ? L("Adding the update") : L("Game update");
+    const char *title = st == ADD_UPDATE_COPYING ? game ? L("Copying your game files") : L("Adding the update")
+                        : game ? L("Welcome to Unbarreled") : L("Game update");
     std::string text = failed ? L(add_update_error())
-                              : st == ADD_UPDATE_COPYING ? "" : std::string(L("Do you have the update (1.1.0)? Add its game files to play the newest version."));
-    const char *b1 = failed ? L("Try again") : L("Add update"), *b2 = copying ? L("Cancel") : L("Not now");
+                              : st == ADD_UPDATE_COPYING ? "" : std::string(game ? L("Choose the folder with your own Donkey Kong Country Returns HD game files: the one that has the exefs and romfs folders in it.")
+                                                                                                : L("Do you have the update (1.1.0)? Add its game files to play the newest version."));
+    const char *b1 = failed ? L("Try again") : game ? L("Choose folder") : L("Add update"),
+               *b2 = copying ? L("Cancel") : game ? L("Quit") : L("Not now");
     float tfs = g_font_menu->FontSize * 0.75f, sfs = g_font_small->FontSize * 0.85f;
     float pw = fminf(ds.x - 32 * sc, 1000 * sc), pad = 56 * sc, wrap = pw - 2 * pad;
     ImVec2 ts = g_font_menu->CalcTextSizeA(tfs, FLT_MAX, 0, title);
@@ -3162,7 +3166,7 @@ static int draw_update_ask(ImVec2 ds) {
         if ((h2 && click) || ok || back) add_update_cancel();
         return 0;
     }
-    if ((h1 && click) || (ok && focus == 0)) { add_update_reset(); add_update_pick(ui_window()); return 0; }
+    if ((h1 && click) || (ok && focus == 0)) { add_update_reset(); (game ? add_game_pick : add_update_pick)(ui_window()); return 0; }
     if ((h2 && click) || (ok && focus == 1) || back) { add_update_reset(); return 1; }
     return 0;
 }
@@ -3198,7 +3202,8 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
     const char *shot_path = getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png";
     bool shot_ask = shot_at && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":update");
     // (not when resuming a build that was stopped: that was asked already)
-    bool asking = shot_ask || (add_update_wanted() && !build_cache_resumable(root));
+    const bool no_game = !game_version_of(root);  // (runtime/main.c: a first start without game files)
+    bool asking = no_game || shot_ask || (add_update_wanted() && !build_cache_resumable(root));
     pthread_t th;
     bool building = false;
     auto start_build = [&] {
@@ -3256,8 +3261,9 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
         std::string job = g_job;
         pthread_mutex_unlock(&g_lock);
         if (asking) {
-            int r = draw_update_ask(ds);
-            if (r == 1) asking = false, start_build();
+            int r = draw_update_ask(ds, no_game);
+            if (r == 1 && no_game) g_fs_result = 0;
+            else if (r == 1) asking = false, start_build();
             if (r == 2) g_fs_result = 2;
         } else {
             draw_busy_overlay(ds, job, false);
