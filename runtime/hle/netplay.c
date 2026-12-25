@@ -423,7 +423,11 @@ static void my_identity(char *app, char *lib, char *game) {
     extern const char *larecomp_version(void);
     snprintf(app, 32, "%s", larecomp_version());
     const GameLibTables *t = gamelib_tables();
-    snprintf(lib, 96, "%s", t && t->id ? t->id : "?");
+    // (GAMELIB_ID differs between Linux and Windows builds of the same code: its place is taken by GAMELIB_NET_ID,
+    // the Makefile's; what follows it - "v2" of an older CPU, the game's build ID - still has to match)
+    size_t n = strlen(GAMELIB_ID);
+    if (t && t->id && !strncmp(t->id, GAMELIB_ID, n)) snprintf(lib, 96, "%s%s", GAMELIB_NET_ID, t->id + n);
+    else snprintf(lib, 96, "%s", t && t->id ? t->id : "?");
     snprintf(game, 48, "%s", game_version() ? game_version()->build_id : "?");
 }
 
