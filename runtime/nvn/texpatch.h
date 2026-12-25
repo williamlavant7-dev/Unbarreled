@@ -1,7 +1,6 @@
 // Edits to the game's own UI textures as they're uploaded (runtime/nvn/texpatch.c): DKCR's button prompts in the
-// controller's style, Mirror Mode's blue KONG letters, Controller Selection's controller pictures and the Super Kong
-// look's silver heads. The other hooks (Hero Mode icon, heart and bottle tints) were LAS's, for Link's Awakening's
-// textures: stubs now, the renderer's calls stay until its paths are taken out.
+// controller's style, Mirror Mode's blue KONG letters and Controller Selection's controller pictures. The other hooks (Hero Mode icon, heart and bottle tints)
+// were LAS's, for Link's Awakening's textures: stubs now, the renderer's calls stay until its paths are taken out.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,9 +29,5 @@ void texpatch_set_mirror(bool on);
 // Rewrites level `lv` of known texture `id` in place: `blocks` = its linear data in the texture's own format (rows of
 // 4x4 blocks, `row` bytes apart). No-op for the Nintendo look.
 void texpatch_apply(int id, uint32_t lv, uint8_t *blocks, uint32_t w, uint32_t h, uint32_t row);
-// Character heads the game copies from a buffer into textures of their own (exec.c copy_buffer_to_texture): which
-// one level 0's pixels (RGBA8, w x h, packed) are, or -1; then the Super Kong look drawn on a level's pixels in place
-int texpatch_copied_head(uint32_t w, uint32_t h, const uint8_t *px);
-void texpatch_copied_apply(int id, uint8_t *px, uint32_t w, uint32_t h);
 static inline int texpatch_heart_kind(int id) { (void)id; return 0; }
 static inline void texpatch_heart_tint(int kind, float tint[8]) { (void)kind, (void)tint; }

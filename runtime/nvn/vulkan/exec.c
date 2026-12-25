@@ -8041,22 +8041,6 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
             if (out_bpb == fi->bpb) memcpy(dr, sr, out_row);
             else for (uint32_t x = 0; x < wb; x++) { memcpy(dr + x * 4, sr + x * 3, 3); dr[x * 4 + 3] = 255; }
         }
-    // The game's character heads (texpatch_copied_head): their pixels kept for a change of look, the look drawn on the copy
-    uint32_t hw = t->width >> level ? t->width >> level : 1, hh_ = t->height >> level ? t->height >> level : 1;
-    if (t->format == 0x38 && out_bpb == 4 && nz == 1 && !array && level < 10 && !rg[0] && !rg[1] && (uint32_t)rg[3] == hw &&
-        (uint32_t)rg[4] == hh_ && hb == hh_) {
-        if (level == 0) {
-            for (int i = 0; i < 10; i++) free(b->head_px[i]), b->head_px[i] = NULL;
-            b->head = texpatch_copied_head(hw, hh_, s.ptr) + 1;
-        }
-        if (b->head) {
-            free(b->head_px[level]);
-            b->head_px[level] = malloc((size_t)hw * hh_ * 4);
-            memcpy(b->head_px[level], s.ptr, (size_t)hw * hh_ * 4);
-            texpatch_copied_apply(b->head - 1, s.ptr, hw, hh_);
-            b->head_gen = texpatch_generation();
-        }
-    }
     // The region stays inside the image's level. On the Switch a texture's storage is padded to whole GOBs (64-byte
     // rows), so a region running past the texture's edge lands in that padding, unseen: DKCR's Unity copies a 32-texel
     // wide region into a 21x12 RGBA8 texture. Our image is the texture's exact size, and the same copy wrote past it:

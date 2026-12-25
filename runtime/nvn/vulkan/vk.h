@@ -150,11 +150,6 @@ typedef struct TexBackend {
     uint8_t cpu_bc;      // a BC format the driver doesn't list: decoded on upload (runtime/nvn/bc.h kind)
     int tp;              // runtime/nvn/texpatch.c: 0 not checked yet, -1 none, else known UI texture + 1
     uint32_t tp_gen;     // texpatch_generation() it was last uploaded with
-    // A character head the game copied in from a buffer (texpatch_copied_head + 1, 0 none): the game's pixels per level,
-    // copied again when texpatch_generation() changes from head_gen (exec.c copy_buffer_to_texture)
-    int head;
-    uint32_t head_gen;
-    uint8_t *head_px[10];
     int reg;  // slot in textures.c's live list + 1 (a reboot destroys them all)
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];

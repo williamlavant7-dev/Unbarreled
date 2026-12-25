@@ -609,7 +609,6 @@ void backend_texture_destroyed(NvnTexture *t) {
         live_remove(b);
         destroy_image(b);
         free(b->pending_rgba);
-        for (int i = 0; i < 10; i++) free(b->head_px[i]);
         free(b);
     }
     t->backend = NULL;
@@ -1076,25 +1075,9 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     ahead_free(ahead);
 }
 
-// A character head the game copied in (exec.c copy_buffer_to_texture), when the Super Kong look changed: its kept
-// pixels copied again, with the look
-static void head_recopy(NvnTexture *t, TexBackend *b) {
-    b->head_gen = texpatch_generation();
-    VkCommandBuffer cb = vk_upload_cmd();
-    for (uint32_t lv = 0; lv < 10; lv++) {
-        if (!b->head_px[lv]) continue;
-        uint32_t w = t->width >> lv ? t->width >> lv : 1, h = t->height >> lv ? t->height >> lv : 1;
-        VkSpan s = vk_transient_copy(b->head_px[lv], (uint64_t)w * h * 4, 16);
-        texpatch_copied_apply(b->head - 1, s.ptr, w, h);
-        VkBufferImageCopy rg = {.bufferOffset = s.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, 1}, .imageExtent = {w, h, 1}};
-        rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
-    }
-}
-
 TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     TexBackend *b = tex_backend(t);
     if (b->pending_rgba) upload_pending(b);
-    if (b->head && b->head_gen != texpatch_generation()) head_recopy(t, b);
     if (for_render) b->gpu_owned = true;
     else if (!b->gpu_owned) {
         extern uint64_t prof_up_ns;
