@@ -327,6 +327,9 @@ static HANDLE g_log_file = INVALID_HANDLE_VALUE;  // (the session log: stderr's 
 // with it when that was the render thread (it logs its stats every 2 s) or the game's main thread. They now write into
 // a pipe, and this thread empties it into the file. Whatever ends the process first lets it catch up (plat_log_flush).
 static HANDLE g_log_pipe = INVALID_HANDLE_VALUE;  // (its reading end)
+// A launcher that keeps the game's output in a file of its own (RecompLauncher) gets every line too. Its file holds only
+// the latest run, so without a session log here the next start wiped a crash before the player could report it.
+static HANDLE g_log_launcher = INVALID_HANDLE_VALUE;
 static volatile LONG g_log_marks_sent, g_log_marks_written, g_log_writer_gone;
 
 static DWORD WINAPI log_writer(void *arg) {
@@ -340,6 +343,8 @@ static DWORD WINAPI log_writer(void *arg) {
             else marks++;
         for (DWORD at = 0; at < kept; at += w)
             if (!WriteFile(g_log_file, buf + at, kept - at, &w, NULL) || !w) break;
+        for (DWORD at = 0; g_log_launcher != INVALID_HANDLE_VALUE && at < kept; at += w)
+            if (!WriteFile(g_log_launcher, buf + at, kept - at, &w, NULL) || !w) break;
         if (marks) InterlockedAdd(&g_log_marks_written, (LONG)marks);
     }
     InterlockedExchange(&g_log_writer_gone, 1);
@@ -518,39 +523,51 @@ bool plat_cli_write(const char *s, size_t n) {
 
 bool plat_cli_tty(void) { return g_cli_console && (g_log_path[0] || g_cli_attached); }
 
+// The launcher's file alone, when there can be no session log (a folder that can't be written to).
+static void log_to_launcher_only(HANDLE copy) {
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!log_writer_start(copy)) { CloseHandle(copy); return; }
+    SetStdHandle(STD_ERROR_HANDLE, copy);
+    if (out == err) {  // (stdout had the very same handle, closed with stderr's: it goes into the pipe too)
+        if (_get_osfhandle(_fileno(stdout)) != _get_osfhandle(_fileno(stderr))) _dup2(_fileno(stderr), _fileno(stdout));
+        SetStdHandle(STD_OUTPUT_HANDLE, copy);
+    }
+    atexit(publish_log);  // (only its catching up: there's no session log to publish)
+}
+
+static bool log_to_session(bool fresh, const char *inherited, HANDLE launcher);
 static void log_to_file_without_console(void) {
-    // An inherited pipe/file (tools, terminal) is already somewhere useful. Only the GUI launch needs redirecting.
+    // An inherited pipe or console (tools, terminal) is already somewhere useful and stays as it is. A GUI launch gets a
+    // session log, and so does a launcher's log file (RecompLauncher's), which is then written along with it.
     // A relaunched game must still join its GUI session and publish its fallback copy on exit.
     const char *inherited = getenv("LASRECOMP_LOG_FILE");
     bool fresh = !inherited || !*inherited;
-    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if (fresh && !g_cli && err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN) {
-        // A launcher's log file (RecompLauncher's) is written by the log writer too; a pipe or a console stays as it is.
-        // Its handle goes with stderr's old descriptor: the copy becomes the standard error a relaunch inherits.
-        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE), copy;
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE), launcher = INVALID_HANDLE_VALUE;
+    if (!g_cli && err && err != INVALID_HANDLE_VALUE && GetFileType(err) != FILE_TYPE_UNKNOWN) {
+        // The handle goes with stderr's old descriptor: the copy becomes the standard error a relaunch inherits.
         if (GetFileType(err) != FILE_TYPE_DISK ||
-            !DuplicateHandle(GetCurrentProcess(), err, GetCurrentProcess(), &copy, 0, TRUE, DUPLICATE_SAME_ACCESS)) return;
-        if (!log_writer_start(copy)) { CloseHandle(copy); return; }
-        SetStdHandle(STD_ERROR_HANDLE, copy);
-        if (out == err) {  // (stdout had the very same handle, closed with stderr's: it goes into the pipe too)
-            if (_get_osfhandle(_fileno(stdout)) != _get_osfhandle(_fileno(stderr))) _dup2(_fileno(stderr), _fileno(stdout));
-            SetStdHandle(STD_OUTPUT_HANDLE, copy);
+            !DuplicateHandle(GetCurrentProcess(), err, GetCurrentProcess(), &launcher, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+            launcher = INVALID_HANDLE_VALUE;
+            if (fresh) return;
         }
-        atexit(publish_log);  // (only its catching up: there's no session log to publish)
-        return;
     }
+    if (!log_to_session(fresh, inherited, launcher) && launcher != INVALID_HANDLE_VALUE) log_to_launcher_only(launcher);
+}
+
+// false: no session log, and stderr is as it was
+static bool log_to_session(bool fresh, const char *inherited, HANDLE launcher) {
     char dir[MAX_PATH];
     DWORD n = GetModuleFileNameA(NULL, dir, sizeof dir);
-    if (!n || n >= sizeof dir) return;
+    if (!n || n >= sizeof dir) return false;
     char *slash = strrchr(dir, '\\');
-    if (!slash) return;
+    if (!slash) return false;
     slash[1] = 0;
-    if (snprintf(g_log_latest, sizeof g_log_latest, "%sunbarreled.log", dir) >= (int)sizeof g_log_latest) return;
+    if (snprintf(g_log_latest, sizeof g_log_latest, "%sunbarreled.log", dir) >= (int)sizeof g_log_latest) return false;
     unsigned long long hash = 14695981039346656037ull;
     for (const unsigned char *p = (const unsigned char *)g_log_latest; *p; p++) hash = (hash ^ *p) * 1099511628211ull;
     char mutex[64]; snprintf(mutex, sizeof mutex, "Local\\LASRecomp.logs.%016llx", hash);
     g_log_mutex = CreateMutexA(NULL, FALSE, mutex);
-    if (!lock_logs()) return;
+    if (!lock_logs()) return false;
     FILETIME now; GetSystemTimeAsFileTime(&now);
     unsigned long long stamp = ((unsigned long long)now.dwHighDateTime << 32) | now.dwLowDateTime;
     int used = fresh ? snprintf(g_log_path, sizeof g_log_path, "%sunbarreled-backup-%016llx-%lu.log", dir, stamp,
@@ -563,26 +580,35 @@ static void log_to_file_without_console(void) {
                            fresh ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE || !log_live_lock(file, false)) {
         if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
-        g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return;
+        g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return false;
     }
     const char *name = strrchr(g_log_path, '\\');
     snprintf(g_log_tag, sizeof g_log_tag, "[session] %s\n", name ? name + 1 : g_log_path);
+    // (stdout stays where a launcher sent it, unless that is stderr's file)
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    bool join = launcher == INVALID_HANDLE_VALUE || !out || out == INVALID_HANDLE_VALUE ||
+                out == GetStdHandle(STD_ERROR_HANDLE) || GetFileType(out) == FILE_TYPE_UNKNOWN;
     // A GUI-subsystem process with no inherited handles starts with invalid CRT stream descriptors.
     // Give both streams real descriptors before duplicating the shared-delete log handle into them.
-    if (!freopen("NUL", "ab", stderr) || !freopen("NUL", "ab", stdout)) {
-        CloseHandle(file); g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return;
+    if (!freopen("NUL", "ab", stderr) || (join && !freopen("NUL", "ab", stdout))) {
+        CloseHandle(file); g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return false;
     }
+    g_log_launcher = launcher;
     if (!log_writer_start(file)) {  // (the file itself then, as before the writer)
         int fd = _open_osfhandle((intptr_t)file, _O_WRONLY | _O_APPEND | _O_BINARY);
         if (fd < 0 || _dup2(fd, _fileno(stderr)) != 0) {
             if (fd < 0) CloseHandle(file); else _close(fd);
-            g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return;
+            g_log_path[0] = 0; ReleaseMutex(g_log_mutex); return false;
         }
         _close(fd);
         g_log_file = (HANDLE)_get_osfhandle(_fileno(stderr));
     }
     setvbuf(stderr, NULL, _IONBF, 0);
-    _dup2(_fileno(stderr), _fileno(stdout));
+    if (join) _dup2(_fileno(stderr), _fileno(stdout));
+    if (launcher != INVALID_HANDLE_VALUE) {
+        SetStdHandle(STD_ERROR_HANDLE, launcher);
+        if (join) SetStdHandle(STD_OUTPUT_HANDLE, launcher);
+    }
     _putenv_s("LASRECOMP_LOG_FILE", g_log_path);
     if (fresh) {
         fputs(g_log_tag, stderr);
@@ -609,6 +635,7 @@ static void log_to_file_without_console(void) {
     }
     atexit(publish_log);
     ReleaseMutex(g_log_mutex);
+    return true;
 }
 
 // The recompiled game code is built for x86-64-v3 (Makefile GENARCH: AVX2, FMA, BMI2), or for x86-64-v2 on a CPU without
@@ -632,7 +659,7 @@ void plat_fatal_notice(void) {
     publish_log();
     char text[1600];
     rt_crash_explain(text, sizeof text, g_log_path);
-    if (!g_log_path[0]) return;
+    if (!g_log_path[0] || g_log_launcher != INVALID_HANDLE_VALUE) return;  // (a launcher sees the game end itself)
     fflush(stderr);
     MessageBoxA(NULL, text, "Unbarreled", MB_ICONERROR | MB_OK);
 }
