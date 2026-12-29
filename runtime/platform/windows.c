@@ -468,6 +468,62 @@ static void prune_logs(const char *dir) {
     free(logs);
 }
 
+// The launcher sends unbarreled.log with a player's report, and that is always the latest run: a player who started the
+// game again before reporting sent a log without the crash. So a new log starts with the newest crash among the
+// kept ones: the lines before it and its report, each marked [last crash].
+#define CRASH_MARK "\nhost backtrace (guest functions are "  // (runtime/dispatch.c rt_fatal_trace, every crash's)
+static bool copy_crash(const char *path, const char *name) {
+    enum { TAIL = 256 << 10, BEFORE = 25, MOST = 120 };
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size, at = {0};
+    char *text = malloc(TAIL + 1);
+    DWORD got = 0;
+    if (text && GetFileSizeEx(f, &size)) {
+        if (size.QuadPart > TAIL) at.QuadPart = size.QuadPart - TAIL;
+        if (!SetFilePointerEx(f, at, NULL, FILE_BEGIN) || !ReadFile(f, text, TAIL, &got, NULL)) got = 0;
+    }
+    CloseHandle(f);
+    if (!text) return false;
+    text[got] = 0;
+    for (DWORD i = 0; i < got; i++) if (!text[i]) text[i] = ' ';
+    char *mark = strstr(text, CRASH_MARK);  // (a line's start: one carried over from an older log has the prefix)
+    if (!mark) { free(text); return false; }
+    char *p = mark;
+    for (int i = 0; i < BEFORE && p > text; i++) while (p > text && *--p != '\n') { }
+    if (*p == '\n') p++;
+    fprintf(stderr, "[last crash] an earlier run crashed: %s\n", name);
+    for (int i = 0; i < MOST && *p; i++) {
+        size_t n = strcspn(p, "\r\n");
+        // (not what that log carried over itself: two crashes in a row)
+        if (strncmp(p, "[last crash]", 12)) fprintf(stderr, "[last crash] %.*s\n", (int)(n > 400 ? 400 : n), p);
+        p += n;
+        p += strspn(p, "\r\n");
+    }
+    fputs("[last crash] (end)\n", stderr);
+    free(text);
+    return true;
+}
+static void carry_last_crash(const char *dir) {
+    SessionLog logs[16];
+    size_t n = 0;
+    char path[MAX_PATH];
+    if (snprintf(path, sizeof path, "%sunbarreled-backup-*.log", dir) >= (int)sizeof path) return;
+    WIN32_FIND_DATAA data;
+    HANDLE find = FindFirstFileA(path, &data);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) || !session_log_name(data.cFileName)) continue;
+        snprintf(logs[n].name, sizeof logs[n].name, "%s", data.cFileName);
+        logs[n++].created = data.ftCreationTime;
+    } while (n < sizeof logs / sizeof *logs && FindNextFileA(find, &data));
+    FindClose(find);
+    if (n > 1) qsort(logs, n, sizeof *logs, newest_log);
+    for (size_t i = 0; i < n; i++)
+        if (snprintf(path, sizeof path, "%s%s", dir, logs[i].name) < (int)sizeof path && copy_crash(path, logs[i].name)) return;
+}
+
 // NTFS can give the newest session both names, keeping unbarreled.log current even after a crash. On filesystems
 // without hard links, copy on exit instead. The unique session header identifies who owns the latest report;
 // creation times can collide for simultaneous launches. The startup mutex also covers this replacement.
@@ -632,6 +688,7 @@ static bool log_to_session(bool fresh, const char *inherited, HANDLE launcher) {
             DeleteFileA(next);
         }
         prune_logs(dir);
+        carry_last_crash(dir);
     }
     atexit(publish_log);
     ReleaseMutex(g_log_mutex);
