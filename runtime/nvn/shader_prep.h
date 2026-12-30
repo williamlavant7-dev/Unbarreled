@@ -138,6 +138,9 @@ bool renderer_dynamic_blend(void);
 bool shader_prep_all(void);  // Settings > Prepare all shaders (or LARECOMP_SHADER_ALL)
 // Programs can be built into a store on disk (ShaderRec.group; Vulkan: progstore.c)
 bool renderer_program_store(void);
+// The store has every program of a game version (shader_prep.c version_id), kept in the store: gone when it is emptied
+bool renderer_programs_whole(uint64_t version);
+void renderer_programs_set_whole(uint64_t version);
 
 // Prepares every record of the shipped list (LARECOMP_SHADER_LIST=<file>: that list instead) from the game files in
 // romfs (the extracted romfs folder), then the player's own list (shader_seen_*). progress(done, total) is called now
@@ -147,8 +150,8 @@ bool renderer_program_store(void);
 // when it couldn't start (no list, no GPU device).
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
 // At game start (runtime/nvn/objects.c, the GPU device made), when no preparation ran in this process (the start
-// screen runs it for LAS; DKCR's files start the game without it): on a first start - no cache/shader_prep.tag for
-// this shipped list, build, GPU and driver - before the game's first frame, the window showing the progress
+// screen runs it for LAS; DKCR's files start the game without it): on a first start - no cache/shader_prep_<version>.tag
+// for this shipped list, build, GPU and driver, or programs still to build with Prepare all shaders - before the game's first frame, the window showing the progress
 // (renderer_status_frame), so no draw of the first session waits on a build; on later starts in the background while
 // the game boots, where builds the game asks for go first (vulkan/exec.c). LARECOMP_SHADER_PREP=1 (tests): always
 // before the first frame; =0: none.

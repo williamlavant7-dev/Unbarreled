@@ -359,6 +359,9 @@ static void pipeline_cache_tag(char *out, size_t n) {
 }
 
 bool renderer_program_store(void) { return true; }
+#define STORE_WHOLE 0x57484F4C45ull  // (an entry of the store for each version it has whole)
+bool renderer_programs_whole(uint64_t version) { return vk_store_has(version ^ STORE_WHOLE); }
+void renderer_programs_set_whole(uint64_t version) { vk_store_put(version ^ STORE_WHOLE, "-", 1); }
 bool renderer_dynamic_blend(void) { return g_vk.dynb; }  // (shader_prep.h)
 void renderer_cache_tag(char *out, size_t n) { pipeline_cache_tag(out, n); }  // (shader_prep.h)
 

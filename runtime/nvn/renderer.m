@@ -1660,6 +1660,8 @@ static void archive_tag(char *out, size_t n) {
 }
 
 bool renderer_program_store(void) { return false; }
+bool renderer_programs_whole(uint64_t version) { (void)version; return false; }
+void renderer_programs_set_whole(uint64_t version) { (void)version; }
 bool renderer_dynamic_blend(void) { return false; }  // (shader_prep.h)
 void renderer_status_frame(void) {}  // (shader_prep.h; the start screen shows the preparation on Metal)
 void renderer_cache_tag(char *out, size_t n) {  // (shader_prep.h)

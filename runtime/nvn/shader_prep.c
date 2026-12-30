@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "nvn.h"
+#include "../game_addresses.h"
 #include "shader_prep.h"
 #include "../settings.h"
 
@@ -883,8 +884,8 @@ static uint64_t idx_game_id(void) {
     return g ? g : 1;
 }
 
-// Settings > Prepare all shaders: every program of the game files, after the list's own records, once per set of caches
-// (prep_tag). They only go into a store on disk (ShaderRec.group, vulkan/progstore.c): kept loaded, the 4900 of
+// Settings > Prepare all shaders: every program of the game files, after the list's own records, once per store and
+// game version (programs_left). They only go into a store on disk (ShaderRec.group, vulkan/progstore.c): kept loaded, the 4900 of
 // 1.1.0 took 5 GB of memory, while the game gets one back within its wait for a build (exec.c build_wait). The files
 // don't say how each is drawn, so each gets the state most are: the scene's formats, no alpha to coverage. With the vertex layout
 // set per draw (vk.h vids) that is the pipeline the game asks for (none of the game's vertex attributes is an integer, the only
@@ -894,9 +895,19 @@ bool shader_prep_all(void) {
     const char *e = getenv("LARECOMP_SHADER_ALL");
     return e && *e ? atoi(e) != 0 : g_settings.all_shaders;
 }
+// The selected game version, as an id for what is kept per version: both releases share the cache folder
+static uint64_t version_id(void) {
+    const GameVersion *v = game_version();
+    return v ? shader_code_hash((const uint8_t *)v->build_id, strlen(v->build_id)) : 1;
+}
+// The store lacks this version's programs. The store itself keeps which versions it has whole (emptied, it has none):
+// one note for the folder let the second release played skip its own.
+static bool programs_left(void) {
+    return shader_prep_all() && renderer_program_store() && !renderer_programs_whole(version_id());
+}
 #define PROGRAM_GROUP 96  // programs that share an entry of the store (progstore.c): a level's are next to each other
 static char *add_programs(char *list) {
-    if (!pair_n || !renderer_program_store()) return list;
+    if (!pair_n) return list;
     size_t n = strlen(list);
     char *out = realloc(list, n + 2 + pair_n * 128);
     if (!out) return list;
@@ -919,13 +930,18 @@ static double ms_now(void) {
 }
 
 // The shipped list built with these caches: its hash and the backend's cache tag (this build, the translator, the GPU
-// and its driver). Written after a whole run; a start that finds another prepares before the game's first frame.
-#define PREP_TAG_FILE "cache/shader_prep.tag"
+// and its driver). Written after a whole run; a start that finds another prepares before the game's first frame. One
+// file per game version: the list holds both releases' records, and a run builds only its own version's.
+static const char *prep_tag_file(void) {
+    static char path[64];
+    const GameVersion *v = game_version();
+    snprintf(path, sizeof path, "cache/shader_prep_%s.tag", v ? v->key : "none");
+    return path;
+}
 static void prep_tag(char *out, size_t n) {
     char cache[900];
     renderer_cache_tag(cache, sizeof cache);
-    snprintf(out, n, "list %016" PRIx64 "%s | %s", shader_code_hash((const uint8_t *)shipped_list, strlen(shipped_list)),
-             shader_prep_all() ? " all" : "", cache);
+    snprintf(out, n, "list %016" PRIx64 " | %s", shader_code_hash((const uint8_t *)shipped_list, strlen(shipped_list)), cache);
 }
 
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
@@ -977,7 +993,8 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     }
     char tag[1024];
     prep_tag(tag, sizeof tag);
-    if (shader_prep_all() && !shader_cache_tag_ok(PREP_TAG_FILE, tag)) list = add_programs(list);
+    bool programs = pair_n && programs_left();
+    if (programs) list = add_programs(list);
     double t_idx = ms_now() - t0;
     if (idx_n_game) {  // (the player's list of other game files - none yet, or an update: only what this game has)
         uint64_t game = idx_game_id();
@@ -1055,7 +1072,8 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     if (!(cancel && *cancel)) {
         renderer_prepare_end();
         if (!getenv("LARECOMP_SHADER_LIST")) {  // (shader_prep_boot: later starts prepare in the background)
-            if (!shader_cache_tag_ok(PREP_TAG_FILE, tag)) shader_cache_tag_write(PREP_TAG_FILE, tag);
+            if (!shader_cache_tag_ok(prep_tag_file(), tag)) shader_cache_tag_write(prep_tag_file(), tag);
+            if (programs) renderer_programs_set_whole(version_id());
         }
     }
     zc_clear();
@@ -1106,7 +1124,7 @@ void shader_prep_boot(const char *romfs) {
     // session waits on a build. Later starts load from the caches, quickly enough to run beside the boot.
     char tag[1024];
     prep_tag(tag, sizeof tag);
-    bool first = !shader_cache_tag_ok(PREP_TAG_FILE, tag);
+    bool first = !shader_cache_tag_ok(prep_tag_file(), tag) || programs_left();
     if ((e && *e) || first) {
         LOG("[shader] preparing before the first frame (%s)\n", e && *e ? "LARECOMP_SHADER_PREP=1" : "first start");
         pthread_t t;

@@ -13,6 +13,9 @@ bool renderer_prepare_begin(void) { return false; }
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vs, const ShaderBlob *fs) { (void)r, (void)vs, (void)fs; return false; }
 bool renderer_dynamic_blend(void) { return false; }
 bool renderer_program_store(void) { return false; }
+bool renderer_programs_whole(uint64_t version) { (void)version; return false; }
+void renderer_programs_set_whole(uint64_t version) { (void)version; }
+const GameVersion *game_version(void) { return NULL; }
 Settings g_settings;
 int renderer_prepare_pending(void) { return 0; }
 void renderer_prepare_end(void) {}
