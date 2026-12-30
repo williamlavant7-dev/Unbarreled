@@ -20,6 +20,7 @@
 #include "../renderer.h"
 #include "../pace.h"
 #include "../shader_prep.h"
+#include "shaders.h"
 #include "../interp.h"
 #include <pthread.h>
 #include <dirent.h>
@@ -357,6 +358,8 @@ static void pipeline_cache_tag(char *out, size_t n) {
     shader_cache_tag(out, n, gpu);
 }
 
+bool renderer_program_store(void) { return true; }
+bool renderer_dynamic_blend(void) { return g_vk.dynb; }  // (shader_prep.h)
 void renderer_cache_tag(char *out, size_t n) { pipeline_cache_tag(out, n); }  // (shader_prep.h)
 
 static void *pipeline_cache_saver(void *a) {  // every 3 minutes, when it grew
@@ -617,6 +620,94 @@ static void log_pipeline_stats(VkPipeline p) {
     }
 }
 
+// ---- pipelines through the store of prepared programs (progstore.c). Where our own binaries are on (pb.on) those are
+// kept instead: one file each, also read only when needed.
+static bool cache_control;  // (pipelineCreationCacheControl)
+static bool pipelines_in_store(void) {
+#ifdef VK_KHR_pipeline_binary
+    if (pb.on) return false;
+#endif
+    // (the vertex layout, which the game files don't say, is part of each pipeline without vids: only the SPIR-V then)
+    return g_vk.vids && !g_shader_stats;
+}
+#define GROUP_MAX 512
+struct VkStoreGroup { VkPipelineCache pc; _Atomic int users, n; uint64_t keys[GROUP_MAX]; };
+VkStoreGroup *vk_store_group(void) {
+    VkStoreGroup *g = calloc(1, sizeof *g);
+    VkPipelineCacheCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    if (pipelines_in_store()) vkCreatePipelineCache(g_vk.dev, &pi, NULL, &g->pc);
+    g->users = 1;
+    return g;
+}
+void vk_store_group_use(VkStoreGroup *g) { g->users++; }
+void vk_store_group_done(VkStoreGroup *g) {
+    if (--g->users) return;
+    size_t n = 0;
+    void *d = NULL;
+    int keys = g->n < GROUP_MAX ? g->n : GROUP_MAX;
+    if (!g->pc) vk_store_put_n(g->keys, keys, "-", 1, false);  // (only that they were built)
+    else if (keys && vkGetPipelineCacheData(g_vk.dev, g->pc, &n, NULL) == VK_SUCCESS && n && (d = malloc(n)) &&
+             vkGetPipelineCacheData(g_vk.dev, g->pc, &n, d) == VK_SUCCESS)
+        vk_store_put_n(g->keys, keys, d, n, false);  // (as it is: packing saves a third, and unpacking takes 50 ms in play)
+    free(d);
+    vkDestroyPipelineCache(g_vk.dev, g->pc, NULL);
+    free(g);
+}
+VkResult vk_store_graphics_pipeline(const VkGraphicsPipelineCreateInfo *ci, VkStoreGroup *g, uint64_t key, VkPipeline *out) {
+    VkResult r = VK_SUCCESS;
+    if (g->pc) r = vkCreateGraphicsPipelines(g_vk.dev, g->pc, 1, ci, NULL, out);
+    else if (g_vk.vids) r = vk_create_graphics_pipeline(ci, out);  // (pb.on)
+    int i = r == VK_SUCCESS ? g->n++ : GROUP_MAX;
+    if (i < GROUP_MAX) g->keys[i] = key;
+    return r;
+}
+
+// The groups the game drew from last, as pipeline caches (about 20 MB each)
+#define GROUPS_LOADED 8
+static struct { int64_t place; VkPipelineCache pc; int users; uint64_t used; } loaded[GROUPS_LOADED];
+static pthread_mutex_t loaded_lock = PTHREAD_MUTEX_INITIALIZER;  // (held while one loads: whoever waits wants the same)
+static int group_load(uint64_t key) {  // (its place in loaded, its users one more; -1: none)
+    int64_t place = vk_store_place(key);
+    if (place < 0) return -1;
+    static uint64_t clock;
+    pthread_mutex_lock(&loaded_lock);
+    int at = -1, old = -1;
+    for (int i = 0; i < GROUPS_LOADED; i++) {
+        if (loaded[i].pc && loaded[i].place == place) at = i;
+        if (!loaded[i].users && (old < 0 || loaded[i].used < loaded[old].used)) old = i;
+    }
+    if (at < 0 && old >= 0) {
+        size_t n = 0;
+        void *d = vk_store_get(key, &n);
+        VkPipelineCacheCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, .initialDataSize = n, .pInitialData = d};
+        VkPipelineCache pc = VK_NULL_HANDLE;
+        if (d && vkCreatePipelineCache(g_vk.dev, &pi, NULL, &pc) == VK_SUCCESS) {
+            vkDestroyPipelineCache(g_vk.dev, loaded[old].pc, NULL);
+            loaded[old].pc = pc, loaded[old].place = place, at = old;
+        }
+        free(d);
+    }
+    if (at >= 0) loaded[at].users++, loaded[at].used = ++clock;
+    pthread_mutex_unlock(&loaded_lock);
+    return at;
+}
+bool vk_stored_graphics_pipeline(const VkGraphicsPipelineCreateInfo *ci, uint64_t key, VkPipeline *out) {
+    if (!pipelines_in_store() || !vk_store_has(key)) return false;
+    int at = group_load(key);
+    if (at < 0) return false;
+    // (only if the data has it: one drawn with other state is compiled with the cache that is kept, g_vk.pcache)
+    VkGraphicsPipelineCreateInfo c = *ci;
+    if (cache_control) c.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, loaded[at].pc, 1, &c, NULL, out);
+    pthread_mutex_lock(&loaded_lock);
+    loaded[at].users--;
+    pthread_mutex_unlock(&loaded_lock);
+    static _Atomic int hit, miss;
+    int a = r == VK_SUCCESS ? ++hit : hit, b = r == VK_SUCCESS ? miss : ++miss;
+    if ((a + b) % 50 == 1) LOG("[vk] program store: %d pipelines from it, %d drawn with other state\n", a, b);
+    return r == VK_SUCCESS;
+}
+
 VkResult vk_create_graphics_pipeline(const VkGraphicsPipelineCreateInfo *ci, VkPipeline *out) {
     if (g_shader_stats) {
         VkGraphicsPipelineCreateInfo c = *ci;
@@ -650,7 +741,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[20];
+    const char *ext[21];
     uint32_t n_ext = 0;
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     g_vk.custom_border = has_ext(ep, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -712,9 +803,11 @@ static void create_device(void) {
     // features the backend relies on (all present on current desktop drivers)
     VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
+    VkPhysicalDeviceVulkan13Features have13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    have12.pNext = &have13;
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT have_placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
-    if (placed_ext) have12.pNext = &have_placed;
+    if (placed_ext) have13.pNext = &have_placed;
 #endif
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT have_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
@@ -735,6 +828,7 @@ static void create_device(void) {
     if (pbin_ext) have_pbin.pNext = &have_m5, have_m5.pNext = have.pNext, have.pNext = &have_pbin;
 #endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+    VkDriverId driver_id = (VkDriverId)0;
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};
@@ -754,6 +848,7 @@ static void create_device(void) {
         if (pbin_ext) pbp.pNext = pr.pNext, pr.pNext = &pbp;
 #endif
         vkGetPhysicalDeviceProperties2(g_vk.phys, &pr);
+        driver_id = drv.driverID;
         // the heap as driver memory (exec.c guest_heap_dmabuf) by default: RADV, and PanVK (Mali-G610, Mesa 27.0-devel,
         // issue #483: an 81-minute run without faults, the Field 15 -> 21 fps, ~85% fewer uploads). PanVK's device name
         // is the GPU's ("Mali-G610 MC4"), hence the driver ID.
@@ -807,7 +902,8 @@ static void create_device(void) {
         LOG("[vk] ASTC %s (%s)\n", g_vk.cpu_astc ? "decoded on the CPU" : "as the driver lists it", ca ? "LARECOMP_VK_CPU_ASTC" : "default for this GPU");
 #ifdef VK_KHR_pipeline_binary
         // our own pipeline binaries (pb_make, #509): by default on AMD's drivers only, whose own cache kept nothing
-        // between launches; LARECOMP_VK_PIPELINE_BINARY=0 / =1 turns them off / on
+        // between launches; LARECOMP_VK_PIPELINE_BINARY=0 / =1 turns them off / on. (Not on
+        // NVIDIA's even with every shader prepared: 2 MB a pipeline there, 0.18 MB as pipeline cache data. progstore.c)
         const char *e = getenv("LARECOMP_VK_PIPELINE_BINARY");
         bool amd = drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY || drv.driverID == VK_DRIVER_ID_AMD_OPEN_SOURCE;
         bool can = pbin_ext && have_pbin.pipelineBinaries && have_m5.maintenance5;
@@ -843,6 +939,16 @@ static void create_device(void) {
                  off ? "LARECOMP_VK_DYN_VERTEX=0" :
                  !vids_ext ? "no VK_EXT_vertex_input_dynamic_state" : "vertexInputDynamicState not supported");
     }
+#ifdef VK_EXT_extended_dynamic_state3
+    {   // blending set per draw (vk.h dynb): by default on NVIDIA's own driver only, the one it was tested on
+        const char *e = getenv("LARECOMP_VK_DYN_BLEND");
+        bool want = e && *e ? atoi(e) != 0 : driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+        if (!(e && *e) && getenv("LARECOMP_RECORD_KEYS")) want = false;  // (recording a list: every blending, for GPUs without it)
+        g_vk.dynb = want && eds3_ext && have_eds3.extendedDynamicState3ColorBlendEnable &&
+                    have_eds3.extendedDynamicState3ColorBlendEquation && have_eds3.extendedDynamicState3ColorWriteMask;
+        if (g_vk.dynb) ext[n_ext++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
+    }
+#endif
 #ifdef VK_EXT_graphics_pipeline_library
     {   // LARECOMP_VK_GPL_PROBE=1: library builds timed after shader preparation (exec.c gpl_probe); nothing else uses it
         const char *e = getenv("LARECOMP_VK_GPL_PROBE");
@@ -876,10 +982,12 @@ static void create_device(void) {
     VkPhysicalDeviceCustomBorderColorFeaturesEXT cbc = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, .customBorderColors = VK_TRUE,
         .customBorderColorWithoutFormat = VK_TRUE, .pNext = g_vk.divisor ? &div : NULL};
+    cache_control = have13.pipelineCreationCacheControl;
     VkPhysicalDeviceVulkan13Features f13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
                                             .dynamicRendering = VK_TRUE, .synchronization2 = VK_TRUE,
                                             .shaderDemoteToHelperInvocation = VK_TRUE, .shaderTerminateInvocation = VK_TRUE,
                                             .maintenance4 = VK_TRUE,
+                                            .pipelineCreationCacheControl = have13.pipelineCreationCacheControl,
                                             .pNext = g_vk.custom_border ? (void *)&cbc : g_vk.divisor ? (void *)&div : NULL};
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             // (as supported: Turnip on an Adreno 643 has no 8-bit storage, and asking for a
@@ -903,6 +1011,13 @@ static void create_device(void) {
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT en_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, .vertexInputDynamicState = VK_TRUE};
     if (g_vk.vids) en_vids.pNext = f.pNext, f.pNext = &en_vids;
+#ifdef VK_EXT_extended_dynamic_state3
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT en_eds3 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+        .extendedDynamicState3ColorBlendEnable = VK_TRUE, .extendedDynamicState3ColorBlendEquation = VK_TRUE,
+        .extendedDynamicState3ColorWriteMask = VK_TRUE};
+    if (g_vk.dynb) en_eds3.pNext = f.pNext, f.pNext = &en_eds3;
+#endif
 #ifdef VK_KHR_pipeline_binary
     VkPhysicalDeviceMaintenance5FeaturesKHR en_m5 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR,
                                                      .maintenance5 = VK_TRUE};
@@ -962,6 +1077,15 @@ static void create_device(void) {
         LOG("[vk] vertex input: %s\n", g_vk.vids ? "dynamic (VK_EXT_vertex_input_dynamic_state)" :
             "in each pipeline (vkCmdSetVertexInputEXT missing)");
     }
+#ifdef VK_EXT_extended_dynamic_state3
+    if (g_vk.dynb) {
+        g_vk.set_blend_enable = (PFN_vkCmdSetColorBlendEnableEXT)vkGetDeviceProcAddr(g_vk.dev, "vkCmdSetColorBlendEnableEXT");
+        g_vk.set_blend_equation = (PFN_vkCmdSetColorBlendEquationEXT)vkGetDeviceProcAddr(g_vk.dev, "vkCmdSetColorBlendEquationEXT");
+        g_vk.set_write_mask = (PFN_vkCmdSetColorWriteMaskEXT)vkGetDeviceProcAddr(g_vk.dev, "vkCmdSetColorWriteMaskEXT");
+        if (!g_vk.set_blend_enable || !g_vk.set_blend_equation || !g_vk.set_write_mask) g_vk.dynb = false;
+    }
+#endif
+    LOG("[vk] blending: %s\n", g_vk.dynb ? "dynamic (VK_EXT_extended_dynamic_state3)" : "in each pipeline");
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .vulkanApiVersion = VK_API_VERSION_1_3,

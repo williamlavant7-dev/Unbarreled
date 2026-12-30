@@ -46,6 +46,8 @@ typedef struct {
     uint8_t topo;            // primitive class: 0 points, 1 lines, 2 triangles
     uint8_t poly_fill;       // filled polygons (0: lines)
     uint32_t local[3];       // compute: local size
+    uint32_t group;          // not 0: built into the store on disk, with others of this number, and let go (Settings >
+                             // Prepare all shaders)
 } ShaderRec;
 
 // The record's text form (one line, no newline) and back
@@ -126,9 +128,16 @@ void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cac
 // A later start's preparation is running beside the game (shader_prep_boot), from indexing the game files to its last
 // build: the Vulkan backend's draws wait longer for their builds then (vulkan/exec.c build_wait)
 bool shader_prep_in_background(void);
+// A first start's preparation is running before the game's first frame (the hang watchdog waits: rqueue.c)
+bool shader_prep_before_first(void);
 void renderer_cache_tag(char *out, size_t n);  // its shader caches' tag (shader_cache_tag), once the GPU device is made
 // A window frame of black and the overlay only (menu_status): the game's thread, before the game's first present
 void renderer_status_frame(void);
+// Blending set per draw, not baked into each pipeline (Vulkan: vk.h dynb)
+bool renderer_dynamic_blend(void);
+bool shader_prep_all(void);  // Settings > Prepare all shaders (or LARECOMP_SHADER_ALL)
+// Programs can be built into a store on disk (ShaderRec.group; Vulkan: progstore.c)
+bool renderer_program_store(void);
 
 // Prepares every record of the shipped list (LARECOMP_SHADER_LIST=<file>: that list instead) from the game files in
 // romfs (the extracted romfs folder), then the player's own list (shader_seen_*). progress(done, total) is called now

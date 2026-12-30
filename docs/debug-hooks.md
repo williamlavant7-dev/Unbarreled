@@ -153,6 +153,8 @@ All of these write to the log (`unbarreled.log` in the Unbarreled folder, or the
 | `LARECOMP_DEBUG_DRAWS` | pass number | With `LARECOMP_DEBUG_FRAME` (Vulkan): save the render target after each draw of that pass (`build/draw_NNN.png`), and each pass's target as it starts (`pass_NNN_begin.png`). The debug frame's draw log also lists vertex attribute formats, index / vertex buffer addresses and (with `LARECOMP_DEBUG_DATA`) vertex constant buffers. |
 | `LARECOMP_DBG_FS` | `<fs code addr hex>:<pc hex>:<reg>` | That fragment shader outputs the register's value after that instruction as grey (`+1000` / `+2000`: its low / high f16; pc `ffffffff`: white). Vulkan needs `LARECOMP_VK_NO_SPIRV_CACHE=1` too. |
 | `LARECOMP_LOG_FSHASH` | 1 | In the debug frame: log each fragment shader's hash (for `LARECOMP_SKIP_FSHASH`). |
+| `LARECOMP_SHADER_ALL` | 0 / 1 | Settings > Prepare all shaders, for a test run. A run closed early goes on from there at the next start. |
+| `LARECOMP_STATUS_SHOT` | file path | Save the "Preparing shaders" window there, about 2 seconds in. |
 | `LARECOMP_SKIP_FSHASH` | `hash,hash,...` (hex) | Drop draws that use these fragment shaders, to find which draw makes what. |
 | `LARECOMP_DUMP_SHADERS` | 1 | Write each program's game shader code to `build/shaders/` (Metal). |
 | `LARECOMP_SAVE_MSL` | 1 | Write translated shaders to `build/msl/` (Metal) or `build/glsl/` (Vulkan), with the source pc as comments. |

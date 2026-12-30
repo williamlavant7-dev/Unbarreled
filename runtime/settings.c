@@ -272,6 +272,7 @@ void settings_load(void) {
             for (int i = 1; i < N_FPS_CORNERS; i++)
                 if (!strcmp(val, corners[i])) g_settings.fps_corner = i;
         }
+        else if (!strcmp(key, "all_shaders")) g_settings.all_shaders = atoi(val) != 0;
         else if (!strcmp(key, "frame_interp")) g_settings.frame_interp = atoi(val) != 0;
         else if (!strcmp(key, "metal_hud")) g_settings.metal_hud = atoi(val) != 0;
         else if (!strcmp(key, "resolution")) {  // (auto: never chosen, the GPU's default)
@@ -498,6 +499,7 @@ void settings_save(void) {
     }
     fprintf(f, "hide_hud = %d\n", s.hide_hud);
     fprintf(f, "blue_letters = %d\n", s.blue_letters);
+    fprintf(f, "all_shaders = %d\n", s.all_shaders);
     fprintf(f, "frame_interp = %d\n", s.frame_interp);
 #ifdef __APPLE__
     fprintf(f, "metal_hud = %d\n", s.metal_hud);

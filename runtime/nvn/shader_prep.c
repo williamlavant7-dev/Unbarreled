@@ -11,6 +11,7 @@
 
 #include "nvn.h"
 #include "shader_prep.h"
+#include "../settings.h"
 
 uint64_t shader_code_hash(const uint8_t *code, size_t n) {  // FNV-1a, 64-bit
     uint64_t h = 0xcbf29ce484222325ull;
@@ -131,6 +132,7 @@ bool shader_rec_parse(const char *line, ShaderRec *r) {
     r->vs = strtoull(v, NULL, 16);
     if (!(v = field(line, "fs"))) return false;
     r->fs = strtoull(v, NULL, 16);
+    if ((v = field(line, "o"))) r->group = (uint32_t)strtoul(v, NULL, 16);  // (add_programs)
     if ((v = field(line, "f"))) r->flags = (uint8_t)strtoul(v, NULL, 16);
     int n = (v = field(line, "a")) ? hex_list(v, r->attrib, 16) : 0;
     if (n < 0) return false;
@@ -327,6 +329,31 @@ static const IdxEnt *idx_find_game(uint64_t h) {  // (in the game files, not onl
     return e && (int)e->file != idx_code_file ? e : NULL;
 }
 
+// The programs of the game files: each fragment shader with the vertex shader stored right after it (idx_unity). All
+// 367 of 1.1.0's programs play sessions recorded are such pairs, of about 4900.
+typedef struct { uint64_t vs, fs; uint16_t local[4]; } IdxPair;  // (fs 0: the compute program vs, of that local size)
+static IdxPair *pair_tab;
+static size_t pair_n, pair_cap;
+static void pair_add(IdxPair p) {
+    if (pair_n == pair_cap) pair_tab = realloc(pair_tab, sizeof *pair_tab * (pair_cap = pair_cap ? pair_cap * 2 : 16384));
+    pair_tab[pair_n++] = p;
+}
+static void pair_unique(void) {  // (the same program in many files: the first one stays, in the files' order)
+    size_t cap = 1024, n = 0;
+    while (cap < pair_n * 2) cap *= 2;
+    uint32_t *seen = calloc(cap, sizeof *seen);  // (its place + 1)
+    if (!seen) return;
+    for (size_t i = 0; i < pair_n; i++) {
+        size_t j = (pair_tab[i].vs * 31 + pair_tab[i].fs) & (cap - 1);
+        while (seen[j] && memcmp(&pair_tab[seen[j] - 1], &pair_tab[i], sizeof *pair_tab)) j = (j + 1) & (cap - 1);
+        if (seen[j]) continue;
+        pair_tab[n++] = pair_tab[i];
+        seen[j] = (uint32_t)n;
+    }
+    free(seen);
+    pair_n = n;
+}
+
 static uint32_t rd32(const uint8_t *d, size_t o) { uint32_t v; memcpy(&v, d + o, 4); return v; }
 static uint64_t rd64(const uint8_t *d, size_t o) { uint64_t v; memcpy(&v, d + o, 8); return v; }
 
@@ -473,6 +500,7 @@ static uint32_t be32(const uint8_t *d) { return (uint32_t)d[0] << 24 | (uint32_t
 // The stages in b[0..n): a decompressed block (z: the block, file offsets) or an object's bytes (base: their file offset)
 static int unity_stages(const uint8_t *b, size_t n, uint32_t file, uint32_t base, const IdxEnt *z) {
     int found = 0;
+    uint64_t fs = 0;  // the last stage's hash if it was a fragment shader
     for (size_t i = 0; i + U_CODE + 4 <= n; i += 4) {
         if (rd32(b, i) != U_CTL_MAGIC) continue;
         uint32_t magic = rd32(b, i + U_CODE);
@@ -481,7 +509,16 @@ static int unity_stages(const uint8_t *b, size_t n, uint32_t file, uint32_t base
         uint32_t coff = rd32(b, i + 0x700), cs = rd32(b, i + 0x6FC);
         if (!coff || coff > room || cs > room - coff) continue;
         uint32_t len = coff + cs;
-        idx_add((IdxEnt){shader_code_hash(b + c, len), file, z ? (uint32_t)c : base + (uint32_t)c, len, coff, cs,
+        uint64_t hash = shader_code_hash(b + c, len);
+        uint32_t stage = magic == 0x12345678 && c + 0x34 <= n ? rd32(b, c + 0x30) >> 10 & 15 : 0;  // (1 vertex, 5 fragment)
+        if (stage == 1 && fs) pair_add((IdxPair){hash, fs, {0}});
+        if (magic == 0x12345679) {  // (compute: its local size is in the control section, as compute_program reads it)
+            uint32_t l[3] = {rd32(b, i + 0x748), rd32(b, i + 0x74C), rd32(b, i + 0x750)};
+            if (l[0] - 1 < 4096 && l[1] - 1 < 4096 && l[2] - 1 < 4096)
+                pair_add((IdxPair){hash, 0, {(uint16_t)l[0], (uint16_t)l[1], (uint16_t)l[2]}});
+        }
+        fs = stage == 5 ? hash : 0;
+        idx_add((IdxEnt){hash, file, z ? (uint32_t)c : base + (uint32_t)c, len, coff, cs,
                          z ? z->zoff : 0, z ? z->zsize : 0, z ? z->zdec : 0});
         found++;
     }
@@ -619,7 +656,7 @@ static void idx_unity(const char *romfs) {
 // exefs/main has the name, size and time it had when the index was built (idx_key). Paths are kept relative to romfs/.
 // Not kept when the main module held shaders (LAS: idx_nso keeps those in memory, not in a file).
 #define IDX_CACHE_FILE "cache/shader_index.bin"
-#define IDX_CACHE_MAGIC 0x31584449u  // "IDX1"
+#define IDX_CACHE_MAGIC 0x34584449u  // "IDX4"
 
 static void idx_key_add(uint64_t *k, const char *name, const struct stat *sb) {
     char line[1400];
@@ -651,10 +688,11 @@ static uint64_t idx_key(const char *romfs) {
     return k;
 }
 
-// magic, entry size, key, file count, entry count; the files' paths below romfs/ (u16 length, bytes); the entries;
+// magic, entry size, key, file count, entry count; the files' paths below romfs/ (u16 length, bytes); the entries; the
+// programs (IdxPair, up to the end);
 // a hash of all of it
 static void idx_cache_save(const char *romfs, uint64_t key) {
-    size_t rl = strlen(romfs), n = 24 + idx_n * sizeof(IdxEnt) + 8;
+    size_t rl = strlen(romfs), n = 24 + idx_n * sizeof(IdxEnt) + pair_n * sizeof(IdxPair) + 8;
     for (int i = 0; i < idx_nfiles; i++) {
         const char *p = idx_files[i].path;
         if (!p || strncmp(p, romfs, rl) || strlen(p + rl) > 0xFFFF) return;
@@ -671,6 +709,7 @@ static void idx_cache_save(const char *romfs, uint64_t key) {
     }
     for (size_t i = 0; i < idx_cap; i++)
         if (idx_tab[i].hash) memcpy(w, &idx_tab[i], sizeof(IdxEnt)), w += sizeof(IdxEnt);
+    if (pair_n) memcpy(w, pair_tab, pair_n * sizeof(IdxPair)), w += pair_n * sizeof(IdxPair);
     uint64_t sum = shader_code_hash(b, (size_t)(w - b));
     memcpy(w, &sum, 8), w += 8;
     shader_cache_write(IDX_CACHE_FILE, b, (size_t)(w - b));
@@ -695,7 +734,7 @@ static bool idx_cache_load(const char *romfs, uint64_t key) {
         ok = o + 2 <= end && o + 2 + (b[o] | b[o + 1] << 8) <= end;
         if (ok) o += 2 + (b[o] | b[o + 1] << 8);
     }
-    ok = ok && end - o == nent * sizeof(IdxEnt);
+    ok = ok && end - o >= nent * sizeof(IdxEnt) && (end - o - nent * sizeof(IdxEnt)) % sizeof(IdxPair) == 0;
     for (size_t i = 0; ok && i < nent; i++) ok = rd32(b, o + i * sizeof(IdxEnt) + 8) < nfiles;  // (IdxEnt.file)
     if (ok) {
         idx_files = realloc(idx_files, sizeof *idx_files * (nfiles + 1));
@@ -711,6 +750,11 @@ static bool idx_cache_load(const char *romfs, uint64_t key) {
             IdxEnt e;
             memcpy(&e, b + o + i * sizeof e, sizeof e);
             idx_add(e);
+        }
+        for (o += nent * sizeof(IdxEnt); o < end; o += sizeof(IdxPair)) {
+            IdxPair p;
+            memcpy(&p, b + o, sizeof p);
+            pair_add(p);
         }
     }
     free(b);
@@ -839,6 +883,35 @@ static uint64_t idx_game_id(void) {
     return g ? g : 1;
 }
 
+// Settings > Prepare all shaders: every program of the game files, after the list's own records, once per set of caches
+// (prep_tag). They only go into a store on disk (ShaderRec.group, vulkan/progstore.c): kept loaded, the 4900 of
+// 1.1.0 took 5 GB of memory, while the game gets one back within its wait for a build (exec.c build_wait). The files
+// don't say how each is drawn, so each gets the state most are: the scene's formats, no alpha to coverage. With the vertex layout
+// set per draw (vk.h vids) that is the pipeline the game asks for (none of the game's vertex attributes is an integer, the only
+// thing about them a shader's translation depends on); blending also has to be set per draw for it to be, else the
+// game's own build still finds the program ready and only makes the pipeline.
+bool shader_prep_all(void) {
+    const char *e = getenv("LARECOMP_SHADER_ALL");
+    return e && *e ? atoi(e) != 0 : g_settings.all_shaders;
+}
+#define PROGRAM_GROUP 96  // programs that share an entry of the store (progstore.c): a level's are next to each other
+static char *add_programs(char *list) {
+    if (!pair_n || !renderer_program_store()) return list;
+    size_t n = strlen(list);
+    char *out = realloc(list, n + 2 + pair_n * 128);
+    if (!out) return list;
+    if (n && out[n - 1] != '\n') out[n++] = '\n';
+    for (size_t i = 0; i < pair_n; i++)  // (compute programs too: few, and kept in the usual caches)
+        if (!pair_tab[i].fs)
+            n += (size_t)sprintf(out + n, "C cs=%016" PRIx64 " l=%u,%u,%u\n", pair_tab[i].vs, pair_tab[i].local[0],
+                                 pair_tab[i].local[1], pair_tab[i].local[2]);
+    for (size_t i = 0; i < pair_n; i++) if (pair_tab[i].fs)
+        n += (size_t)sprintf(out + n, "G vs=%016" PRIx64 " fs=%016" PRIx64 " f=0 a= s= c=3f d=35 n=1 m=f b=0 B= k=0 t=2 p=1 o=%x\n",
+                             pair_tab[i].vs, pair_tab[i].fs, (unsigned)(i / PROGRAM_GROUP) + 1);
+    out[n] = 0;
+    return out;
+}
+
 static double ms_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -851,7 +924,8 @@ static double ms_now(void) {
 static void prep_tag(char *out, size_t n) {
     char cache[900];
     renderer_cache_tag(cache, sizeof cache);
-    snprintf(out, n, "list %016" PRIx64 " | %s", shader_code_hash((const uint8_t *)shipped_list, strlen(shipped_list)), cache);
+    snprintf(out, n, "list %016" PRIx64 "%s | %s", shader_code_hash((const uint8_t *)shipped_list, strlen(shipped_list)),
+             shader_prep_all() ? " all" : "", cache);
 }
 
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
@@ -895,11 +969,15 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
             char main_nso[1100];  // (<game files>/exefs/main, next to romfs/)
             snprintf(main_nso, sizeof main_nso, "%s/../exefs/main", romfs);
             idx_nso(main_nso);
+            pair_unique();
             if (idx_n) idx_cache_save(romfs, key);
         }
         idx_n_game = idx_n;
         if (shader_seen_on()) idx_code(SHADER_CODE_FILE);
     }
+    char tag[1024];
+    prep_tag(tag, sizeof tag);
+    if (shader_prep_all() && !shader_cache_tag_ok(PREP_TAG_FILE, tag)) list = add_programs(list);
     double t_idx = ms_now() - t0;
     if (idx_n_game) {  // (the player's list of other game files - none yet, or an update: only what this game has)
         uint64_t game = idx_game_id();
@@ -955,6 +1033,10 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     for (int i = 0; i < nwork && !(cancel && *cancel); i++) {
         ShaderRec r;
         shader_rec_parse(work[i], &r);
+        while (r.group && renderer_prepare_pending() > 64 && !(cancel && *cancel)) {  // (their code waits in memory)
+            struct timespec ts = {0, 2000000};
+            nanosleep(&ts, NULL);
+        }
         const IdxEnt *ev = idx_find(r.vs), *ef = r.kind == 'G' ? idx_find(r.fs) : NULL;
         ShaderBlob bv = {0}, bf = {0};
         uint8_t *dv = blob_read(ev, &bv, files), *df = ef ? blob_read(ef, &bf, files) : NULL;
@@ -973,8 +1055,6 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     if (!(cancel && *cancel)) {
         renderer_prepare_end();
         if (!getenv("LARECOMP_SHADER_LIST")) {  // (shader_prep_boot: later starts prepare in the background)
-            char tag[1024];
-            prep_tag(tag, sizeof tag);
             if (!shader_cache_tag_ok(PREP_TAG_FILE, tag)) shader_cache_tag_write(PREP_TAG_FILE, tag);
         }
     }
@@ -1009,6 +1089,7 @@ static void *prep_boot_thread(void *arg) {
 void menu_status(int done, int total);  // runtime/ui/menu.h
 static _Atomic int boot_done, boot_total;
 static _Atomic bool boot_running;
+bool shader_prep_before_first(void) { return boot_running; }
 static void boot_progress(int done, int total) { boot_done = done, boot_total = total; }
 static void *prep_first_thread(void *arg) {
     shader_prep_run(arg, boot_progress, NULL);

@@ -1228,11 +1228,11 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         uint32_t addr = (uint32_t)bits(w, 20, 10);
         int ia = (int)bits(w, 8, 8);
         if (ia != RZ) { fail(c, "indexed ld a[]"); }
-        for (int i = 0; i < n; i++) attr_load(c, d + i, addr + 4 * i, NULL);
+        for (int i = 0; i < n; i++) attr_load(c, d == RZ ? RZ : d + i, addr + 4 * i, NULL);
     } else if (OPM(0xeff0000000000000ull, 0xfff8000000000000ull)) {  // ST attribute
         int n = 1 + (int)bits(w, 47, 2);
         uint32_t addr = (uint32_t)bits(w, 20, 10);
-        for (int i = 0; i < n; i++) attr_store(c, d + i, addr + 4 * i);
+        for (int i = 0; i < n; i++) attr_store(c, d == RZ ? RZ : d + i, addr + 4 * i);
     } else if (OPM(0xef90000000000000ull, 0xfff8000000000000ull)) {  // LD c[idx][reg + imm]
         int idx = (int)bits(w, 36, 5);
         int64_t off = (int64_t)bits(w, 20, 16);  // unsigned (Ryujinx InstLdc.CbufOffset)

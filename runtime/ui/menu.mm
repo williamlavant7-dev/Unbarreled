@@ -55,6 +55,7 @@ extern "C" bool cheats_draw(float scale, bool in_game);  // cheats.mm
 #ifndef __APPLE__
 extern "C" int vk_hdr_status(void);  // nvn/vulkan/device.c (the Video tab's HDR rows)
 extern "C" void vk_hdr_display_levels(int *paper, int *peak);
+extern "C" bool renderer_program_store(void);  // nvn/shader_prep.h
 #endif
 void touch_tab_draw(float scale);     // controls_ui.mm (touch screens)
 bool controls_ui_took_back(void);
@@ -1052,6 +1053,11 @@ static void tab_display(void) {
                "The shadows that objects and characters cast. 2x to 4x draw them at that many times the Switch's "
                "resolution, so their edges are sharper. Higher uses more graphics memory. 0.5x is faster with blockier "
                "edges. Off removes them.");
+
+    if (renderer_program_store())
+        opt_toggle("Prepare all shaders", &g_settings.all_shaders, false,
+               "Builds every shader in the game before it starts, for less stutter while playing. The next start takes "
+               "several minutes and uses about 1 GB of disk space. Changes apply the next time you start the game.");
 
     if (FRAME_GENERATION_SHOWN) {  // (hidden for now: settings.h)
         opt_section("Experimental");  // (user 2026-11-12)

@@ -1010,8 +1010,10 @@ static void *worker(void *a) {
 // process, and the boot's frames take 50-350 ms anyway (loading). With 10 ms, starts with the game files out of
 // Windows' cache (after a reboot: indexing them took ~0.95 s, so preparation was still building when the boot drew)
 // skipped the loading icon for a frame or two (7 of 14 such starts on an RTX 3060), and 1.0.0's first draws once in 4.
+// The same for a program in the store of prepared programs (stored: progstore.c): it takes a few milliseconds, but a
+// level's first frame can ask for 50 at once.
 uint64_t renderer_present_count(void);
-static bool build_wait(_Atomic int *state) {
+static bool build_wait(_Atomic int *state, bool stored) {
     static int64_t budget = -1;
     if (budget < 0) {
         const char *e = getenv("LARECOMP_VK_BUILD_WAIT_MS");
@@ -1021,7 +1023,7 @@ static bool build_wait(_Atomic int *state) {
     static int64_t spent;
     uint64_t f = renderer_present_count();
     if (f != frame) frame = f, spent = 0;
-    int64_t limit = budget > 0 && budget < 100000000 && shader_prep_in_background() ? 100000000 : budget;
+    int64_t limit = budget > 0 && budget < 100000000 && (stored || shader_prep_in_background()) ? 100000000 : budget;
     uint64_t t0 = plat_now_ns();
     while (atomic_load(state) == 0 && spent + (int64_t)(plat_now_ns() - t0) < limit)
         plat_sleep_until_ns(plat_now_ns() + 100000);  // (0.1 ms steps)
@@ -1522,6 +1524,13 @@ typedef struct {
     uint32_t stride[17], divisor[17];  // divisor 0: per vertex; else per instance
 } VtxLayout;
 
+// A draw's blending and colour write masks, one per attachment. As the vertex layout: in the PipeKey, or with dynamic
+// blending (g_vk.dynb) left out of it and set by draw_ (set_blend) when it changes.
+typedef struct {
+    uint8_t blend[8][8], on;
+    uint32_t write_mask[8], n;
+} BlendSet;
+
 // Redundant-state filter: what draw() last set in the current command buffer, so unchanged pipeline binds, dynamic
 // state and vertex / index buffer binds are not recorded again (a draw used to issue ~20 vkCmd* calls; most repeat the
 // previous draw's). Forgotten (ss_forget) whenever something else may have recorded state: a new command buffer, a new
@@ -1532,7 +1541,7 @@ typedef struct {
 // LARECOMP_VK_STATE_FILTER=0: every draw sets everything, as before.
 enum { SS_PIPE = 1 << 0, SS_DT = 1 << 1, SS_DW = 1 << 2, SS_DOP = 1 << 3, SS_STEN = 1 << 4, SS_SFACE0 = 1 << 5, SS_SFACE1 = 1 << 6,
        SS_BC = 1 << 7, SS_CULL = 1 << 8, SS_FF = 1 << 9, SS_TOPO = 1 << 10, SS_PRE = 1 << 11, SS_DBE = 1 << 12, SS_DB = 1 << 13,
-       SS_VP = 1 << 14, SS_SC = 1 << 15, SS_IB = 1 << 16, SS_VI = 1 << 17 };
+       SS_VP = 1 << 14, SS_SC = 1 << 15, SS_IB = 1 << 16, SS_VI = 1 << 17, SS_BL = 1 << 18 };
 static struct {
     uint32_t known;  // SS_* bits: the value below is what the command buffer has
     uint32_t vb_known;  // per vertex binding
@@ -1549,6 +1558,7 @@ static struct {
     VkBuffer ib; VkDeviceSize io; VkIndexType it;
     VkBuffer vb[17]; VkDeviceSize vo[17];
     VtxLayout vi;  // (dynamic vertex input)
+    BlendSet bl;   // (dynamic blending)
 } ss;
 static int ss_on = -1;
 static void ss_forget(void) { ss.known = 0; ss.vb_known = 0; }
@@ -2003,8 +2013,10 @@ typedef struct {
     int nbinds;
     VkDescriptorSetLayout set_layout[3];  // [2] (compute: [1]): the heap chunk set (gmem_chunk_layout)
     VkPipelineLayout layout;
+    bool stored;                // it is there
     bool vs_uses_vid;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
+    uint64_t store_key;         // its pipeline in the store of prepared programs (progstore.c)
     uint64_t prep_vh, prep_fh;  // (prepared programs: their code hashes, for LARECOMP_PREP_CHECK)
     uint64_t fs_rt_hash;        // (LARECOMP_VK_SHADER_STATS: the fragment hash the GPU profile shows)
     ShaderFp fp[2];             // (stale-program detector, shader_prep.h; compute: [0]; touched by the replay only)
@@ -2201,6 +2213,7 @@ typedef struct { uint64_t key; void *obj; } PrepEnt;
 static PrepEnt *prep_progs, *prep_pipes, *prep_cs;  // program / pipeline / compute content key -> Prog / Pipe / CsProg
 static size_t prep_progs_cap, prep_pipes_cap, prep_cs_cap, prep_progs_n, prep_pipes_n, prep_cs_n;
 static _Atomic int prep_pending;
+#define STORE_PIPE 0x5049504550495045ull  // (a program's pipeline in the store, beside its SPIR-V's source hashes)
 
 static void *prep_get(PrepEnt *t, size_t cap, uint64_t key) {
     if (!cap) return NULL;
@@ -2302,6 +2315,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
         prog_fp_check(prog_tab[slot].prog, np);
         return prog_tab[slot].prog;
     }
+    uint64_t store_key = 0;
     {   // prepared before the game (the same code and keys)
         uint64_t vh = shader_stage_hash(&np->stages[0]), fh = shader_stage_hash(&np->stages[1]);
         uint64_t ck = prog_content_key(vh, fh, vkey, fkey);
@@ -2313,6 +2327,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
             return pp;
         }
         shader_first_visit("program", vh, fh, ck);
+        if (vh && fh) store_key = ck ^ STORE_PIPE;
     }
     Prog *p = calloc(1, sizeof *p);
     prog_fp_check(p, np);  // (takes the fingerprint)
@@ -2325,6 +2340,8 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     }
     p->vkey = *vkey;
     p->fkey = *fkey;
+    p->store_key = store_key;
+    p->stored = store_key && vk_store_has(store_key);
     run_job(translate_program, p);
     return p;
 }
@@ -2537,6 +2554,7 @@ struct PipeMemo {
     uint8_t blend[8][8], blend_on, a2c, cls, poly_fill;
     Pipe *pp;
     VtxLayout vl;  // the layout pipe_key_fill made from these inputs (dynamic vertex input leaves it out of pp's key)
+    BlendSet bl;   // and the blending (dynamic blending: the same)
 };
 #define PIPE_TAB 8192
 static struct { uint64_t key; Pipe *pipe; } pipe_tab[PIPE_TAB];
@@ -2574,7 +2592,7 @@ typedef struct {
 
 // vl (optional): the vertex layout, also when the key leaves it out (dynamic vertex input)
 static void pipe_key_fill(PipeKey *k, Prog *pr, const PipeIn *in, const VkFormat color[8], uint32_t ncolor, VkFormat depth,
-                          VkFormat stencil, uint32_t samples, VtxLayout *vl) {
+                          VkFormat stencil, uint32_t samples, VtxLayout *vl, BlendSet *bl) {
     memset(k, 0, sizeof *k);
     k->prog = pr;
     k->ncolor = ncolor;
@@ -2627,6 +2645,18 @@ static void pipe_key_fill(PipeKey *k, Prog *pr, const PipeIn *in, const VkFormat
             memcpy(k->blend[i], in->blend[i], 8);
         }
     }
+    if (bl) {
+        memset(bl, 0, sizeof *bl);
+        memcpy(bl->blend, k->blend, sizeof bl->blend);
+        memcpy(bl->write_mask, k->write_mask, sizeof bl->write_mask);
+        bl->on = k->blend_on;
+        bl->n = k->ncolor < 8 ? k->ncolor : 8;
+    }
+    if (g_vk.dynb) {
+        memset(k->blend, 0, sizeof k->blend);
+        memset(k->write_mask, 0, sizeof k->write_mask);
+        k->blend_on = 0;
+    }
     k->a2c = in->a2c;
     k->topo_class = in->topo_class;
     k->poly_fill = in->poly_fill;
@@ -2647,7 +2677,7 @@ typedef struct {
     VkPipelineDepthStencilStateCreateInfo ds;
     VkPipelineColorBlendAttachmentState cba[8];
     VkPipelineColorBlendStateCreateInfo cb;
-    VkDynamicState dyn[NDYN + 1];  // (+ the vertex layout with dynamic vertex input: draw_ sets it)
+    VkDynamicState dyn[NDYN + 4];  // (+ the vertex layout and the blending when dynamic: draw_ sets them)
     VkPipelineDynamicStateCreateInfo dy;
     VkPipelineRenderingCreateInfo ri;
     VkGraphicsPipelineCreateInfo pi;
@@ -2706,9 +2736,17 @@ static void pipe_ci_fill(PipeCI *c, const PipeKey *k) {
     c->cb = (VkPipelineColorBlendStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
                                                   .attachmentCount = k->ncolor, .pAttachments = c->cba};
     memcpy(c->dyn, DYN, sizeof DYN);
-    if (g_vk.vids) c->dyn[NDYN] = VK_DYNAMIC_STATE_VERTEX_INPUT_EXT;
+    uint32_t ndyn = NDYN;
+    if (g_vk.vids) c->dyn[ndyn++] = VK_DYNAMIC_STATE_VERTEX_INPUT_EXT;
+#ifdef VK_EXT_extended_dynamic_state3
+    if (g_vk.dynb && k->ncolor) {  // (a depth-only pipeline has nothing to blend)
+        c->dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT;
+        c->dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
+        c->dyn[ndyn++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
+    }
+#endif
     c->dy = (VkPipelineDynamicStateCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-                                               .dynamicStateCount = NDYN + g_vk.vids, .pDynamicStates = c->dyn};
+                                               .dynamicStateCount = ndyn, .pDynamicStates = c->dyn};
     c->ri = (VkPipelineRenderingCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = k->ncolor,
                                             .pColorAttachmentFormats = k->color, .depthAttachmentFormat = k->depth,
                                             .stencilAttachmentFormat = k->stencil};
@@ -2736,7 +2774,10 @@ static void build_pipeline(void *arg) {
         snprintf(g_stats_label, sizeof g_stats_label, "vs %llx fs %llx fsh %016llx", (unsigned long long)k->prog->code[0],
                  (unsigned long long)fa, (unsigned long long)fh);
     }
-    VkResult r = vk_create_graphics_pipeline(&c.pi, &pp->pipe);
+    VkResult r = VK_SUCCESS;
+    if (vk_to_store) r = vk_store_graphics_pipeline(&c.pi, vk_to_store, k->prog->store_key, &pp->pipe);  // (prep_fill)
+    else if (!k->prog->store_key || !vk_stored_graphics_pipeline(&c.pi, k->prog->store_key, &pp->pipe))
+        r = vk_create_graphics_pipeline(&c.pi, &pp->pipe);
     SLOW_FEEDBACK_HIT();
     build_end(bs);
     if (r != VK_SUCCESS) {
@@ -2765,6 +2806,27 @@ static void set_vertex_input(VkCommandBuffer cb, const VtxLayout *l) {
             .divisor = inst ? l->divisor[s] : 1};
     }
     rec_CmdSetVertexInputEXT(cb, nb, vb, na, va);
+}
+
+// Dynamic blending (g_vk.dynb): the draw's blending and write masks, as pipe_ci_fill would bake them in
+static void set_blend(VkCommandBuffer cb, const BlendSet *l) {
+#ifdef VK_EXT_extended_dynamic_state3
+    VkBool32 on[8];
+    VkColorBlendEquationEXT eq[8];
+    VkColorComponentFlags mask[8];
+    for (uint32_t i = 0; i < l->n; i++) {
+        const uint8_t *b = l->blend[i];
+        on[i] = (l->on >> i) & 1;
+        mask[i] = l->write_mask[i];
+        eq[i] = on[i] ? (VkColorBlendEquationEXT){blend_factor(b[1]), blend_factor(b[2]), blend_op(b[5]),
+                                                  blend_factor(b[3]), blend_factor(b[4]), blend_op(b[6])}
+                      : (VkColorBlendEquationEXT){VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
+                                                  VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD};
+    }
+    rec_CmdSetBlendState(cb, l->n, on, eq, mask);
+#else
+    (void)cb, (void)l;
+#endif
 }
 
 // ================================================================== feedback snapshots (renderer.m resolve_feedback)
@@ -6489,7 +6551,10 @@ bool renderer_prepare_begin(void) { return g_vk.dev != VK_NULL_HANDLE; }
 int renderer_prepare_pending(void) { return prep_pending; }
 static void gpl_probe(void);
 static void gpl_probe_note(Pipe *pp);
+static VkStoreGroup *fill_group;  // (the preparing thread) the one being filled, and its number
+static uint32_t fill_group_no;
 void renderer_prepare_end(void) {
+    if (fill_group) vk_store_group_done(fill_group), fill_group = NULL, fill_group_no = 0;
     vk_pipeline_cache_save();  // (otherwise only kept at exit)
     static bool logged;        // (the counts: once per process, the background preparation runs once)
     if (!logged) {
@@ -6503,14 +6568,8 @@ void renderer_prepare_end(void) {
     }
 }
 
-typedef struct { Pipe *pp; ShaderRec r; } PrepPipe;
-static void prep_pipeline(void *arg) {
-    PrepPipe *a = arg;
-    Prog *pr = a->pp->k.prog;
-    // its program's compile was queued before (the low queue is first in, first out): a worker has it, wait for it
-    while (atomic_load(&pr->state) == 0) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
-    if (atomic_load(&pr->state) != 1) { atomic_store(&a->pp->state, 2); free(a); return; }
-    const ShaderRec *r = &a->r;
+// The key the draw path makes for this record's state
+static void prep_pipe_key(PipeKey *k, Prog *pr, const ShaderRec *r) {
     // the pass's attachment formats as begin_pass makes them for these targets
     VkFormat color[8] = {0}, depth = VK_FORMAT_UNDEFINED, stencil = VK_FORMAT_UNDEFINED;
     uint32_t ncolor = r->ncolor;
@@ -6528,7 +6587,17 @@ static void prep_pipeline(void *arg) {
     }
     const PipeIn in = {r->attrib, r->nattrib, r->stream, r->nstream, r->color, r->channel_mask, r->blend_on, r->blend,
                        r->a2c, r->topo, r->poly_fill};
-    pipe_key_fill(&a->pp->k, pr, &in, color, ncolor, depth, stencil, r->samples ? r->samples : 1, NULL);
+    pipe_key_fill(k, pr, &in, color, ncolor, depth, stencil, r->samples ? r->samples : 1, NULL, NULL);
+}
+
+typedef struct { Pipe *pp; ShaderRec r; } PrepPipe;
+static void prep_pipeline(void *arg) {
+    PrepPipe *a = arg;
+    Prog *pr = a->pp->k.prog;
+    // its program's compile was queued before (the low queue is first in, first out): a worker has it, wait for it
+    while (atomic_load(&pr->state) == 0) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
+    if (atomic_load(&pr->state) != 1) { atomic_store(&a->pp->state, 2); free(a); return; }
+    prep_pipe_key(&a->pp->k, pr, &a->r);
     uint64_t ph = hash_words(0xcbf29ce484222325ull, &a->pp->k, sizeof a->pp->k);
     if (!ph) ph = 1;
     // Another record makes the same pipeline (with dynamic vertex input: every record differing only in its vertex
@@ -6541,6 +6610,35 @@ static void prep_pipeline(void *arg) {
     if (dup) { atomic_fetch_add(&prep_pipe_dups, 1); free(a->pp); free(a); return; }
     build_pipeline(a->pp);
     if (g_vk.gpl_probe) gpl_probe_note(a->pp);
+    free(a);
+}
+
+// A program and its pipeline built into the store (progstore.c) and let go: ShaderRec.group
+typedef struct { Prog p; Pipe pp; ShaderRec r; uint8_t *code[2]; VkStoreGroup *group; } PrepFill;
+static void prep_fill(void *arg) {
+    PrepFill *a = arg;
+    Prog *p = &a->p;
+    bool ok = translate_program_now(p);
+    p->code[0] = p->code[1] = 0;
+    free(a->code[0]);
+    free(a->code[1]);
+    if (ok) {
+        vk_to_store = a->group;
+        compile_program(p);
+        if (atomic_load(&p->state) == 1) {
+            prep_pipe_key(&a->pp.k, p, &a->r);
+            build_pipeline(&a->pp);
+            vkDestroyPipeline(g_vk.dev, a->pp.pipe, NULL);
+        }
+        vk_to_store = NULL;
+        vkDestroyPipelineLayout(g_vk.dev, p->layout, NULL);  // (the set layouts are shared: vk_set_layout)
+        vkDestroyShaderModule(g_vk.dev, p->vs, NULL);
+        vkDestroyShaderModule(g_vk.dev, p->fs, NULL);
+        vkDestroyShaderModule(g_vk.dev, p->fs_late, NULL);
+    }
+    maxwell_free(p->vi);
+    maxwell_free(p->fi);
+    vk_store_group_done(a->group);
     free(a);
 }
 
@@ -6566,6 +6664,29 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
     for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
     uint64_t ck = prog_content_key(r->vs, r->fs, &vkey, &fkey);
     Prog *p = PREP_GET(prep_progs, ck);
+    if (r->group) {
+        if (r->group != fill_group_no) {
+            if (fill_group) vk_store_group_done(fill_group);
+            fill_group = vk_store_group(), fill_group_no = r->group;
+        }
+        if (p || vk_store_has(ck ^ STORE_PIPE)) return true;  // (the list's, or a run cut short got to it)
+        PrepFill *a = calloc(1, sizeof *a);
+        const ShaderBlob *b[2] = {vsb, fsb};
+        for (int i = 0; i < 2; i++) {
+            a->code[i] = calloc(1, (size_t)b[i]->size + 0x100);  // (padded as blob_read)
+            memcpy(a->code[i], b[i]->code, b[i]->size);
+            a->p.code[i] = (uintptr_t)a->code[i];
+            a->p.cmax[i] = b[i]->const_offset ? b[i]->const_offset : 0x10000;
+            a->p.csize[i] = b[i]->const_size;
+        }
+        a->p.vkey = vkey, a->p.fkey = fkey;
+        a->p.store_key = ck ^ STORE_PIPE;
+        a->p.prep_vh = r->vs, a->p.prep_fh = r->fs;
+        a->r = *r;
+        vk_store_group_use(a->group = fill_group);
+        prep_job(prep_fill, a);
+        return true;
+    }
     if (!p) {
         p = calloc(1, sizeof *p);
         p->code[0] = (uintptr_t)vsb->code;
@@ -6575,6 +6696,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         p->csize[0] = vsb->const_size, p->csize[1] = fsb->const_size;
         p->vkey = vkey;
         p->fkey = fkey;
+        p->store_key = ck ^ STORE_PIPE;  // (one the player's own list has may be there)
         p->prep_vh = r->vs, p->prep_fh = r->fs;
         p->fs_rt_hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(p->code[1] + 0x30), 0x200);
         bool ok = translate_program_now(p);
@@ -7262,7 +7384,7 @@ static void draw_(CmdRec *r, bool indexed) {
     for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
     Prog *pr = get_program(st.program, &vkey, &fkey);
-    if (pr && atomic_load(&pr->state) == 0) build_wait(&pr->state);
+    if (pr && atomic_load(&pr->state) == 0) build_wait(&pr->state, pr->stored);
     if (!pr || atomic_load(&pr->state) != 1) { SKIP(!pr ? SK_NO_STAGES : atomic_load(&pr->state) == 2 ? SK_PROG_FAILED : SK_PROG_BUILDING); return; }
     g_mirror_w = 0;
     extern float renderer_ao_blur_scale(NvnTexture *t);
@@ -7393,6 +7515,7 @@ static void draw_(CmdRec *r, bool indexed) {
     prof_key_draws++;
     PipeKey k;
     VtxLayout vl;  // the draw's vertex layout (on a memo hit: the memo's, made from the same inputs)
+    BlendSet bl;   // and its blending
     Pipe *pp;
     if (pm && pm->pp && pm->gen == key_gen && pm->ncolor == pass_ncolor && pm->samples == pass_samples && pm->depth == pass_depth &&
         pm->stencil == pass_stencil && pm->nattrib == st.nattrib && pm->nstream == st.nstream && pm->channel_mask == in.channel_mask &&
@@ -7403,8 +7526,9 @@ static void draw_(CmdRec *r, bool indexed) {
         prof_pipe_memo++;
         pp = pm->pp;
         vl = pm->vl;  // (the key leaves the layout out with dynamic vertex input: kept with the memo)
+        bl = pm->bl;
     } else {
-        pipe_key_fill(&k, pr, &in, pass_color, pass_ncolor, pass_depth, pass_stencil, pass_samples, &vl);
+        pipe_key_fill(&k, pr, &in, pass_color, pass_ncolor, pass_depth, pass_stencil, pass_samples, &vl, &bl);
         uint64_t ph = hash_words(0xcbf29ce484222325ull, &k, sizeof k);
         if (!ph) ph = 1;
         uint32_t pslot = (uint32_t)(ph ^ (ph >> 29)) & (PIPE_TAB - 1);
@@ -7444,18 +7568,20 @@ static void draw_(CmdRec *r, bool indexed) {
             memcpy(pm->blend, st.blend, sizeof pm->blend);
             pm->pp = pp;
             pm->vl = vl;
+            pm->bl = bl;
         }
     }
     {   // a pipeline still building: the draw is skipped (as on Metal), unless the recorder waits for it at the bind
         // (LARECOMP_VK_RECORDER_WAIT_PIPES=1, record.c: pipe_resolve); one that failed is always skipped
         int ps = atomic_load(&pp->state);
         if (ps == 2) { SKIP(SK_PIPE_FAILED); return; }
-        if (ps == 0 && !rec_wait_pipes()) ps = build_wait(&pp->state) ? 1 : ps;
+        if (ps == 0 && !rec_wait_pipes()) ps = build_wait(&pp->state, pr->stored && g_vk.vids && g_vk.dynb) ? 1 : ps;
         if (ps != 1 && !rec_wait_pipes()) { SKIP(SK_PIPE_BUILDING); return; }
     }
     ss_enabled();
     if (ss_need(SS_PIPE, ss.pipe == pp)) { ss.pipe = pp; rec_CmdBindPipelineObj(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pp); }
     if (g_vk.vids && ss_need(SS_VI, !memcmp(&ss.vi, &vl, sizeof vl))) { ss.vi = vl; set_vertex_input(cb, &vl); }
+    if (g_vk.dynb && bl.n && ss_need(SS_BL, !memcmp(&ss.bl, &bl, sizeof bl))) { ss.bl = bl; set_blend(cb, &bl); }
     uint64_t prof_td_ = prof ? SDL_GetTicksNS() : 0;
     if (prof) prof_key += prof_td_ - prof_tk_;
 

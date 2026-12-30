@@ -524,6 +524,9 @@ static bool hang_check(uint64_t limit, char *why, size_t nwhy) {
     static uint64_t reported_since[NWATCH];
     uint64_t t_start = atomic_load(&hang_t_start);
     if (!t_start) return false;
+    extern bool shader_prep_before_first(void);
+    if (shader_prep_before_first()) atomic_store(&hang_t_start, plat_now_ns());  // (the game waits for its shaders)
+    t_start = atomic_load(&hang_t_start);
     uint64_t now = plat_now_ns();
     if (!frames_at) frames_at = now;
     extern uint64_t renderer_present_count(void);

@@ -11,6 +11,9 @@
 // (shader_prep.c's other ends: the backend, the player's own list, the overlay)
 bool renderer_prepare_begin(void) { return false; }
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vs, const ShaderBlob *fs) { (void)r, (void)vs, (void)fs; return false; }
+bool renderer_dynamic_blend(void) { return false; }
+bool renderer_program_store(void) { return false; }
+Settings g_settings;
 int renderer_prepare_pending(void) { return 0; }
 void renderer_prepare_end(void) {}
 void renderer_cache_tag(char *out, size_t n) { snprintf(out, n, "test"); }

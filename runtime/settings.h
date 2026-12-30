@@ -96,6 +96,7 @@ typedef struct {
     bool movie_audio;
     bool audio_low_latency;  // smaller audio buffers: the game's (services/fs.c data_patch), the device's and the queue (services/audio.c)
     char mods_off[2048]; // mod folders turned off in the Mods tab, "|" between them (services/fs.c mods_find)
+    bool all_shaders;    // Prepare all shaders: every program in the game files, not only the recorded ones (shader_prep.c)
     bool frame_interp;   // Frame Generation: extra images between the game's frames (runtime/nvn/interp.c)
     bool metal_hud;      // macOS: Apple's Metal Performance HUD over the game (runtime/nvn/metal.m metal_hud_apply)
     int show_fps;        // FPS_*: the frame rate counter's corner (FPS_OFF: none)

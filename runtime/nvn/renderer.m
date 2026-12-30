@@ -1659,6 +1659,8 @@ static void archive_tag(char *out, size_t n) {
     shader_cache_tag(out, n, gpu);
 }
 
+bool renderer_program_store(void) { return false; }
+bool renderer_dynamic_blend(void) { return false; }  // (shader_prep.h)
 void renderer_status_frame(void) {}  // (shader_prep.h; the start screen shows the preparation on Metal)
 void renderer_cache_tag(char *out, size_t n) {  // (shader_prep.h)
     if (dev) archive_tag(out, n);
