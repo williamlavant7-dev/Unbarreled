@@ -234,6 +234,8 @@ GA_ADDR(HUD_PARTNER_DIXIE_FN,             0x7002db4880)  // (SetForDixie, after 
 // ... and the hint pig's bubbles: KongTextPane.Awake, KongHeadSetActive
 GA_ADDR(HINT_HEAD_FN,                     0x7002da6f00)
 GA_ADDR(HINT_HEAD_FN_END,                 0x7002da7160)
+// a scene's load, its coroutine (runtime/hle/load_ahead.c): SceneLoader.LoadSceneWithTieWipeTransition's MoveNext
+GA_ADDR(LOAD_SCENE_MOVE_NEXT,             0x700238cce0)
 // the DK tie wipe's first frame (runtime/hle/hooks.c): UnityEngine.Time.get_deltaTime, Animancer
 // AnimancerState.set_TimeD
 GA_ADDR(TIME_DELTA,                       0x700504e0e0)

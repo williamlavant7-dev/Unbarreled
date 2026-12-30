@@ -198,6 +198,8 @@ GA_ADDR(HUD_PARTNER_FN_END,               0)
 GA_ADDR(HUD_PARTNER_DIXIE_FN,             0)  // (SetForDixie, after SetForDiddy)
 GA_ADDR(HINT_HEAD_FN,                     0x70027c2ae0)
 GA_ADDR(HINT_HEAD_FN_END,                 0x70027c2e00)
+// a scene's load, its coroutine (runtime/hle/load_ahead.c): SceneLoader.LoadSceneWithTieWipeTransition's MoveNext
+GA_ADDR(LOAD_SCENE_MOVE_NEXT,             0x7001f874f0)
 // the DK tie wipe's first frame (runtime/hle/hooks.c): UnityEngine.Time.get_deltaTime, Animancer
 // AnimancerState.set_TimeD
 GA_ADDR(TIME_DELTA,                       0x70040e69f0)
