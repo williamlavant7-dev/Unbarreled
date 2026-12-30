@@ -313,6 +313,12 @@ static bool open_video(int which, int codec) {
             snprintf(v, sizeof v, "%d", cq);
             av_dict_set(&o, "cq", v, 0);
             vc->bit_rate = 0;
+            // Without a peak of its own the driver holds it to what the picture size's lowest level allows, whatever the
+            // quality level: 8K at 60 fps came out at 97 Mbit/s with CQ 20 and CQ 10 alike (167 and 519 with this;
+            // RTX 3060). 1.5 bits a pixel, and the 800 Mbit/s the encoders stop at.
+            int64_t peak = (int64_t)((double)vw * vh * rec_hz * 1.5);
+            vc->rc_max_rate = peak < 800000000ll ? peak : 800000000ll;
+            vc->rc_buffer_size = (int)(vc->rc_max_rate * 2);
         }
     } else if (which == 1) {  // AMF: speed / balanced / quality; CQ as constant QP (AV1's QP runs 0..255)
         static const char *const q[N_REC_PRESETS] = {"speed", "speed", "balanced", "quality", "quality"};
