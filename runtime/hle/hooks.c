@@ -21,6 +21,10 @@
 #include "../cpu.h"
 #include "../hle.h"
 #include "../rt.h"
+#include <stdlib.h>
+#include "../settings.h"
+#include "../source_layout.h"
+#include <stdio.h>
 
 void cheats_frame(Cpu *c);  // runtime/hle/cheats.c
 bool cheats_barrel_grab(Cpu *c, uint64_t player);
@@ -189,12 +193,84 @@ static void root_motion_step(Cpu *c) {
 }
 
 // (runtime/main.c boot, after dispatch_init: the addresses are the running version's)
+RT_ON_RESET(dkcr_source_reset5f2c3) { dkcr_source_finish5f2c3(); }
+
+#ifdef DKCR_OBSERVE6L
+void dkcr6l_begin(bool supported, bool native_mode);
+void dkcr6l_report(int final);
+#endif
 void hooks_init(void) {
+    bool native_supported = false;
+#if defined(_WIN32) && defined(DKCR_FULL6M) && defined(DKCR_REFERENCE6L) && defined(DKCR_OBSERVE6L)
+    native_supported = g_ga && game_version() && !strcmp(game_version()->key, "dkcr") &&
+        GA(MAIN_UPDATE_SITE) && GA(DKCR6_LEAF) && GA(DKCR_SOURCE_INTERNAL_MODE) && GA(DKCR_SOURCE_OUTPUT_CHANNELS);
+#endif
+    settings_audio_begin(native_supported);
+#ifdef DKCR_FULL6M
+    const bool native_mode = settings_audio_active() == AUDIO_OUT_NATIVE_51;
+    dkcr_source_begin5f2c3(GA(DKCR_SOURCE_INTERNAL_MODE) && GA(DKCR_SOURCE_OUTPUT_CHANNELS),
+        native_mode, native_mode);
+    // Refusal at the boot boundary is safe: the guest has not opened audio yet.
+    if (native_mode && !dkcr_source_enabled5f2c3) {
+        native_supported = false;
+        settings_audio_begin(false);
+    }
+    dkcr6l_begin(native_supported, settings_audio_active() == AUDIO_OUT_NATIVE_51);
+    LOG("[audio] boot requested=%d active=%d supported=%d source=%d\n",
+        g_settings.audio_out, settings_audio_active(), settings_audio_native_available(),
+        dkcr_source_enabled5f2c3);
+#else
+    dkcr_source_begin5f2c3(false, false, false);
+#endif
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
     hud_init();
 }
 
 int rt_hook(Cpu *c, uint64_t site) {
+    // The pinned generator uses these instruction boundaries to place the native
+    // callbacks. Always continue through the original instruction at each anchor.
+    if (GA(DKCR_AUDIT_ANIM_PRE)) {
+        switch (site) {
+        case 0x7000061c00ull:
+        case 0x7000061c9cull:
+        case 0x7000061d20ull:
+        case 0x7000061cb4ull:
+        case 0x7000061d08ull:
+        case 0x7000061d34ull:
+        case 0x7000061f2cull:
+        case 0x70000627acull:
+        case 0x7000062908ull:
+        case 0x70000627c0ull:
+        case 0x700006291cull:
+        case 0x7000061f40ull:
+        case 0x7000061f58ull:
+        case 0x7000061f70ull:
+        case 0x7000061f88ull:
+        case 0x7000062a78ull:
+        case 0x7000062bf4ull:
+        case 0x7000062c70ull:
+        case 0x700006311cull:
+        case 0x7002d2e2dcull:
+        case 0x7002d2e398ull:
+        case 0x7000081900ull:
+        case 0x70000826f0ull:
+        case 0x700008270cull:
+            return 0;
+        }
+        if (site == GA(DKCR_AUDIT_ANIM_PRE) ||
+            site == GA(DKCR_AUDIT_ANIM_POST) ||
+            site == GA(DKCR_AUDIT_PLAY_PRE) ||
+            site == GA(DKCR_AUDIT_PLAY_POST) ||
+            site == GA(DKCR_AUDIT_META_PRE) ||
+            site == GA(DKCR_AUDIT_META_POST) ||
+            site == GA(DKCR_AUDIT_NODE_DESTROY) ||
+            site == GA(DKCR_AUDIT_NODE_NEW) ||
+            site == GA(DKCR_AUDIT_OWNER_RESTART) ||
+            site == GA(DKCR_AUDIT_OWNER_ALLOC) ||
+            site == GA(DKCR_AUDIT_VOICE_APPLY) ||
+            site == GA(DKCR_AUDIT_MATRIX_SET) ||
+            site == GA(DKCR_AUDIT_LISTENER_UPDATE)) return 0;
+    }
     if (site == GA(ROOT_MOTION_SITE)) {  // each animation with root motion, each frame
         root_motion_step(c);
         return 0;
@@ -205,6 +281,15 @@ int rt_hook(Cpu *c, uint64_t site) {
     }
     if (site == GA(MAIN_UPDATE_SITE)) {  // dk3ds.Main.Update: once a frame, on the game's main thread
         main_cpu = c;
+#ifdef DKCR_REFERENCE6L
+        extern void dkcr6l_main(Cpu *,bool);
+#ifdef DKCR_FULL6M
+        dkcr6l_main(c,dkcr_source_enabled5f2c3 && settings_audio_active()==AUDIO_OUT_NATIVE_51);
+#endif
+#endif
+#ifdef DKCR_OBSERVE6L
+        dkcr6l_report(0);
+#endif
         cheats_frame(c);
         return 0;
     }
@@ -223,6 +308,10 @@ int rt_hook(Cpu *c, uint64_t site) {
         LOG("[sound] the level's start sound plays on through the scene change\n");
         return 1;
     }
+    if (GA(DKCR_SOURCE_INTERNAL_MODE) && site == GA(DKCR_SOURCE_INTERNAL_MODE))
+        return dkcr_source_literal5f2c3(0, &c->x[8]);
+    if (GA(DKCR_SOURCE_OUTPUT_CHANNELS) && site == GA(DKCR_SOURCE_OUTPUT_CHANNELS))
+        return dkcr_source_literal5f2c3(1, &c->x[22]);
     LOG("[hook] no hook handles site %llx: running its own instruction\n", (unsigned long long)site);
     return 0;
 }

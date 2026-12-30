@@ -761,6 +761,15 @@ bool net_connect(const char *friend_code, char *why, size_t cap) {
     return true;
 }
 
+// Output is local. Keep a choice made during play, even if it takes effect on reboot.
+static void restore_own_settings(void) {
+    if (!g_own_saved) return;
+    g_own_settings.audio_out = g_settings.audio_out;
+    g_settings = g_own_settings;
+    g_own_saved = false;
+    settings_save();
+}
+
 void net_leave(void) {
     pthread_mutex_lock(&g_lock);
     bool was = atomic_load(&g_session) != 0;
@@ -779,7 +788,7 @@ void net_leave(void) {
     pthread_mutex_unlock(&g_lock);
     if (was) {  // offline again: the player's own save and settings, from a fresh boot
         atomic_store(&g_session, 0);
-        if (g_own_saved) g_settings = g_own_settings, g_own_saved = false, settings_save();
+        restore_own_settings();
         rt_request_reboot(RT_REBOOT_GAME);
     }
 }
@@ -1022,7 +1031,7 @@ void net_frame(const NetScene *s) {
         g_ended_restart = false;
         pthread_mutex_unlock(&g_lock);
         atomic_store(&g_session, 0);
-        if (g_own_saved) g_settings = g_own_settings, g_own_saved = false, settings_save();
+        restore_own_settings();
         rt_request_reboot(RT_REBOOT_GAME);
         return;
     }

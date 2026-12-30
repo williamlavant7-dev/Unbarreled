@@ -603,6 +603,7 @@ def main():
     ap.add_argument('base', type=lambda s: int(s, 0))
     ap.add_argument('outdir')
     ap.add_argument('--hle')
+    ap.add_argument('--native51', action='store_true', help='prepare fixed-base Windows x64 1.1.0 audio sites')
     # --new-chunk-bounds only: how the files are cut by size (with saved cuts, those decide; tools/chunk_bounds.py)
     ap.add_argument('--chunk', type=int, default=1500)  # functions per file at most
     ap.add_argument('--chunk-bytes', type=int, default=1500000)  # and about this much C (even compile times)
@@ -634,6 +635,73 @@ def main():
         else:  # DKCR's own (every release: their addresses are in its patches_dkcr*.h table)
             import patches_dkcr
             HOOKS, PATCHES = patches_dkcr.HOOKS, patches_dkcr.PATCHES
+            if game_addresses.ADDRESS.DKCR_AUDIT_ANIM_PRE:
+                import hashlib
+                _n = m.nso
+                if version != 'dkcr' or args.base != 0x7000000000 or _n.text != (0, 89509852):
+                    raise ValueError('native audio: unsupported main layout')
+                with open(args.nso, 'rb') as _f:
+                    _raw = _f.read(48466534)
+                if len(_raw) != 48466533 or hashlib.sha256(_raw).hexdigest() != '6c066439b4c8ff9c3e3bff9bd57c305c3e6a5734df91d88f15ce1ad34dd38340':
+                    raise ValueError('native audio: exact main identity mismatch')
+                del _raw
+                if hashlib.sha256(memoryview(_n.image)[:89509852]).hexdigest() != 'c5729ed387325384513c7a93ad697de5af27a623833c70d1aba3eac72fc1cc5b':
+                    raise ValueError('native audio: exact text identity mismatch')
+                if hashlib.sha256(memoryview(_n.image)[0x10aec00:0x10aecbc]).hexdigest() != '400f5441436d30f10e0abe5ec83173de3d5d81243dff933bfae549e6338b2992':
+                    raise ValueError('native audio: wrapper evidence mismatch')
+                _audit_sites = [
+                    game_addresses.ADDRESS.DKCR_SOURCE_INTERNAL_MODE,
+                    game_addresses.ADDRESS.DKCR_SOURCE_OUTPUT_CHANNELS,
+                    game_addresses.ADDRESS.DKCR_AUDIT_ANIM_PRE,
+                    game_addresses.ADDRESS.DKCR_AUDIT_ANIM_POST,
+                    game_addresses.ADDRESS.DKCR_AUDIT_PLAY_PRE,
+                    game_addresses.ADDRESS.DKCR_AUDIT_PLAY_POST,
+                    game_addresses.ADDRESS.DKCR_AUDIT_META_PRE,
+                    game_addresses.ADDRESS.DKCR_AUDIT_META_POST,
+                    game_addresses.ADDRESS.DKCR_AUDIT_NODE_DESTROY,
+                    game_addresses.ADDRESS.DKCR_AUDIT_NODE_NEW,
+                    game_addresses.ADDRESS.DKCR_AUDIT_OWNER_RESTART,
+                    game_addresses.ADDRESS.DKCR_AUDIT_OWNER_ALLOC,
+                    game_addresses.ADDRESS.DKCR_AUDIT_VOICE_APPLY,
+                    game_addresses.ADDRESS.DKCR_AUDIT_MATRIX_SET,
+                    game_addresses.ADDRESS.DKCR_AUDIT_LISTENER_UPDATE,
+                ]
+                if len(set(_audit_sites)) != len(_audit_sites) or any(
+                    _a not in HOOKS or _a in PATCHES or _a - m.base in RANDO_CODE for _a in _audit_sites):
+                    raise ValueError('native audio: generation-site conflict')
+                # Native audio anchor, exact original instruction words.
+                # The original audio operation is rendered normally after rt_hook returns 0.
+                for _a5t, _w5t in (
+                    (0x7000061c00, 0x6db63bef),
+                    (0x7000061c9c, 0x52923009),
+                    (0x7000061d20, 0xb9419349),
+                    (0x7000061cb4, 0x2f00e400),
+                    (0x7000061d08, 0xaa1303e0),
+                    (0x7000061d34, 0x5292300a),
+                    (0x7000061f2c, 0x52931189),
+                    (0x70000627ac, 0xbd428910),
+                    (0x7000062908, 0xbd42890a),
+                    (0x70000627c0, 0x34002329),
+                    (0x700006291c, 0x7100093f),
+                    (0x7000061f40, 0x7100069f),
+                    (0x7000061f58, 0x71000a9f),
+                    (0x7000061f70, 0x71000e9f),
+                    (0x7000061f88, 0x140000f1),
+                    (0x7000062a78, 0xbd428b41),
+                    (0x7000062bf4, 0xaa1303e0),
+                    (0x7000062c70, 0xbd41b104),
+                    (0x700006311c, 0x911b83ff),
+                    (0x7002d2e2dc, 0xd65f03c0),
+                    (0x7002d2e398, 0xd65f03c0),
+                    (0x7000081900, 0xd10303ff),
+                    (0x70000826f0, 0xd10103ff),
+                    (0x700008270c, 0xf9401c08),
+
+                ):
+                    if (_a5t in HOOKS or _a5t in PATCHES or _a5t - m.base in RANDO_CODE or
+                            struct.unpack_from('<I', _n.image, _a5t - m.base)[0] != _w5t):
+                        raise ValueError('native audio anchor: site conflict or original word differs')
+                    HOOKS[_a5t] = (_w5t, (), 'native audio anchor')
         label, build_id = game_addresses.VERSIONS[version]
         print(f'{args.name}: game version {label} (build {build_id[:16]}), address table {version}', file=sys.stderr)
     starts = m.boundaries()
@@ -727,6 +795,16 @@ def main():
     if args.limit:
         order = order[:args.limit]
 
+    native_units = set()
+    if args.native51:
+        if (args.name != 'main' or version != 'dkcr' or args.dyn_base or
+                args.simd != 'c' or args.new_chunk_bounds or args.limit or args.base != 0x7000000000):
+            ap.error('native51 requires the complete fixed-base 1.1.0 main module and saved file cuts')
+        import observe6l
+        if not observe6l.full6m or build_id != observe6l.BUILD:
+            ap.error('native51 generator identity mismatch')
+        native_units = {unit for unit, _ in observe6l.pins.values()}
+
     def render(a):
         end, labels, tables = entries[a]
         lines = m.emit_function(a, end, labels, tables, hle)
@@ -795,10 +873,17 @@ def main():
         text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
         text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & {a for a, _, _ in fns})]
         text += ['\n'.join(body), '\n']
-        write_if_changed(path, ''.join(text))
+        # The launcher starts compiling as soon as the progress line is visible.
+        source = ''.join(text)
+        if nchunks in native_units:
+            source = observe6l.transform_unit(nchunks, source).decode('utf-8')
+            native_units.remove(nchunks)
+        write_if_changed(path, source)
         nchunks += 1
         # (the start screen's setup reads these for its progress bar: runtime/gamebuild.c)
         print(f'{args.name}: progress {done}/{len(order)} files {nchunks}', file=sys.stderr, flush=True)
+    if native_units:
+        sys.exit('native51 did not see every required main unit')
     if args.new_chunk_bounds:
         what = args.name + (f' {game_addresses.VERSIONS[version][0]}' if args.name == 'main' else '')
         chunk_bounds.save(key, what, [a - args.base for a in firsts])

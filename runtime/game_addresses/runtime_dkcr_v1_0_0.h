@@ -188,3 +188,18 @@ GA_ADDR(RAMBI_MODEL_SILHO_COLOR,          1012)
 // DKCR: Unity's AudioManager in Data/globalgamemanagers: see runtime_dkcr.h
 GA_ADDR(GGM_FILE_SIZE,                    1638164)
 GA_ADDR(GGM_AUDIO_MANAGER,                0xfb8)
+
+// Native audio identity checks.
+GA_ADDR(DKCR6_LEAF, 0x0)
+GA_ADDR(DKCR6_CONTAINER, 0x0)
+GA_ADDR(DKCR6_DIRECT_RETURN, 0x0)
+GA_ADDR(DKCR6_INNER_RETURN, 0x0)
+
+// Native audio operations. Unsupported build has zero entries.
+GA_ADDR(DKCR6K_GLOBALS, 0x0)
+GA_ADDR(DKCR6K_AUDIO, 0x0)
+GA_ADDR(DKCR6K_LEAF_VT, 0x0)
+GA_ADDR(DKCR6K_RESET_LR, 0x0)
+GA_ADDR(DKCR6L_STOP_CB, 0x0)
+GA_ADDR(DKCR6L_A8, 0x0)
+GA_ADDR(DKCR6L_PRIMARY_RETURN, 0x0)

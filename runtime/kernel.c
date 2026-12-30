@@ -8,6 +8,7 @@
 
 #include "hle.h"
 #include "kernel.h"
+#include "audio_scalar.h"
 #ifdef _WIN32
 #include "platform/windows_threads.h"
 #endif
@@ -227,6 +228,31 @@ static uint64_t window_decommitted;  // (bytes, for the log)
 // regions[] and the window's blocks change together under this: game threads map and unmap at the same time, and the
 // renderer keeps blocks from its own threads. Decommitting a block a mapping had just reached would lose its memory.
 static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
+
+// A mapped word is not an object pin. Never retain memory, fault in unmapped
+// chunks, or wait for the renderer/mapper. No callbacks inside mem_lock.
+bool kernel_audio_scalar6c(uint64_t a, unsigned width, uint64_t *out) {
+    if (!out || (width != 1 && width != 4 && width != 8) || (a & (width - 1)) ||
+        a < GUEST_LO || a - GUEST_LO > GUEST_SIZE - width || pthread_mutex_trylock(&mem_lock)) return false;
+    int lo = 0, hi = nregions;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (regions[mid].addr <= a) lo = mid + 1;
+        else hi = mid;
+    }
+    const Region *r = lo ? &regions[lo - 1] : NULL;
+    bool ok = r && (r->perm & 1) && r->size >= width && a - r->addr <= r->size - width;
+    if (ok && a >= HEAP_BASE && a - HEAP_BASE < HEAP_MAX)
+        ok = window_committed[(a - HEAP_BASE) / WINDOW_CHUNK] != 0;
+    if (ok) {
+        if (width == 8) *out = __atomic_load_n((const uint64_t *)(uintptr_t)a, __ATOMIC_RELAXED);
+        else if (width == 4) *out = __atomic_load_n((const uint32_t *)(uintptr_t)a, __ATOMIC_RELAXED);
+        else *out = __atomic_load_n((const uint8_t *)(uintptr_t)a, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&mem_lock);
+    return ok;
+}
+
 uint64_t kernel_window_gen(void) { return __atomic_load_n(&window_gen, __ATOMIC_ACQUIRE); }
 bool kernel_window_keep(uint64_t off, uint64_t size) {
     if (!size || off >= HEAP_MAX || size > HEAP_MAX - off) return false;

@@ -36,7 +36,7 @@ extern const char *const g_language_names[N_LANGUAGES];  // ("Auto", "Japanese",
 extern const char *const g_language_endonyms[N_LANGUAGES];  // each in its own language, for the menu ("日本語", "Deutsch")
 
 
-enum { AUDIO_OUT_STEREO, AUDIO_OUT_51, N_AUDIO_OUTS };
+#include "audio_output_mode.h"
 enum { REC_SIZE_WINDOW, REC_SIZE_720, REC_SIZE_1080, REC_SIZE_1440, REC_SIZE_2160, N_REC_SIZES };
 enum { REC_CODEC_H264, REC_CODEC_HEVC, REC_CODEC_AV1, N_REC_CODECS };
 enum { REC_ENC_AUTO, REC_ENC_NVENC, REC_ENC_AMF, REC_ENC_MF, N_REC_ENCS };
@@ -167,7 +167,14 @@ typedef struct {
 
 enum { N_SCREEN_FILTERS = 4 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
-extern const char *const g_audio_outs[N_AUDIO_OUTS];  // (the menu's names: Stereo, 5.1)
+extern const char *const g_audio_outs[N_AUDIO_OUTS];
+void settings_audio_begin(bool native_supported);
+void settings_audio_suspend(void);
+bool settings_audio_suspended(void);
+int settings_audio_active(void);
+bool settings_audio_native_available(void);
+void settings_audio_select(int mode);
+bool settings_audio_restart_required(void);
 
 extern Settings g_settings;
 // The FPS target in effect: Dynamic resolution's own (user 2026-11-12) - with a resolution of the player's choosing

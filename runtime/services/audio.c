@@ -701,7 +701,7 @@ static void *renderer_tick(void *arg) {
     int target = queue_target(r, N);
     while (!r->quit) {
         // Audio > Output changed: reopen the stream with the new channel count (what is queued is dropped)
-        if (r->out_ch != (g_settings.audio_out == AUDIO_OUT_51 ? 6 : 2)) {
+        if (r->out_ch != audio_output_renderer_channels(settings_audio_active())) {
             audio_track_lock(true);  // (audio_set_background walks the streams)
             if (r->stream) SDL_DestroyAudioStream(r->stream), r->stream = NULL;
             renderer_open_stream(r);
@@ -1000,7 +1000,7 @@ static void request_update(Renderer *r, IpcReq *req, IpcResp *resp) {
 // 5.1: the stream takes the sink's six channels and SDL fits them to the device (a stereo device gets SDL's own
 // downmix). Stereo: our downmix above, as before.
 static void renderer_open_stream(Renderer *r) {
-    r->out_ch = g_settings.audio_out == AUDIO_OUT_51 ? 6 : 2;
+    r->out_ch = audio_output_renderer_channels(settings_audio_active());
     if (getenv("LARECOMP_NO_AUDIO") && strcmp(getenv("LARECOMP_NO_AUDIO"), "0")) return;
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { LOG("[audren] SDL audio init failed: %s\n", SDL_GetError()); return; }
     SDL_AudioSpec spec = {SDL_AUDIO_F32, r->out_ch, (int)r->sample_rate};
@@ -1059,7 +1059,7 @@ static void audio_device(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 4: case 11: case 12: resp->copy_handles[resp->ncopy++] = new_event_handle(); break;
     case 5:  // GetActiveChannelCount (the game doesn't ask: it always mixes 5.1)
-        OUT(uint32_t, 0) = g_settings.audio_out == AUDIO_OUT_51 ? 6 : 2;
+        OUT(uint32_t, 0) = audio_output_renderer_channels(settings_audio_active());
         resp_size(resp, 4);
         break;
     case 8: OUT(float, 0) = 1.0f; resp_size(resp, 4); break;
@@ -1105,6 +1105,7 @@ SERVICE("audren:u", audren_u) {
 }
 
 // ------------------------------------------------------------------ audout (buffers released in real time)
+
 typedef struct AudioOut {
     uint32_t rate, channels, state;
     uint64_t tags[64], sizes[64], datas[64];
@@ -1317,7 +1318,7 @@ void audio_stop_all(void) { audio_reset(); }
 // a quieter, softened copy of the fronts 15 ms later (that late, the ear still places the sound in front).
 // SDL3's own stereo-to-5.1 leaves those four channels silent, which is what players with a 5.1 system heard.
 static int audout_out_ch(const AudioOut *a) {
-    return a->channels == 2 && g_settings.audio_out == AUDIO_OUT_51 ? 6 : (int)a->channels;
+    return audio_output_stream_channels(settings_audio_active(), (int)a->channels);
 }
 
 static void upmix_51(AudioOut *a, const int16_t *in, float *out, uint64_t frames) {
