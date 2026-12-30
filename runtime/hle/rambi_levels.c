@@ -442,7 +442,7 @@ static struct {
     const char *set_file[4];
     int64_t set_pid[4];
     int64_t silho_set[3];  // k_silho_sets' path IDs in SILHO_FILE (0: not there)
-} R;
+} R = {.src = {.fd = -1}};  // The first teardown can run before any level file has been opened.
 
 // Other files' path IDs, to check a link's target is there (their metadata, opened as needed). A file's PreloadData
 // (class 150, its object 1) is no link's target: what reads as a link to it is data (1.0.0's Renderers have
