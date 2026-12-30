@@ -1131,12 +1131,12 @@ static void tab_recording(void) {
     opt_action("Status", status, sdesc[0] ? sdesc : L("Whether a recording is running, how long it is and its size so far."));
     {  // the size a minute of video takes: the bitrate, or the last recording's average with constant quality
         ImGuiIO &io = ImGui::GetIO();
-        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160};
+        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160, 4320};
         double h = heights[g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : 0];
         double w = h ? h * 16 / 9 : io.DisplaySize.x * io.DisplayFramebufferScale.x;
         if (!h) h = io.DisplaySize.y * io.DisplayFramebufferScale.y;
         double hz = g_settings.frame_rate == 120 ? 120 : 60;
-        double v = on ? st.mbps : g_settings.rec_rc != REC_RC_CQ ? (g_settings.rec_mbps ? g_settings.rec_mbps : w * h * hz * 0.25 / 1e6) : st.mbps;
+        double v = on ? st.mbps : g_settings.rec_rc != REC_RC_CQ ? (g_settings.rec_mbps ? g_settings.rec_mbps : fmin(w * h * hz * 0.25 / 1e6, REC_AUTO_MBPS_MAX)) : st.mbps;
         if (!on && v > 0 && g_settings.rec_audio) {
             static const double lossless[N_REC_ACODECS] = {0, 0, 0.9, 1.5};
             int a = g_settings.rec_acodec >= 0 && g_settings.rec_acodec < N_REC_ACODECS ? g_settings.rec_acodec : 0;
@@ -1156,11 +1156,12 @@ static void tab_recording(void) {
 
     opt_section("Video");
     bool pics = g_settings.rec_format == REC_FMT_PNG;  // (pictures: no video codec, the sound as PCM)
-    static const char *sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K"};
+    static const char *sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K", "8K"};
     if (on) opt_disable_next();
     opt_choice("Resolution", &g_settings.rec_size, sizes, N_REC_SIZES, REC_SIZE_WINDOW,
                "The video's size. Window records the picture at the size it has in the window. The others keep the "
-               "window's shape at that height.");
+               "window's shape at that height. 8K is only sharper than 4K with the game's own resolution at 8K (Settings > Video). It is saved as "
+               "H.265 when H.264 is chosen, and can slow the game down while it records.");
     static const char *codecs[] = {"H.264", "H.265 (HEVC)", "AV1"};
     if (on || pics) opt_disable_next();
     opt_choice("Codec", &g_settings.rec_codec, codecs, N_REC_CODECS, REC_CODEC_H264,

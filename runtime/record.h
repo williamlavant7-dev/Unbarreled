@@ -14,6 +14,8 @@
 bool rec_available(void);  // (this platform has an encoder)
 const char *rec_encoder_used(void);  // the video encoder of the recording running or the last one ("NVIDIA NVENC, H.264")
 const char *rec_last_error(void);    // why the last recording couldn't start or finish ("" when it did)
+void rec_fail(const char *why);      // it couldn't start: why, shown as the last error
+#define REC_AUTO_MBPS_MAX 500          // the Auto bitrate at most (8K at 60 fps; the encoders stop at 800)
 bool rec_error_recent(void);
 void rec_pause_toggle(void);  // (Shift+F12) the recording leaves frames and sound out until it's toggled again
 bool rec_paused(void);

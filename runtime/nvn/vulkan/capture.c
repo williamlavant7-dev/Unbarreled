@@ -13,7 +13,7 @@
 #include "vk.h"
 
 #define CAP_SLOTS 3
-#define CAP_MAX_W 3840
+#define CAP_MAX_W 3840  // (twice that each way with 8K chosen)
 #define CAP_MAX_H 2160
 
 void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t w, uint32_t h, VkBuffer out, bool first,
@@ -81,7 +81,7 @@ static bool cap_alloc(void) {
 
 // Each game frame (device.c backend_present_now, not for repeats): pw x ph is the picture's size in the window. A new
 // recording takes its shape, at the height chosen in Settings > Video > Recording (Window: its size as it is), within
-// 4K and even.
+// 4K (8K with that chosen) and even.
 //   LARECOMP_REC_AT=<start>,<stop>  (tests) toggle the recording at those game frames, as F12 does
 //   LARECOMP_REC_PAUSE_AT=<a>,<b>   (tests) pause and resume it at those game frames, as Shift+F12 does
 void vk_capture_frame(TexBackend *b, double pw, double ph) {
@@ -105,12 +105,13 @@ void vk_capture_frame(TexBackend *b, double pw, double ph) {
         return;
     }
     if (!on) {
-        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160};
+        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160, 4320};
         int rs = g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : REC_SIZE_WINDOW;
         double s = heights[rs] > 0 && ph > 0 ? heights[rs] / ph : 1;
         pw *= s, ph *= s, s = 1;
-        if (pw > CAP_MAX_W) s = CAP_MAX_W / pw;
-        if (ph * s > CAP_MAX_H) s = CAP_MAX_H / ph;
+        double most = rs == REC_SIZE_4320 ? 2 : 1;
+        if (pw > CAP_MAX_W * most) s = CAP_MAX_W * most / pw;
+        if (ph * s > CAP_MAX_H * most) s = CAP_MAX_H * most / ph;
         cw = (uint32_t)(pw * s) & ~1u, ch = (uint32_t)(ph * s) & ~1u;
         if (cw < 16 || ch < 16) return;
         // HDR video: asked for, the game drawing in HDR (its image linear light past white), and a video file type.
@@ -119,7 +120,7 @@ void vk_capture_frame(TexBackend *b, double pw, double ph) {
         hdr_nits[0] = g_settings.hdr_paper_white > 0 ? (float)g_settings.hdr_paper_white : 203.0f;
         hdr_nits[1] = g_settings.hdr_peak > 0 ? (float)g_settings.hdr_peak : 1000.0f;
         if (hdr_nits[1] < hdr_nits[0]) hdr_nits[1] = hdr_nits[0];
-        if (!cap_alloc()) { LOG("[rec] no GPU memory for a %ux%u recording\n", cw, ch); cap_free(); rec_toggle(); return; }
+        if (!cap_alloc()) { LOG("[rec] no GPU memory for a %ux%u recording\n", cw, ch); rec_fail("Not enough graphics memory for that size"); cap_free(); return; }
         if (!rec_start(cw, ch, rt_frame_hz(), hdr ? hdr_nits : NULL)) { cap_free(); return; }
         on = true;
     }

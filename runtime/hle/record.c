@@ -20,7 +20,7 @@
 #include "../settings.h"
 
 #define REC_RATE 48000          // the recording's sound: 48 kHz stereo (the game's own output)
-#define REC_QFRAMES 6           // video frames waiting for the encoder before the game waits for it
+#define REC_QFRAMES 6           // video frames waiting for the encoder before the game waits for it (past 4K: half, 133 MB each)
 #define REC_ITEMS 1024          // frames and repeats waiting (in order of index): 4 s of repeats at 240 fps
 #define REC_AUDIO (REC_RATE * 4)  // the sound waiting, in sample frames
 #define REC_LEAD 3              // frames of sound allowed ahead of the frames captured
@@ -43,6 +43,8 @@ static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static struct { uint64_t idx; uint8_t *data; bool used; } items[REC_ITEMS];  // data NULL: the previous frame again
 static uint8_t *bufs[REC_QFRAMES];
 static bool buf_busy[REC_QFRAMES];
+static int nbufs = REC_QFRAMES;
+static bool leaving;                      // (the program closing)
 static int16_t *audio;                    // ring, stereo
 static uint64_t a_in, a_out;              // sample frames handed in / written (a_in: the recording's sound position)
 static bool stopping;
@@ -126,7 +128,7 @@ void rec_frame(uint64_t index, const void *pixels, uint32_t stride) {
     int b = -1;
     for (;;) {  // (the game waits here while the encoder is behind: that's what keeps every frame)
         if (!atomic_load(&running)) { pthread_mutex_unlock(&lock); return; }
-        for (int i = 0; i < REC_QFRAMES && b < 0; i++) if (!buf_busy[i]) b = i;
+        for (int i = 0; i < nbufs && b < 0; i++) if (!buf_busy[i]) b = i;
         if (b >= 0) break;
         pthread_cond_wait(&cond, &lock);
     }
@@ -258,6 +260,12 @@ static const char *const venc_names[N_REC_CODECS][3] = {{"h264_nvenc", "h264_amf
                                                         {"av1_nvenc", "av1_amf", "av1_mf"}};
 static const char *const venc_titles[3] = {"NVIDIA NVENC", "AMD AMF", "Media Foundation"};
 static const char *const codec_titles[N_REC_CODECS] = {"H.264", "HEVC", "AV1"};
+// The codec the video gets: the chosen one, but no GPU's H.264 encoder goes past 4096 pixels a side.
+static bool big(void) { return vw > 4096 || vh > 4096; }
+static int rec_codec_used(void) {
+    int c = g_settings.rec_codec < 0 || g_settings.rec_codec >= N_REC_CODECS ? 0 : g_settings.rec_codec;
+    return c == REC_CODEC_H264 && big() ? REC_CODEC_HEVC : c;
+}
 static const char *const acodec_titles[N_REC_ACODECS] = {"AAC", "Opus", "FLAC", "PCM"};
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -287,6 +295,7 @@ static bool open_video(int which, int codec) {
     int rc = clampi(g_settings.rec_rc, 0, N_REC_RCS - 1), cq = clampi(g_settings.rec_cq, 1, 51);
     int preset = clampi(g_settings.rec_preset, 0, N_REC_PRESETS - 1);
     int64_t bps = g_settings.rec_mbps > 0 ? (int64_t)g_settings.rec_mbps * 1000000 : (int64_t)((double)vw * vh * rec_hz * 0.25);
+    if (g_settings.rec_mbps <= 0 && bps > REC_AUTO_MBPS_MAX * 1000000ll) bps = REC_AUTO_MBPS_MAX * 1000000ll;
     if (rc != REC_RC_CQ) {
         vc->bit_rate = bps;
         vc->rc_max_rate = rc == REC_RC_CBR ? bps : bps * 3 / 2;
@@ -390,7 +399,7 @@ static void write_packets(AVCodecContext *ctx, AVStream *st) {
 }
 
 static bool rec_open(void) {
-    int format = clampi(g_settings.rec_format, 0, N_REC_FMTS - 1), codec = clampi(g_settings.rec_codec, 0, N_REC_CODECS - 1);
+    int format = clampi(g_settings.rec_format, 0, N_REC_FMTS - 1), codec = rec_codec_used();
     last_error[0] = enc_used[0] = 0;
     if (!rec_combo_ok(format, codec, g_settings.rec_acodec, g_settings.rec_audio)) {
         snprintf(last_error, sizeof last_error, "That file type can't hold %s%s%s", codec_titles[codec],
@@ -419,6 +428,7 @@ static bool rec_open(void) {
         if (enc == REC_ENC_AUTO || enc == i + 1) ok = open_video(i, codec);
     if (!ok) {
         if (hdr_nits[0] && enc == REC_ENC_MF) snprintf(last_error, sizeof last_error, "HDR needs the NVIDIA or AMD encoder");
+        else if (big()) snprintf(last_error, sizeof last_error, "This graphics card can't record %s%s at 8K", codec_titles[codec], hdr_nits[0] ? " HDR" : "");
         else snprintf(last_error, sizeof last_error, "No %s%s encoder works on this PC%s", codec_titles[codec], hdr_nits[0] ? " HDR" : "",
                       enc == REC_ENC_AUTO ? "" : " with that encoder");
         return false;
@@ -464,9 +474,15 @@ static bool rec_open(void) {
     pkt = av_packet_alloc();
     if (!pkt) return false;
     if (vf) return true;  // (a new part: the picture goes on)
-    sws = sws_getContext((int)vw, (int)vh, hdr_nits[0] ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA, (int)vw, (int)vh, vc->pix_fmt,
-                         SWS_BILINEAR, NULL, NULL, NULL);
+    sws = sws_alloc_context();
     if (!sws) return false;
+    av_opt_set_int(sws, "srcw", vw, 0), av_opt_set_int(sws, "srch", vh, 0);
+    av_opt_set_int(sws, "dstw", vw, 0), av_opt_set_int(sws, "dsth", vh, 0);
+    av_opt_set_int(sws, "src_format", hdr_nits[0] ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA, 0);
+    av_opt_set_int(sws, "dst_format", vc->pix_fmt, 0);
+    av_opt_set_int(sws, "sws_flags", SWS_BILINEAR, 0);
+    if (big()) av_opt_set_int(sws, "threads", 4, 0);  // (one thread takes longer than a 60 fps frame over an 8K picture)
+    if (sws_init_context(sws, NULL, NULL) < 0) return false;
     // RGB (full range) to BT.709 (HDR: BT.2020) limited range, as the stream says
     int cs = hdr_nits[0] ? SWS_CS_BT2020 : SWS_CS_ITU709;
     if (!seq) sws_setColorspaceDetails(sws, sws_getCoefficients(cs), 1, sws_getCoefficients(cs), 0, 0, 1 << 16, 1 << 16);
@@ -497,12 +513,25 @@ static void rec_close(void) {
     av_frame_free(&vf);
 }
 
+static void keep_buffer(void *opaque, uint8_t *data) { (void)opaque, (void)data; }  // (bufs: ours)
+
 static bool rec_write_video(uint64_t i, const uint8_t *data) {
     if (data) {
         if (av_frame_make_writable(vf) < 0) return false;
-        const uint8_t *src[1] = {data};
-        int stride[1] = {(int)(vw * bpp)};
-        sws_scale(sws, src, stride, 0, (int)vh, vf->data, vf->linesize);
+        if (big()) {  // (its threads work on whole frames only)
+            AVFrame *in = av_frame_alloc();
+            if (!in) return false;
+            in->width = (int)vw, in->height = (int)vh, in->format = hdr_nits[0] ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA;
+            in->data[0] = (uint8_t *)data, in->linesize[0] = (int)(vw * bpp);
+            in->buf[0] = av_buffer_create((uint8_t *)data, (size_t)vw * vh * bpp, keep_buffer, NULL, AV_BUFFER_FLAG_READONLY);
+            int r = in->buf[0] ? sws_scale_frame(sws, vf, in) : -1;
+            av_frame_free(&in);
+            if (r < 0) return false;
+        } else {
+            const uint8_t *src[1] = {data};
+            int stride[1] = {(int)(vw * bpp)};
+            sws_scale(sws, src, stride, 0, (int)vh, vf->data, vf->linesize);
+        }
         have_frame = true;
     } else if (!have_frame) return true;  // (a repeat before the first frame: nothing to show yet)
     else if (av_frame_make_writable(vf) < 0) return false;  // (a repeat: the last picture again, the encoder may hold it)
@@ -708,6 +737,7 @@ static void *enc_thread(void *arg) {
     uint64_t total = parts_bytes + finish_file() + seq_bytes;
     rec_close();
     atomic_store(&st_bytes, total);
+    if (!leaving) for (int b = 0; b < REC_QFRAMES; b++) free(bufs[b]), bufs[b] = NULL;  // (hundreds of MB from 4K on)
     if (written > (uint64_t)rec_hz) last_mbps = (double)total * 8 / ((double)written / rec_hz) / 1e6;
     // (the file's name only: the user's name is in the path, and logs are posted with issues)
     const char *shown = seq ? rec_base : rec_path;  // (pictures: the folder)
@@ -761,7 +791,7 @@ static void make_name(char *out, size_t cap) {
         size_t skip = 0;
         if (*p == '{') {
             static const char *const keys[] = {"{date}", "{time}", "{res}", "{fps}", "{codec}"};
-            const char *vals[] = {date, tm_, res, fps, codecs[clampi(g_settings.rec_codec, 0, N_REC_CODECS - 1)]};
+            const char *vals[] = {date, tm_, res, fps, codecs[rec_codec_used()]};
             for (int k = 0; k < 5 && !put; k++)
                 if (!strncmp(p, keys[k], strlen(keys[k]))) put = vals[k], skip = strlen(keys[k]);
         }
@@ -813,8 +843,14 @@ static bool rec_make_path(void) {
 // played at all).
 static void rec_at_exit(void) {
     if (!enc_started) return;
+    leaving = true;
     rec_stop();
     pthread_join(enc, NULL), enc_started = false;
+}
+
+void rec_fail(const char *why) {
+    snprintf(last_error, sizeof last_error, "%s", why);
+    atomic_store(&error_ns, now_ns()), atomic_store(&want, false);
 }
 
 bool rec_start(uint32_t w, uint32_t h, int hz, const float *hdr) {
@@ -835,7 +871,13 @@ bool rec_start(uint32_t w, uint32_t h, int hz, const float *hdr) {
     atomic_store(&st_written, 0), atomic_store(&st_repeats, 0), atomic_store(&st_bytes, 0);
     atomic_store(&paused, false);
     limit_frames = (uint64_t)g_settings.rec_limit_min * 60 * (uint64_t)hz;
-    for (int b = 0; b < REC_QFRAMES; b++) { free(bufs[b]); bufs[b] = malloc((size_t)w * h * bpp); buf_busy[b] = false; }
+    nbufs = big() ? REC_QFRAMES / 2 : REC_QFRAMES;
+    bool room = true;
+    for (int b = 0; b < REC_QFRAMES; b++) {
+        free(bufs[b]), bufs[b] = b < nbufs ? malloc((size_t)w * h * bpp) : NULL, buf_busy[b] = false;
+        room &= b >= nbufs || bufs[b];
+    }
+    if (!room) { rec_fail("Not enough memory for that size"); return false; }
     if (!audio) audio = malloc((size_t)REC_AUDIO * 4);
     memset(items, 0, sizeof items);
     a_in = a_out = 0;
