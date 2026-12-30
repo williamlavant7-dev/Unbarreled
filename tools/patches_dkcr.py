@@ -70,6 +70,8 @@ HOOKS = {
                          'rotation step made a unit quaternion (runtime/hle/hooks.c)'),
     A.BARREL_GRAB_SITE: ((0x97fffafa, 0x97fffb0a), (), 'bl BarrelCannon.GrabPlayer (1.1.0, 1.0.0): '
                          'BarrelCannon.CheckForPlayerGrab, skipped for Rambi carrying DK (runtime/hle/cheats.c)'),
+    A.TIE_WIPE_START_SITE: ((0xd001fd76, 0x900171f6), (), 'adrp x22 (1.1.0, 1.0.0): UnityCDKTieWipeAdapter.StartAnimation after '
+                            'Play, the wipe\'s first frame drawn at its start (runtime/hle/hooks.c)'),
 }
 
 

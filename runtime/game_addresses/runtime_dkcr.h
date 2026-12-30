@@ -234,6 +234,10 @@ GA_ADDR(HUD_PARTNER_DIXIE_FN,             0x7002db4880)  // (SetForDixie, after 
 // ... and the hint pig's bubbles: KongTextPane.Awake, KongHeadSetActive
 GA_ADDR(HINT_HEAD_FN,                     0x7002da6f00)
 GA_ADDR(HINT_HEAD_FN_END,                 0x7002da7160)
+// the DK tie wipe's first frame (runtime/hle/hooks.c): UnityEngine.Time.get_deltaTime, Animancer
+// AnimancerState.set_TimeD
+GA_ADDR(TIME_DELTA,                       0x700504e0e0)
+GA_ADDR(ANIMANCER_SET_TIME,               0x70020eef00)
 // ... the loading screen's Kongs: Globals.spWorldTransManager -> m_UnityCWorldTransManagerAdapter (+0x10), its
 // m_kongModel and the partners after it (Diddy, Dixie), mrModelObject.SetModelSkin and m_CurrentSkin
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xb10)

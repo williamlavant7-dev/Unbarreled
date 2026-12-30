@@ -198,6 +198,10 @@ GA_ADDR(HUD_PARTNER_FN_END,               0)
 GA_ADDR(HUD_PARTNER_DIXIE_FN,             0)  // (SetForDixie, after SetForDiddy)
 GA_ADDR(HINT_HEAD_FN,                     0x70027c2ae0)
 GA_ADDR(HINT_HEAD_FN_END,                 0x70027c2e00)
+// the DK tie wipe's first frame (runtime/hle/hooks.c): UnityEngine.Time.get_deltaTime, Animancer
+// AnimancerState.set_TimeD
+GA_ADDR(TIME_DELTA,                       0x70040e69f0)
+GA_ADDR(ANIMANCER_SET_TIME,               0x7001caa600)
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xaf0)
 GA_ADDR(LOADING_MODELS,                   0x68)
 GA_ADDR(LOADING_MODEL_COUNT,              2)

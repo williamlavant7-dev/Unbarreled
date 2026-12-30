@@ -239,6 +239,31 @@ void hooks_init(void) {
     hud_init();
 }
 
+// The DK tie that wipes to and from the loading screen: UpdateTransition sets its animation's time each frame, from 0
+// the frame after it started, but on the frame it starts Unity's own update moves it by that frame's deltaTime. After
+// a long frame (a level just loaded) the tie was drawn far into the picture for one frame, then came in from the edge.
+// It starts that much before its first frame instead.
+static void tie_wipe_start(Cpu *c) {
+    uint64_t x[32], sp = c->sp, nzcv = c->nzcv, state = c->x[0];
+    if (!state) return;
+    __uint128_t v[32];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    c->x[0] = 0;  // (its MethodInfo)
+    guest_call(c, GA(TIME_DELTA));
+    float dt;
+    memcpy(&dt, &c->v[0], 4);
+    double t = -(double)dt;
+    c->v[0] = 0;
+    memcpy(&c->v[0], &t, 8);
+    c->x[0] = state, c->x[1] = 0;
+    guest_call(c, GA(ANIMANCER_SET_TIME));
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+    c->sp = sp;
+    c->nzcv = nzcv;
+}
+
 int rt_hook(Cpu *c, uint64_t site) {
     if (site == GA(ROOT_MOTION_SITE)) {  // each animation with root motion, each frame
         root_motion_step(c);
@@ -256,6 +281,10 @@ int rt_hook(Cpu *c, uint64_t site) {
     if (site == GA(BARREL_GRAB_SITE)) return cheats_barrel_grab(c, c->x[1]);  // (1: the grab is skipped)
     if (site == GA(CAMERA_PROJECTION_SITE)) {  // Camera::GetProjectionMatrix
         camera_aspect(c);
+        return 0;
+    }
+    if (site == GA(TIE_WIPE_START_SITE)) {
+        tie_wipe_start(c);
         return 0;
     }
     if (site == GA(START_SOUND_SITE)) {  // the sound a level starts with, just started
