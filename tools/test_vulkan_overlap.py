@@ -149,6 +149,7 @@ static uint8_t *heap_mem;
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 static uint64_t heap_size = 16ull << 20;  // (the test ranges below sit under 8 MB; the ring follows at 16 MB)
 static uint64_t kernel_heap_size(void) { return heap_size; }
+static void kernel_window_keep_all(void) {}
 static unsigned commits;
 static void plat_commit(uint64_t addr, uint64_t size) { assert(addr == HEAP_BASE + heap_size && size == (16ull << 20)); commits++; }
 // The OS's page write tracking (exec.c pages_cpu_written over plat_written_pages): 4 KB dirty bits the test sets
