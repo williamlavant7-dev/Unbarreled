@@ -203,6 +203,14 @@ GA_ADDR(LOAD_SCENE_MOVE_NEXT,             0x7001f874f0)
 // the DK tie wipe's first frame (runtime/hle/hooks.c): UnityEngine.Time.get_deltaTime, Animancer
 // AnimancerState.set_TimeD
 GA_ADDR(TIME_DELTA,                       0x70040e69f0)
+// Unity's clock while recording (runtime/hle/hooks.c clock_update): its TimeManager's update (once a frame, called
+// through its vtable), in the TimeManager the unscaled time so far and the origin it's counted from (doubles, in seconds),
+// and the engine's own UnityEngine.Time::set_captureDeltaTime
+GA_ADDR(TIME_UPDATE,                      0x700087fe28)
+GA_ADDR(TIME_UNSCALED,                    0x70)
+GA_ADDR(TIME_ORIGIN,                      0xe8)
+GA_ADDR(TIME_RATIONAL,                    0)
+GA_ADDR(TIME_SET_CAPTURE_DELTA,           0x700168b880)
 GA_ADDR(ANIMANCER_SET_TIME,               0x7001caa600)
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xaf0)
 GA_ADDR(LOADING_MODELS,                   0x68)

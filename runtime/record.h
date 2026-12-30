@@ -3,7 +3,8 @@
 //
 // Nothing is dropped: the recording runs on the game's own clock, one video frame per game frame. When the PC can't
 // keep up (encoding, a slow GPU) the game slows down while recording instead - DKCR steps its world a fixed amount per
-// frame, so the video still plays at full speed and smooth. Its sound is locked to the frames recorded (the audio
+// frame, and Unity's clock goes by the frames too meanwhile (runtime/hle/hooks.c clock_update), so the video still plays
+// at full speed and smooth. Its sound is locked to the frames recorded (the audio
 // output waits for the video, and each frame for the sound before it), so the two stay in step however slow the game
 // ran.
 #pragma once

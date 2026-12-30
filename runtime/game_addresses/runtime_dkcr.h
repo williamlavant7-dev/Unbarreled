@@ -239,6 +239,15 @@ GA_ADDR(LOAD_SCENE_MOVE_NEXT,             0x700238cce0)
 // the DK tie wipe's first frame (runtime/hle/hooks.c): UnityEngine.Time.get_deltaTime, Animancer
 // AnimancerState.set_TimeD
 GA_ADDR(TIME_DELTA,                       0x700504e0e0)
+// Unity's clock while recording (runtime/hle/hooks.c clock_update): its TimeManager's update (once a frame, called
+// through its vtable), in the TimeManager the unscaled time so far and the origin it's counted from (RationalTimes: int64 count, uint32
+// denominator and numerator of a tick),
+// and the engine's own UnityEngine.Time::set_captureDeltaTime
+GA_ADDR(TIME_UPDATE,                      0x7000a30130)
+GA_ADDR(TIME_UNSCALED,                    0xa8)
+GA_ADDR(TIME_ORIGIN,                      0x190)
+GA_ADDR(TIME_RATIONAL,                    1)
+GA_ADDR(TIME_SET_CAPTURE_DELTA,           0x7001aa61e0)
 GA_ADDR(ANIMANCER_SET_TIME,               0x70020eef00)
 // ... the loading screen's Kongs: Globals.spWorldTransManager -> m_UnityCWorldTransManagerAdapter (+0x10), its
 // m_kongModel and the partners after it (Diddy, Dixie), mrModelObject.SetModelSkin and m_CurrentSkin

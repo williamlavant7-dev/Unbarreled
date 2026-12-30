@@ -20,6 +20,7 @@
 
 #include "../cpu.h"
 #include "../hle.h"
+#include "../record.h"
 #include "../rt.h"
 
 void cheats_frame(Cpu *c);  // runtime/hle/cheats.c
@@ -27,6 +28,7 @@ bool cheats_barrel_grab(Cpu *c, uint64_t player);
 void cheats_init(void);
 void load_ahead_init(void);
 void hud_init(void);         // runtime/hle/hud.c
+int rt_frame_hz(void);       // runtime/hle/vi.c
 bool rt_dkcr_aspect_stale(float aspect);  // runtime/nvn/output_scale.c
 
 static Cpu *main_cpu;  // the game's main thread (dk3ds.Main.Update runs there)
@@ -233,9 +235,61 @@ static void loc_set_key(Cpu *c) {
     c->nzcv = nzcv;
 }
 
+// A recording's file has one frame per game frame, however long the PC took to draw it (runtime/record.h). The world
+// moves a fixed step a frame, but what goes by Unity's clock took each frame's real time: recorded in 8K at 24 fps, the
+// loading screen's running Kongs went 2.5 times too fast in the video. While a recording runs, each frame is one video
+// frame long for Unity too: its scaled time by its own setting for this (captureDeltaTime; 0: real time), and its
+// unscaled time, which that leaves real and which the Kongs' animators, cannons' cooldowns and the panels go by, by
+// moving the origin it's counted from on by what the frame took beyond that (it goes on from there afterwards).
+// The engine's update takes the TimeManager and the time now, in seconds; the animators take their step right after it.
+static void clock_update(Cpu *c) {
+    static bool on;
+    bool want = rec_running() && !rec_paused();
+    GuestFn update = dispatch_lookup(GA(TIME_UPDATE));
+    if (!update) FATAL("no function at the TimeManager's update\n");
+    if (want != on) {
+        uint64_t x[32], sp = c->sp, nzcv = c->nzcv;
+        __uint128_t v[32];
+        memcpy(x, c->x, sizeof x);
+        memcpy(v, c->v, sizeof v);
+        float dt = want ? 1.0f / (float)rt_frame_hz() : 0.0f;
+        c->v[0] = 0;
+        memcpy(&c->v[0], &dt, sizeof dt);
+        guest_call(c, GA(TIME_SET_CAPTURE_DELTA));
+        memcpy(c->x, x, sizeof x);
+        memcpy(c->v, v, sizeof v);
+        c->sp = sp;
+        c->nzcv = nzcv;
+        on = want;
+        LOG("[rec] the game's clock goes by %s\n", on ? "the frames recorded" : "real time");
+    }
+    if (on) {
+        uint8_t *origin = (uint8_t *)(uintptr_t)(c->x[0] + GA(TIME_ORIGIN)), *time = (uint8_t *)(uintptr_t)(c->x[0] + GA(TIME_UNSCALED));
+        double now, step = 1.0 / rt_frame_hz();
+        memcpy(&now, &c->v[0], sizeof now);
+        if (GA(TIME_RATIONAL)) {
+            uint32_t tick[2];  // denominator, numerator (1/141120000 s, the same in both)
+            int64_t t, o;
+            memcpy(&t, time, sizeof t);
+            memcpy(tick, time + 8, sizeof tick);
+            if (tick[1]) {
+                o = (int64_t)((now - step) * tick[0] / tick[1]) - t;
+                memcpy(origin, &o, sizeof o);
+            }
+        } else {
+            double t, o;
+            memcpy(&t, time, sizeof t);
+            o = now - step - t;
+            memcpy(origin, &o, sizeof o);
+        }
+    }
+    update(c);
+}
+
 void hooks_init(void) {
     hle_override(GA(LOC_SET_KEY), loc_set_key, "LocalizationTarget.SetLocalizationKey");
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
+    hle_override(GA(TIME_UPDATE), clock_update, "TimeManager.Update");
     cheats_init();
     load_ahead_init();
     hud_init();
