@@ -5838,6 +5838,100 @@ static void vc_mark_sbufs(int stage) {
     }
 }
 
+// ---- compute outputs across a heap chunk boundary, drawn before the GPU is done
+// In lazy mode a vertex / index range over a chunk boundary has no buffer to be read in place from. While a compute
+// dispatch's writes to it are still pending the vertex cache leaves it alone too, and a copy by the CPU at the draw
+// takes the bytes from before the dispatch: DKCR's loading screen drew a skinned DK for one frame with what the memory
+// held before him, stretched across the screen, when his new output buffer lay over a 16 MB boundary (3 of 6 loads
+// in one run; later frames drew the previous pose, which nobody sees). So the GPU copies such an output into a buffer
+// of its own right after the dispatch, and draws take it until the writes are done. Every later dispatch that writes
+// into a range kept here refreshes that part. (A vertex / fragment shader's stores are inside a pass: not taken.)
+// LARECOMP_VK_CROSS_COPY=0: off.
+typedef struct { uint64_t lo, hi, cap, seq, used_seq, serial; VkBuffer buf; VmaAllocation mem; } CrossEnt;  // (heap offsets)
+#define CROSS_MAX 64
+static CrossEnt cross_tab[CROSS_MAX];
+static uint64_t cross_serial;
+
+static CrossEnt *cross_entry(uint64_t lo, uint64_t hi) {
+    uint64_t done = vk_completed_seq(), size = hi - lo;
+    CrossEnt *fit = NULL, *empty = NULL, *idle = NULL;
+    for (int i = 0; i < CROSS_MAX; i++) {
+        CrossEnt *e = &cross_tab[i];
+        if (!e->buf) { if (!empty) empty = e; continue; }
+        if (e->lo == lo && e->hi == hi) return e;
+        if (e->used_seq > done) continue;
+        if (e->cap >= size && (!fit || e->cap < fit->cap)) fit = e;
+        if (!idle || e->used_seq < idle->used_seq) idle = e;
+    }
+    CrossEnt *e = fit && fit->cap <= size * 4 ? fit : empty ? empty : idle;
+    if (!e) return NULL;  // (all in flight: the CPU's copy, as before)
+    if (e != fit) {
+        if (e->buf) vmaDestroyBuffer(g_vk.vma, e->buf, e->mem);
+        memset(e, 0, sizeof *e);
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
+                                 .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &e->buf, &e->mem, NULL) != VK_SUCCESS) { memset(e, 0, sizeof *e); return NULL; }
+        e->cap = size;
+    }
+    e->lo = lo, e->hi = hi, e->seq = 0;
+    return e;
+}
+
+// After a storing dispatch (outside a pass): its outputs over a boundary, and its writes into ranges kept already.
+static void cross_after_dispatch(VkCommandBuffer cb, uint64_t code) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("LARECOMP_VK_CROSS_COPY"); on = !v || atoi(v) != 0; }
+    if (!on || !gc_lazy) return;
+    uint64_t done = vk_completed_seq(), pend = vk_pending_seq();
+    CrossEnt *fresh[16];
+    int nfresh = 0;
+    bool barrier = false;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < 16; i++) {
+            uint64_t a = sbufs(5)[i].addr, sz = sbufs(5)[i].size;
+            if (a < HEAP_BASE || !sz || a - HEAP_BASE + sz > HEAP_MAX || cs_slot_class(code, true, i) == 0) continue;
+            uint64_t lo = a - HEAP_BASE, hi = lo + sz;
+            if (!pass) {  // (the ranges to keep)
+                if (sz > VC_MAX_RANGE || lo >> gc_shift == (hi - 1) >> gc_shift || !gmem_covers(lo, sz)) continue;
+                CrossEnt *e = cross_entry(lo, hi);
+                if (!e) continue;
+                e->seq = e->used_seq = pend, e->serial = ++cross_serial;
+                fresh[nfresh++] = e;
+                if (!barrier) vk_full_barrier(cb), barrier = true;
+                VkBufferCopy c = {lo, 0, sz};
+                gmem_copy(cb, e->buf, &c, 1, false);
+                continue;
+            }
+            for (int k = 0; k < CROSS_MAX; k++) {  // (the part of an older one this slot wrote)
+                CrossEnt *e = &cross_tab[k];
+                if (!e->buf || e->seq <= done || e->lo >= hi || e->hi <= lo) continue;
+                bool made = false;
+                for (int j = 0; j < nfresh; j++) made |= fresh[j] == e;
+                if (made) continue;
+                uint64_t x = lo > e->lo ? lo : e->lo, y = hi < e->hi ? hi : e->hi;
+                if (!gmem_covers(x, y - x)) continue;
+                if (!barrier) vk_full_barrier(cb), barrier = true;
+                VkBufferCopy c = {x, x - e->lo, y - x};
+                gmem_copy(cb, e->buf, &c, 1, false);
+                e->seq = e->used_seq = pend;
+            }
+        }
+}
+
+static bool cross_lookup(uint64_t o, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
+    uint64_t done = vk_completed_seq();
+    CrossEnt *b = NULL;
+    for (int i = 0; i < CROSS_MAX; i++) {
+        CrossEnt *e = &cross_tab[i];
+        if (e->buf && e->seq > done && e->lo <= o && e->hi >= o + size && (!b || e->serial > b->serial)) b = e;
+    }
+    if (!b) return false;  // (written by the CPU, or the GPU is done: the bytes in the heap are current)
+    b->used_seq = vk_pending_seq();
+    *buf = b->buf, *off = o - b->lo;
+    return true;
+}
+
 static bool vcache_lookup(uint64_t addr, uint64_t size, VkBuffer *buf, VkDeviceSize *off) {
     if (vc_on < 0) {
         const char *e = getenv("LARECOMP_VK_VCACHE");
@@ -6058,7 +6152,8 @@ static bool guest_direct_(int kind, uint64_t addr, uint64_t size, VkBuffer *buf,
         if (vcache_lookup(addr, size, buf, off)) return true;
         // Crossing chunks: no one buffer holds it in place - copied (the vertex cache above takes such ranges: DKCR's
         // world map binds a 4 MB vertex buffer across a 16 MB chunk boundary, ~2.5 MB copied a draw, 8 GB a second)
-        if ((int)((o + size - 1) >> gc_shift) != k) return false;
+        // - unless a dispatch's writes to it are pending: the GPU's own copy (cross_after_dispatch)
+        if ((int)((o + size - 1) >> gc_shift) != k) return cross_lookup(o, size, buf, off);
         heap_clean(addr, size);
         *buf = gc[k].buf;
         *off = o - ((uint64_t)k << gc_shift);
@@ -6923,7 +7018,10 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         if (gmir_on()) gmir_after_dispatch(cb);  // (its slots: readbacks; what follows reads the slots)
         else gfast_finish(cb);
     }
-    if (cp->si->uses_gmem_store) vc_mark_sbufs(5);
+    if (cp->si->uses_gmem_store) {
+        vc_mark_sbufs(5);
+        cross_after_dispatch(cb, st.program->stages[5].code_addr);
+    }
     stat_dispatches++;
 }
 
