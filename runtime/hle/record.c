@@ -21,7 +21,7 @@
 
 #define REC_RATE 48000          // the recording's sound: 48 kHz stereo (the game's own output)
 #define REC_QFRAMES 6           // video frames waiting for the encoder before the game waits for it
-#define REC_ITEMS 64            // frames and repeats waiting (in order of index)
+#define REC_ITEMS 1024          // frames and repeats waiting (in order of index): 4 s of repeats at 240 fps
 #define REC_AUDIO (REC_RATE * 4)  // the sound waiting, in sample frames
 #define REC_LEAD 3              // frames of sound allowed ahead of the frames captured
 #define REC_STALL_NS 1000000000ull
@@ -111,9 +111,13 @@ uint64_t rec_next_frame(void) {
     return i;
 }
 
-static bool item_add(uint64_t idx, uint8_t *data) {  // (lock held) false: no room
+// (lock held) false: no room. A repeat leaves REC_QFRAMES places: frames captured before it can still be on their way
+// (runtime/nvn/vulkan/capture.c CAP_SLOTS), and the encoder takes them in order. With the list filled by repeats in a
+// long stall, the frame it was waiting for had no place, and the game and the encoder waited for each other for good.
+static bool item_add(uint64_t idx, uint8_t *data) {
+    int left = data ? 0 : REC_QFRAMES;
     for (int i = 0; i < REC_ITEMS; i++)
-        if (!items[i].used) { items[i].idx = idx, items[i].data = data, items[i].used = true; return true; }
+        if (!items[i].used && left-- <= 0) { items[i].idx = idx, items[i].data = data, items[i].used = true; return true; }
     return false;
 }
 
