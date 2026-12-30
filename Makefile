@@ -215,6 +215,50 @@ endif
 GAMELIB_SRCS := tools/game_addresses.py runtime/game_addresses/versions.h $(wildcard runtime/game_addresses/patches_*.h) tools/gen.py tools/lifter.py tools/analyze.py tools/nso.py tools/passes.py tools/patches.py tools/patches_dkcr.py tools/chunk_bounds.py \
                 tools/simd_c.py tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
                 runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h
+ifeq ($(DKCR_FULL6M),1)
+ifneq ($(DKCR_REFERENCE6L),1)
+$(error DKCR_FULL6M requires the separate reference target)
+endif
+ifneq ($(PLATFORM)-$(WINARCH)-$(GEN)$(DYN_BASE),windows-x86_64-generated)
+$(error Native surround requires Windows x64 and a fixed-base build)
+endif
+override DKCR6K_POLICY_DIR := runtime/audio_surround/profiles
+override DKCR6M_TIMELINE := $(DKCR6K_POLICY_DIR)/timeline_effects.inc
+NATIVE51_HEADERS := $(addprefix runtime/audio_surround/,reference6l.h direct6k.h direct4z_host.h)
+$(B)/rt/gamebuild.o: RTFLAGS += -DDKCR_FULL6M=1
+DKCR_PROFILE_INPUTS := $(DKCR6K_POLICY_DIR)/surround_policy.inc $(DKCR6K_POLICY_DIR)/mono_clips.inc $(DKCR6M_TIMELINE)
+ifneq ($(words $(wildcard $(DKCR_PROFILE_INPUTS))),3)
+$(error Native surround requires all three profile inputs)
+endif
+GAMELIB_SRCS += tools/dkcr_direct6k_ops.py runtime/audio_surround/full6m.inc runtime/audio_surround/direct4z.h runtime/audio_surround/direct4z.cpp runtime/audio_surround/direct4z_host.cpp runtime/audio_surround/direct4z_host.h $(DKCR_PROFILE_INPUTS)
+$(B)/rt/audio_surround/observe6l.o: runtime/audio_surround/full6m.inc $(DKCR6M_TIMELINE)
+$(B)/rt/audio_surround/observe6l.o: RTFLAGS += -I$(dir $(DKCR6M_TIMELINE))
+GAMELIB_SRCS += runtime/audio_output_mode.h runtime/audio_surround/direct6k.h
+GENFLAGS += -DDKCR_FULL6M=1
+$(B)/rt/audio_surround/observe6l.o $(B)/rt/audio_surround/direct6k.o $(B)/rt/hle/hooks.o: RTFLAGS += -DDKCR_FULL6M=1
+endif
+ifeq ($(DKCR_REFERENCE6L),1)
+ifneq ($(DKCR_OBSERVE6L),1)
+$(error Reference needs the same assignment and consumption sites)
+endif
+ifeq ($(strip $(DKCR6K_POLICY_DIR)),)
+$(error Missing native profiles)
+endif
+GAMELIB_SRCS += runtime/audio_surround/reference6l.h runtime/audio_surround/selected6l.inc runtime/audio_surround/direct6k.c
+$(B)/rt/audio_surround/observe6l.o $(B)/rt/audio_surround/direct6k.o $(B)/rt/hle/hooks.o: RTFLAGS += -DDKCR_REFERENCE6L
+$(B)/rt/audio_surround/observe6l.o: runtime/audio_surround/selected6l.inc runtime/audio_surround/reference6l.h
+endif
+ifeq ($(DKCR_OBSERVE6L),1)
+ifneq ($(DKCR_DIRECT6K),)
+$(error Do not mix native generation with a legacy direct build)
+endif
+ifeq ($(B),build)
+$(error Use a separate B directory for native audio)
+endif
+GAMELIB_SRCS += tools/observe6l.py tools/dkcr_direct6k.py runtime/audio_surround/observe6l.c runtime/game_addresses/runtime_dkcr.h
+RT_SRC += runtime/audio_surround/observe6l.c
+$(B)/rt/hle/hooks.o: RTFLAGS += -DDKCR_OBSERVE6L
+endif
 GAMELIB_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 # The library's own id adds the game's main build ID (what `make gen` generated from: $(GEN)/main/main_build_id.txt),
 # so game code for another game version is never loaded (runtime/gamelib.h gamelib_full_id)
@@ -224,6 +268,7 @@ GAMELIB_FULL_ID := $(GAMELIB_ID)-$(or $(GAMELIB_BUILD),unknown)
 # base keeps the start screen's earlier build pieces: only the pieces whose generated C changed are compiled again
 # (runtime/gamebuild.c). Another base: everything is compiled again.
 GAMELIB_BASE_SRCS := runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/fetch_zig.sh
+GAMELIB_BASE_SRCS += $(NATIVE51_HEADERS)
 GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS) $(GAMELIB_SHARED)') | \
                      (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 # The iOS library the start screen can build on any desktop (runtime/gamebuild.c GAMEBUILD_IOS): the id and flags of
@@ -232,6 +277,20 @@ GAMELIB_BASE_ID := $(shell (cat $(GAMELIB_BASE_SRCS); echo '$(GENFLAGS) $(GAMELI
 GENFLAGS_IOS := $(GENFLAGS_BASE) -DLARECOMP_DYN_BASE
 GAMELIB_IOS_ID := $(shell (cat $(GAMELIB_SRCS); echo '$(GENFLAGS_IOS)') | (shasum -a 256 2>/dev/null || sha256sum) | cut -c1-16)
 
+# Only the native target needs the positioning and coefficient sources.
+ifeq ($(DKCR_FULL6M),1)
+SURROUND_SRC := $(addprefix runtime/audio_surround/,direct4z.cpp direct4z_host.cpp direct6k.c speaker6k.cpp geometry5j.cpp parity5i.cpp reference5j.cpp routing5b.cpp writer5j.cpp)
+$(B)/rt/audio_surround/direct4z.o: CXXFLAGS += -I$(DKCR6K_POLICY_DIR)
+$(B)/rt/audio_surround/direct4z.o: $(DKCR6K_POLICY_DIR)/surround_policy.inc $(DKCR6K_POLICY_DIR)/mono_clips.inc
+$(B)/rt/audio_surround/direct4z.o $(B)/rt/audio_surround/direct4z_host.o: runtime/audio_surround/direct4z.h
+$(B)/rt/audio_surround/direct4z_host.o $(B)/rt/audio_surround/direct6k.o: runtime/audio_surround/direct4z_host.h
+$(B)/rt/audio_surround/direct6k.o $(B)/rt/hle/hooks.o: runtime/audio_surround/direct6k.h
+$(B)/rt/audio_surround/direct6k.o $(B)/rt/audio_surround/observe6l.o: runtime/audio_scalar.h
+RT_HDRS += $(wildcard runtime/audio_surround/*.h)
+endif
+$(B)/rt/kernel.o: runtime/audio_scalar.h
+$(B)/rt/hle/hooks.o: runtime/source_layout.h
+RT_SRC += $(SURROUND_SRC)
 RT_OBJ   := $(patsubst runtime/%.cpp,$(B)/rt/%.o,$(patsubst runtime/%.c,$(B)/rt/%.o,$(RT_SRC)))
 # no path of this machine in what ships: debug info and __FILE__ name the checkout as "." (Windows: its C:/ form too)
 PATHMAP  := -ffile-prefix-map=$(CURDIR)=. $(if $(filter windows,$(PLATFORM)),-ffile-prefix-map=$(shell cygpath -m '$(CURDIR)')=.)
@@ -240,6 +299,15 @@ CXXFLAGS := -O2 -g -std=c++17 -I$(IMGUI) -I$(IMGUI)/backends -Iruntime -Iruntime
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB))
 
+ifeq ($(DKCR_OBSERVE6L),1)
+OBS6L := $(addprefix $(B)/obj/main/main_,014.o 015.o 020.o 028.o 637.o 647.o 1461.o 1463.o)
+ifeq ($(DKCR_FULL6M),1)
+OBS6L += $(B)/obj/main/main_1413.o $(B)/obj/main/main_1460.o
+endif
+$(OBS6L): $(B)/obj/main/%.o: $(B)/observed/%.c runtime/cpu.h runtime/simd.h runtime/simd_fp.h $(NATIVE51_HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(GENFLAGS) -c $< -o $@
+endif
 $(B)/obj/%.o: $(GEN)/%.c runtime/cpu.h runtime/simd.h runtime/simd_fp.h
 	@mkdir -p $(dir $@)
 	@$(CC) $(GENFLAGS) -c $< -o $@
@@ -284,6 +352,8 @@ TRANSLATOR_ID := $(shell cat $(TRANSLATOR_SRCS) | (shasum -a 256 2>/dev/null || 
 $(B)/rt/nvn/shader_prep.o: $(TRANSLATOR_SRCS)
 $(B)/rt/nvn/shader_prep.o: RTFLAGS += -DSHADER_TRANSLATOR_ID='"$(TRANSLATOR_ID)"'
 
+# Preserve the tested native coefficient arithmetic; do not contract FP operations.
+$(patsubst runtime/%.cpp,$(B)/rt/%.o,$(filter %.cpp,$(SURROUND_SRC))): CXXFLAGS += -fno-fast-math -ffp-contract=off
 $(B)/rt/%.o: runtime/%.cpp $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(OSFLAGS) -c $< -o $@
@@ -344,6 +414,22 @@ gen:
 	cd tools && ../$(PY) gen.py sdk "$(GAME_EXEFS)/sdk" 0x7008000000 ../$(GEN)/sdk --hle ../runtime/hle/hle_symbols.txt $(GENSIMD)
 	cd tools && ../$(PY) gen.py subsdk0 "$(GAME_EXEFS)/subsdk0" 0x7007000000 ../$(GEN)/subsdk0 $(GENSIMD)
 	cd tools && ../$(PY) gen.py main "$(GAME_EXEFS)/main" 0x7000000000 ../$(GEN)/main $(GENSIMD)
+
+# Separate opt-in Windows builds. Both paths use the same checked transformation.
+NATIVE51_FLAGS := DKCR_DIRECT6K= DKCR_OBSERVE6L=1 DKCR_REFERENCE6L=1 DKCR_FULL6M=1
+NATIVE51_BUILD ?= build/native51
+.PHONY: native51
+native51:
+ifeq ($(PLATFORM)-$(WINARCH),windows-x86_64)
+ifeq ($(GEN)$(DYN_BASE),generated)
+	$(PY) tools/observe6l.py "$(NATIVE51_BUILD)/observed" --reference --full6m
+	$(MAKE) B="$(NATIVE51_BUILD)" $(NATIVE51_FLAGS) all
+else
+	@echo "Native 5.1 currently requires the fixed-base generated tree"; exit 1
+endif
+else
+	@echo "Native 5.1 currently validated on Windows only"; exit 1
+endif
 
 gen-objs: $(GEN_OBJ)
 
@@ -412,6 +498,9 @@ dmg: app
 # under emulation, everything else is ARM64.
 DIST     := build/dist/Unbarreled
 WIN_B    := build/win-release
+.PHONY: dist-native51
+dist-native51: gen-helper
+	$(MAKE) B=build/win-native51 WIN_B=build/win-native51 $(NATIVE51_FLAGS) dist
 # the zip's platform name, as the update check names it (runtime/ui/launcher.mm LARECOMP_PLATFORM)
 WINZIP   := windows-$(if $(filter aarch64,$(WINARCH)),arm64,x64)
 deps-windows:
@@ -429,6 +518,10 @@ dist:
 	cp -R build/zig-slim "$(DIST)/zig"
 	cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
 	    "$(DIST)/gamelib-src/"
+ifeq ($(DKCR_FULL6M),1)
+	mkdir -p "$(DIST)/gamelib-src/audio_surround"
+	cp $(NATIVE51_HEADERS) "$(DIST)/gamelib-src/audio_surround/"
+endif
 	cp docs/icon/icon_1024.png "$(DIST)/icon.png"
 	cp third_party/fonts/Baloo2/Baloo2-SemiBold.ttf "$(DIST)/"  # (start screen font, OFL)
 	cp third_party/fonts/Baloo2/OFL.txt "$(DIST)/Baloo2-OFL.txt"

@@ -5,10 +5,8 @@
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
-#include "platform.h"  // (PLAT_TOUCH, before the blocks below)
-#if PLAT_TOUCH
 #include <stdatomic.h>
-#endif
+#include "platform.h"  // (PLAT_TOUCH, before the blocks below)
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #elif defined(_WIN32)
@@ -40,8 +38,8 @@ static const char *settings_file(void) {
 const char *const g_screen_filters[N_SCREEN_FILTERS] = {LN("Off"), LN("Game Boy"), LN("Game Boy Color"),
                                                         LN("Grayscale")};
 static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameboy", "gameboy_color", "grayscale"};  // (else: off)
-const char *const g_audio_outs[N_AUDIO_OUTS] = {LN("Stereo"), LN("5.1")};
-static const char *const k_audio_out_keys[N_AUDIO_OUTS] = {"stereo", "5.1"};  // (else: stereo)
+const char *const g_audio_outs[N_AUDIO_OUTS] = {LN("2.0"), LN("5.1 (upmix)"), LN("5.1 (native)")};
+static const char *const k_audio_out_keys[N_AUDIO_OUTS] = {"stereo", "5.1", "5.1_native"};  // (else: stereo)
 static const char *const k_prompt_names[N_PROMPTS] = {"auto", "nintendo", "xbox", "xbox360", "playstation", "ps4", "ps3"};
 
 // the on-screen controls' ini names (touch_ctl_<name>; runtime/ui/mobile/touch_controls.mm's order)
@@ -222,6 +220,38 @@ void settings_resolve_defaults(bool integrated) {
         g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "metalfx",
         g_settings.upscaler_auto ? "default" : "chosen", res_name(g_settings.res_mode), g_settings.res_auto ? "default" : "chosen",
         g_settings.dyn_res ? ", dynamic" : "", g_settings.antialias == AA_SMAA ? "smaa" : "off");
+}
+
+/* Active format is chosen before the guest opens audio. The requested
+ * menu value can differ until the next boot. Legacy stereo/upmix stays live. */
+static atomic_int audio_active = AUDIO_OUT_STEREO;
+static atomic_bool audio_native_available, audio_suspended;
+
+void settings_audio_suspend(void) { atomic_store(&audio_suspended, true); }
+bool settings_audio_suspended(void) { return atomic_load(&audio_suspended); }
+
+void settings_audio_begin(bool native_supported) {
+    atomic_store(&audio_active, audio_output_boot_mode(g_settings.audio_out, native_supported));
+    atomic_store(&audio_suspended, false);
+    atomic_store(&audio_native_available, native_supported);
+    if (g_settings.audio_out == AUDIO_OUT_NATIVE_51 && !native_supported)
+        LOG("[audio] Native 5.1 unavailable; using 5.1 upmix for this boot\n");
+}
+
+int settings_audio_active(void) { return atomic_load(&audio_active); }
+bool settings_audio_native_available(void) { return atomic_load(&audio_native_available); }
+
+void settings_audio_select(int mode) {
+    g_settings.audio_out = audio_output_normalize(mode);
+    atomic_store(&audio_active, audio_output_live_mode(settings_audio_active(), g_settings.audio_out,
+                                                       settings_audio_native_available()));
+    LOG("[audio] output selected=%d active=%d restart=%d\n", g_settings.audio_out,
+        settings_audio_active(), settings_audio_restart_required());
+}
+
+bool settings_audio_restart_required(void) {
+    return audio_output_restart_needed(settings_audio_active(), g_settings.audio_out,
+                                        settings_audio_native_available());
 }
 
 void settings_load(void) {
@@ -476,7 +506,7 @@ void settings_save(void) {
     fprintf(f, "aspect = %s\n", s.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", s.fullscreen);
     fprintf(f, "volume = %.2f\n", s.volume);
-    fprintf(f, "audio_output = %s\n", k_audio_out_keys[s.audio_out == AUDIO_OUT_51]);
+    fprintf(f, "audio_output = %s\n", k_audio_out_keys[audio_output_normalize(s.audio_out)]);
     fprintf(f, "reverb = %d\n", s.reverb);
     fprintf(f, "movie_audio = %d\n", s.movie_audio);
     fprintf(f, "audio_low_latency = %d\n", s.audio_low_latency);

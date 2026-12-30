@@ -210,3 +210,35 @@ def _anim_interval_start(gen, a):
 
 
 PATCHES[A.ANIM_INTERVAL_START_SITE] = _anim_interval_start
+
+
+# Native audio anchor: every site runs its original instruction.
+for _site, _word in (
+    (A.DKCR_AUDIT_ANIM_PRE, 0x94000081),
+    (A.DKCR_AUDIT_ANIM_POST, 0xf9400e88),
+    (A.DKCR_AUDIT_PLAY_PRE, 0x9409fc5e),
+    (A.DKCR_AUDIT_PLAY_POST, 0xb94d6369),
+    (A.DKCR_AUDIT_META_PRE, 0x97fff447),
+    (A.DKCR_AUDIT_META_POST, 0x39436661),
+    (A.DKCR_AUDIT_NODE_DESTROY, 0xa9bd7bfd),
+    (A.DKCR_AUDIT_NODE_NEW, 0xf9401c08),
+    (A.DKCR_AUDIT_OWNER_RESTART, 0x6dba23e9),
+    (A.DKCR_AUDIT_OWNER_ALLOC, 0xa9bb7bfd),
+    (A.DKCR_AUDIT_VOICE_APPLY, 0x6dbb23e9),
+    (A.DKCR_AUDIT_MATRIX_SET, 0xd10203ff),
+    (A.DKCR_AUDIT_LISTENER_UPDATE, 0xd10183ff),
+):
+    if _site:
+        if _site in HOOKS or _site in PATCHES:
+            raise ValueError("native audio anchor site collision")
+        HOOKS[_site] = (_word, (), "native audio anchor")
+
+# Private boot-latched format-only experiment; no routing activation.
+for _site, _word in (
+    (A.DKCR_SOURCE_INTERNAL_MODE, 0x52800048),
+    (A.DKCR_SOURCE_OUTPUT_CHANNELS, 0x52800056),
+):
+    if _site:
+        if _site in HOOKS or _site in PATCHES:
+            raise ValueError("native source-format site collision")
+        HOOKS[_site] = (_word, (), "private DKCR source-format experiment")

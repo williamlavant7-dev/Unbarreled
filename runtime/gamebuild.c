@@ -787,6 +787,12 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         add(&a, base[i]);
         add(&a, g->out);
         if (i == 1) { add(&a, "--hle"); add(&a, t.hle); }
+#if defined(_WIN64) && defined(__x86_64__) && defined(DKCR_FULL6M) && !defined(LARECOMP_DYN_BASE)
+        if (i == 0 && !ios) {
+            const GameVersion *gv = game_version_of(game_dir);
+            if (gv && !strcmp(gv->key, "dkcr")) add(&a, "--native51");
+        }
+#endif
 #ifdef LARECOMP_DYN_BASE
         add(&a, "--dyn-base");  // (rt.h: the window moves; the library follows it)
 #endif

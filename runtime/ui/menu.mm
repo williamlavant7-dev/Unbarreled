@@ -1324,15 +1324,34 @@ static void tab_audio(void) {
     if (opt_slider("Volume", &pct, 0, 200, 5, 100, "%g%%",
                    "The game's volume. 100% is normal, higher is louder."))
         g_settings.volume = pct / 100.0f;
-    opt_choice("Output", &g_settings.audio_out, g_audio_outs, N_AUDIO_OUTS, AUDIO_OUT_STEREO,
-               "Stereo for speakers and headphones. 5.1 spreads the game's stereo sound over all six speakers of a 5.1 system.");
+    const bool native_available = g_tabs_in_game && settings_audio_native_available();
+    int output = audio_output_boot_mode(g_settings.audio_out, native_available);
+    if (opt_choice("Output", &output, g_audio_outs, native_available ? N_AUDIO_OUTS : 2, AUDIO_OUT_STEREO,
+                   "2.0: Original stereo mix from the Switch version.\n"
+                   "5.1 (upmix): Expands the stereo mix to all six speakers.\n"
+                   "5.1 (native): Native 5.1 surround with Wii-inspired sound positioning, refined center-channel placement "
+                   "and corrected bass/LFE routing.\n\n"
+                   "Restart required when switching to or from native surround.")) {
+        settings_audio_select(output);
+        settings_save();
+    }
+    if (g_tabs_in_game && settings_audio_suspended())
+        opt_section("Native positioning suspended. Restart the game.");
+    if (g_tabs_in_game && settings_audio_restart_required()) {
+        opt_button_next();
+        if (opt_action("Restart game to apply audio output", "", "Progress since your last save is lost.")) {
+            settings_save();
+            game_restart(RT_REBOOT_GAME);
+            set_open(false);
+        }
+    }
     opt_toggle("Low latency", &g_settings.audio_low_latency, false,
                "Less delay between the game and its sound. Turn it off if the sound crackles. Changes the next time "
                "the game starts.");
     opt_toggle("Movie audio", &g_settings.movie_audio, true,
                "Sound in the opening and ending movies. Changes the next time a movie plays.");
     // (no Enable reverb: it switched the audio renderer's reverb, and DKCR never opens the renderer - its own echo is
-    // part of the stereo it sends to its audio output, runtime/services/audio.c)
+    // part of the mix it sends to its audio output, runtime/services/audio.c)
     opt_end();
 }
 
