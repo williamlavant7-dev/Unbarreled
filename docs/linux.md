@@ -1,8 +1,8 @@
 # Unbarreled on Linux (x86-64)
 
 Status: builds, sets itself up from the player's own game files and plays (title screen, world map, levels, online play
-with a Windows player). So far it has only run in WSL 2 (Ubuntu 24.04) with software Vulkan (llvmpipe): real graphics
-cards, controllers and the Steam Deck are not tested yet. aarch64 has not been built for Unbarreled.
+with a Windows player). Tested on Pop!_OS 24.04 with an RTX 3060 and a controller, and in WSL 2 (Ubuntu 24.04) with
+software Vulkan. AMD and Intel graphics and the Steam Deck are not tested yet. aarch64 has not been built for Unbarreled.
 
 ## Playing
 
