@@ -267,6 +267,19 @@ GA_ADDR(TRANSFORM_SET_LOCAL_SCALE,        0x7005054fa0)
 GA_ADDR(SEA_POINTS,                       0x12a318)
 GA_ADDR(GLOBALS_SPHERE_TESTER,            0xdb0)  // Globals.g_sphere_tester
 GA_ADDR(CREATURE_SCREEN_DISTANCES,        0x700249d490)  // Creature.GetDespawnFrustumDistances(out, out)
+GA_ADDR(MODEL_PRE_DRAW,                   0x7002b26370)  // ModelComponent.PreDraw(dt, sphere tester, camera)
+GA_ADDR(ANIMATION_PRE_DRAW,               0x7002b1b3b0)  // AnimationComponent.PreDraw(the same)
+GA_ADDR(DRAWABLES_PRE_DRAW,               0x7002b23850)  // DrawableSystem.ISPD_PreDraw(dt)
+GA_ADDR(OBJECT_INSTANTIATE,               0x7005046200)  // Object.Instantiate(original)
+GA_ADDR(TRANSFORM_SET_PARENT,             0x7005055750)  // SetParent(parent, worldPositionStays)
+GA_ADDR(TRANSFORM_SET_LOCAL_ROTATION,     0x70050546d0)
+GA_ADDR(TRANSFORM_GET_CHILD,              0x7005057d40)
+GA_ADDR(TRANSFORM_CHILD_COUNT,            0x70050570d0)
+GA_ADDR(RENDERER_GET_BOUNDS,              0x7004fed680)
+GA_ADDR(RENDERER_GET_ENABLED,             0x7004fee910)
+GA_ADDR(RENDERER_IN_STATIC_BATCH,         0x7004fefcf0)  // Renderer.get_isPartOfStaticBatch
+GA_ADDR(GAME_OBJECT_GET_TRANSFORM,        0x700503c2a0)
+GA_ADDR(GAME_OBJECT_SET_ACTIVE,           0x700503c700)
 // ... the loading screen's Kongs: Globals.spWorldTransManager -> m_UnityCWorldTransManagerAdapter (+0x10), its
 // m_kongModel and the partners after it (Diddy, Dixie), mrModelObject.SetModelSkin and m_CurrentSkin
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xb10)

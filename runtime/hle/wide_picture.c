@@ -179,7 +179,141 @@ void wide_sea(uint8_t *points) {
         }
 }
 
+// A level's backdrops (the sky, the far trees and hills): large flat pictures that end a little past the sides of a 16:9
+// picture, with black beyond (Jungle Hijinxs' sky: 32:9 sees 270 past its end at the hut). Each that a wider picture
+// sees the end of is continued by a mirrored copy at both ends. The copies are children of the backdrop, so they move
+// with it, and are shown whenever it is. One that doesn't fill a 16:9 picture's width is a thing in the level, not a
+// backdrop, and one whose end a 16:9 picture sees too ends there on purpose.
+typedef struct { float x, z, wide; } View;  // (the camera and the tangent of half the picture's width)
+static View view;
+static struct { uint64_t model, items, renderers[64]; int count; } still;  // the current level's static model
+RT_ON_RESET(backdrops_reset) { view.wide = 0, still.model = still.count = 0; }
+
+static uint64_t call(Cpu *c, uint64_t fn, uint64_t self, uint64_t a, uint64_t b) {
+    c->x[0] = self, c->x[1] = a, c->x[2] = b, c->x[3] = 0;
+    guest_call(c, fn);
+    return c->x[0];
+}
+
+static bool alive(uint64_t object) { return object && rd64(object + 0x10); }  // (UnityEngine.Object m_CachedPtr)
+
+typedef struct { float at[3], half[3]; } Bounds;
+static Bounds bounds_of(Cpu *c, uint64_t renderer) {
+    Bounds b = {0};
+    c->x[8] = (uint64_t)(uintptr_t)&b;
+    call(c, GA(RENDERER_GET_BOUNDS), renderer, 0, 0);
+    return b;
+}
+
+static void backdrop_copies(Cpu *c, uint64_t object, uint64_t transform, const Bounds *b) {
+    static const float MIRRORED[3] = {-1, 1, 1};
+    uint64_t copies[2];
+    float middle[3];
+    for (int i = 0; i < 2; i++) copies[i] = call(c, GA(OBJECT_INSTANTIATE), object, 0, 0);
+    get3(c, GA(TRANSFORM_GET_POSITION), transform, middle);
+    for (int i = 0; i < 2; i++) {
+        if (!alive(copies[i])) continue;
+        uint64_t t = call(c, GA(GAME_OBJECT_GET_TRANSFORM), copies[i], 0, 0);
+        call(c, GA(TRANSFORM_SET_PARENT), t, transform, 0);
+        // mirrored about its transform, then moved so that it is mirrored about the backdrop's end
+        float end = b->at[0] + (i ? 1 : -1) * b->half[0], place[3] = {2 * end - middle[0], middle[1], middle[2]};
+        // (a copy keeps the turn its original has in its own parent: here that is the original's already)
+        static const float NO_TURN[4] = {0, 0, 0, 1};
+        for (int k = 0; k < 4; k++) c->v[k] = 0, memcpy(&c->v[k], &NO_TURN[k], 4);
+        call(c, GA(TRANSFORM_SET_LOCAL_ROTATION), t, 0, 0);
+        set3(c, GA(TRANSFORM_SET_LOCAL_SCALE), t, MIRRORED);
+        set3(c, GA(TRANSFORM_SET_POSITION), t, place);
+    }
+}
+
+static void backdrop(Cpu *c, uint64_t renderer) {
+    if (!alive(renderer)) return;
+    uint64_t transform = call(c, GA(COMPONENT_GET_TRANSFORM), renderer, 0, 0);
+    int children = (int)call(c, GA(TRANSFORM_CHILD_COUNT), transform, 0, 0);
+    bool shown = call(c, GA(RENDERER_GET_ENABLED), renderer, 0, 0) & 1;
+    if (children == 2) {
+        for (uint64_t i = 0; i < 2; i++) {
+            float scale[3];
+            uint64_t t = call(c, GA(TRANSFORM_GET_CHILD), transform, i, 0);
+            get3(c, GA(TRANSFORM_GET_LOCAL_SCALE), t, scale);
+            if (scale[0] != -1) return;
+            uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), t, 0, 0);
+            call(c, GA(GAME_OBJECT_SET_ACTIVE), object, shown, 0);
+        }
+        return;
+    }
+    if (children || !shown) return;
+    Bounds b = bounds_of(c, renderer);
+    float near = b.at[2] - b.half[2] - view.z, far = b.at[2] + b.half[2] - view.z, narrow = view.wide / wider();
+    float left = view.x - (b.at[0] - b.half[0]), right = b.at[0] + b.half[0] - view.x;  // (from the camera to its ends)
+    if (near < 200 || 2 * b.half[0] < 2 * narrow * near) return;
+    if (left >= view.wide * far && right >= view.wide * far) return;
+    if (left < narrow * near || right < narrow * near) return;
+    if (call(c, GA(RENDERER_IN_STATIC_BATCH), renderer, 0, 0) & 1) return;
+    uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), renderer, 0, 0);
+    // (both made before either is its child: a copy has its original's children)
+    backdrop_copies(c, object, transform, &b);
+    LOG("[wide] a backdrop %.0f x %.0f, %.0f to %.0f away, continued past its ends\n", 2 * b.half[0], 2 * b.half[1], near, far);
+}
+
+// Whether one of a model's renderers is large enough for a backdrop: asked once for each model (a level has hundreds)
+static bool model_large(Cpu *c, uint64_t model, uint64_t list) {
+    static struct { uint64_t model, object; bool large; } known[4096];
+    unsigned slot = (unsigned)((model >> 4) ^ (model >> 16)) % 4096;
+    uint64_t object = rd64(model + 0x10), result = c->x[0];
+    if (known[slot].model == model && known[slot].object == object) return known[slot].large;
+    bool large = false;
+    int n = *(volatile int *)(uintptr_t)(list + 0x18);
+    for (int i = 0; i < n && i < 16 && !large; i++) {
+        uint64_t r = rd64(list + 0x20 + 8 * (uint64_t)i);
+        large = alive(r) && bounds_of(c, r).half[0] > 150;
+    }
+    known[slot].model = model, known[slot].object = object, known[slot].large = large;
+    c->x[0] = result;
+    return large;
+}
+
+// After a model's or an animated model's PreDraw (x0 the component, x1 the sphere tester, x2 the camera's transform)
+static void component_pre_draw(Cpu *c, uint64_t fn, uint32_t model_field) {
+    uint64_t self = c->x[0], tester = c->x[1], camera = c->x[2];
+    dispatch_lookup(fn)(c);
+    if (wider() <= 1.001f) return;
+    view = (View){rdf(camera + 0x0c), rdf(camera + 0x2c), rdf(tester + 0x10)};
+    uint64_t model = rd64(self + model_field), list = alive(model) ? rd64(model + 0x68) : 0;  // (m_Renderers)
+    if (!list || !model_large(c, model, list)) return;
+    uint64_t result = c->x[0];
+    int n = *(volatile int *)(uintptr_t)(list + 0x18);
+    for (int i = 0; i < n && i < 16; i++) backdrop(c, rd64(list + 0x20 + 8 * (uint64_t)i));
+    c->x[0] = result;
+}
+static void model_pre_draw(Cpu *c) { component_pre_draw(c, GA(MODEL_PRE_DRAW), 0x58); }
+static void animation_pre_draw(Cpu *c) { component_pre_draw(c, GA(ANIMATION_PRE_DRAW), 0x60); }
+
+// Some levels have theirs in the static model (mrStaticModel.m_Renderers, every fixed piece of the level): looked
+// through once a level
+static void drawables_pre_draw(Cpu *c) {
+    uint64_t self = c->x[0];
+    dispatch_lookup(GA(DRAWABLES_PRE_DRAW))(c);
+    if (wider() <= 1.001f || !view.wide) return;
+    uint64_t model = rd64(self + 0x20), items = alive(model) ? rd64(model + 0x20) : 0;
+    if (!items) { still.model = 0; return; }
+    if (still.model != model || still.items != items || (still.count && !alive(still.renderers[0]))) {
+        still.model = model, still.items = items, still.count = 0;
+        int n = *(volatile int *)(uintptr_t)(items + 0x18);
+        for (int i = 0; i < n && still.count < 64; i++) {
+            uint64_t r = rd64(items + 0x20 + 8 * (uint64_t)i);
+            if (!alive(r)) continue;
+            Bounds b = bounds_of(c, r);
+            if (b.half[0] > 150 && b.at[2] - b.half[2] > 150) still.renderers[still.count++] = r;
+        }
+    }
+    for (int i = 0; i < still.count; i++) backdrop(c, still.renderers[i]);
+}
+
 void wide_picture_init(void) {
+    hle_override(GA(MODEL_PRE_DRAW), model_pre_draw, "dk3ds.ModelComponent.PreDraw");
+    hle_override(GA(ANIMATION_PRE_DRAW), animation_pre_draw, "dk3ds.AnimationComponent.PreDraw");
+    hle_override(GA(DRAWABLES_PRE_DRAW), drawables_pre_draw, "dk3ds.DrawableSystem.ISPD_PreDraw");
     hle_override(GA(RAW_IMAGE_POPULATE_MESH), raw_image_populate, "UnityEngine.UI.RawImage.OnPopulateMesh");
     hle_override(GA(IMAGE_POPULATE_MESH), image_populate, "UnityEngine.UI.Image.OnPopulateMesh");
 }
