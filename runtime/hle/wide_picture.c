@@ -205,46 +205,35 @@ static Bounds bounds_of(Cpu *c, uint64_t renderer) {
     return b;
 }
 
-// The point x, y, z of the world in a transform's own space
-static void local_point(Cpu *c, uint64_t transform, const float world[3], float out[3]) {
-    for (int k = 0; k < 3; k++) c->v[k] = 0, memcpy(&c->v[k], &world[k], 4);
-    call(c, GA(TRANSFORM_INVERSE_POINT), transform, 0, 0);
-    for (int k = 0; k < 3; k++) memcpy(&out[k], &c->v[k], 4);
+// Continues a backdrop past its left (side -1) or right (1) end by a copy that is mirrored about that end. The clouds of a
+// far sky are drawn out sideways in the copy: just mirrored, a cloud at the end was the same on both sides (Wonky
+// Waterway's start). The ends of one that leans away from the camera aren't upright (Sunset Shore's sky: 12 of its 4206),
+// which left a line of black between the two: its copy starts that much before the end.
+static float copy_stretch(const Bounds *b) { return b->at[2] - b->half[2] - view.z > 1000 ? 1.5f : 1; }
+
+static float copy_place(const Bounds *b, float middle, int side) {
+    float end = b->at[0] + (float)side * b->half[0] * (b->half[2] > 0.05f * b->half[0] ? 0.993f : 0.9995f);
+    return end + copy_stretch(b) * (end - middle);
 }
 
-// The turn (in the backdrop's own space) that makes a copy, flipped along its own x axis, the backdrop's mirror image
-// across the world's x axis: twice the angle from its x axis to the world's. None for a backdrop that faces the camera
-// straight; Sunset Shore's sky stands at an angle.
-static void mirror_turn(Cpu *c, uint64_t transform, const float at[3], float q[4]) {
-    float beside[3] = {at[0] + 100, at[1], at[2]}, a[3], b[3], n[3], length = 0;
-    local_point(c, transform, at, a);
-    local_point(c, transform, beside, b);
-    for (int k = 0; k < 3; k++) n[k] = b[k] - a[k], length += n[k] * n[k];
-    length = sqrtf(length);
-    if (!(length > 0)) length = 1, n[0] = 1, n[1] = n[2] = 0;
-    q[0] = 0, q[1] = -n[2] / length, q[2] = n[1] / length, q[3] = n[0] / length;
+static uint64_t backdrop_copy(Cpu *c, uint64_t object) {
+    uint64_t copy = call(c, GA(OBJECT_INSTANTIATE), object, 0, 0);
+    return alive(copy) ? copy : 0;
 }
 
-static void backdrop_copies(Cpu *c, uint64_t object, uint64_t transform, const Bounds *b) {
-    static const float MIRRORED[3] = {-1, 1, 1};
-    uint64_t copies[2];
-    float middle[3], turn[4];
-    for (int i = 0; i < 2; i++) copies[i] = call(c, GA(OBJECT_INSTANTIATE), object, 0, 0);
+static void backdrop_put(Cpu *c, uint64_t copy, uint64_t transform, const Bounds *b, int side) {
+    static const float NO_TURN[4] = {0, 0, 0, 1};
+    float middle[3], scale[3] = {-copy_stretch(b), 1, 1};
+    if (!copy) return;
     get3(c, GA(TRANSFORM_GET_POSITION), transform, middle);
-    mirror_turn(c, transform, middle, turn);
-    for (int i = 0; i < 2; i++) {
-        if (!alive(copies[i])) continue;
-        uint64_t t = call(c, GA(GAME_OBJECT_GET_TRANSFORM), copies[i], 0, 0);
-        call(c, GA(TRANSFORM_SET_PARENT), t, transform, 0);
-        // mirrored about its transform, then moved so that it is mirrored about the backdrop's end
-        // (a hair inside its end, so that no line of what is behind shows between them)
-        float end = b->at[0] + (i ? 1 : -1) * b->half[0] * 0.9995f, place[3] = {2 * end - middle[0], middle[1], middle[2]};
-        // (a copy keeps the turn its original has in its own parent: here that is the original's already)
-        for (int k = 0; k < 4; k++) c->v[k] = 0, memcpy(&c->v[k], &turn[k], 4);
-        call(c, GA(TRANSFORM_SET_LOCAL_ROTATION), t, 0, 0);
-        set3(c, GA(TRANSFORM_SET_LOCAL_SCALE), t, MIRRORED);
-        set3(c, GA(TRANSFORM_SET_POSITION), t, place);
-    }
+    middle[0] = copy_place(b, middle[0], side);
+    uint64_t t = call(c, GA(GAME_OBJECT_GET_TRANSFORM), copy, 0, 0);
+    call(c, GA(TRANSFORM_SET_PARENT), t, transform, 0);
+    // (a copy keeps the turn its original has in its own parent: here that is the original's already)
+    for (int k = 0; k < 4; k++) c->v[k] = 0, memcpy(&c->v[k], &NO_TURN[k], 4);
+    call(c, GA(TRANSFORM_SET_LOCAL_ROTATION), t, 0, 0);
+    set3(c, GA(TRANSFORM_SET_LOCAL_SCALE), t, scale);
+    set3(c, GA(TRANSFORM_SET_POSITION), t, middle);
 }
 
 // A level can swap its scenery's materials after it is loaded (dk3ds.MaterialArray.Set; Peaceful Pier's sky was grey past
@@ -257,34 +246,64 @@ static void same_materials(Cpu *c, uint64_t renderer, uint64_t copy) {
     call(c, GA(RENDERER_SET_MATERIALS), r, call(c, GA(RENDERER_GET_MATERIALS), renderer, 0, 0), 0);
 }
 
+// A sea lies flat from the camera to the horizon, and the land hides one of its ends (Wonky Waterway's): each end that a
+// wider picture sees and a 16:9 one doesn't is continued by itself, when it comes into view.
+static void sea(Cpu *c, uint64_t renderer, uint64_t transform, int children, const Bounds *b, float far) {
+    float middle[3], narrow = view.wide / wider();
+    get3(c, GA(TRANSFORM_GET_POSITION), transform, middle);
+    for (int side = -1; side <= 1; side += 2) {
+        float away = (float)side * (b->at[0] - view.x) + b->half[0];
+        if (away >= view.wide * far || away < narrow * far) continue;
+        bool made = false;
+        for (int i = 0; i < children && !made; i++) {
+            float at[3];
+            get3(c, GA(TRANSFORM_GET_POSITION), call(c, GA(TRANSFORM_GET_CHILD), transform, (uint64_t)i, 0), at);
+            made = fabsf(at[0] - copy_place(b, middle[0], side)) < 1;
+        }
+        if (made || (call(c, GA(RENDERER_IN_STATIC_BATCH), renderer, 0, 0) & 1)) continue;
+        uint64_t copy = backdrop_copy(c, call(c, GA(COMPONENT_GET_GAME_OBJECT), renderer, 0, 0));
+        // (a copy has its original's children: the other end's isn't wanted twice)
+        uint64_t t = copy ? call(c, GA(GAME_OBJECT_GET_TRANSFORM), copy, 0, 0) : 0;
+        for (int i = 0; t && i < children; i++) {
+            uint64_t child = call(c, GA(TRANSFORM_GET_CHILD), t, (uint64_t)i, 0);
+            call(c, GA(GAME_OBJECT_SET_ACTIVE), call(c, GA(COMPONENT_GET_GAME_OBJECT), child, 0, 0), 0, 0);
+        }
+        backdrop_put(c, copy, transform, b, side);
+        LOG("[wide] a sea %.0f x %.0f continued past its %s end\n", 2 * b->half[0], 2 * b->half[2], side < 0 ? "left" : "right");
+        return;
+    }
+}
+
 static void backdrop(Cpu *c, uint64_t renderer) {
     if (!alive(renderer)) return;
     uint64_t transform = call(c, GA(COMPONENT_GET_TRANSFORM), renderer, 0, 0);
     int children = (int)call(c, GA(TRANSFORM_CHILD_COUNT), transform, 0, 0);
     bool shown = call(c, GA(RENDERER_GET_ENABLED), renderer, 0, 0) & 1;
-    if (children == 2) {
-        for (uint64_t i = 0; i < 2; i++) {
+    if (children == 1 || children == 2) {
+        for (uint64_t i = 0; i < (uint64_t)children; i++) {
             float scale[3];
             uint64_t t = call(c, GA(TRANSFORM_GET_CHILD), transform, i, 0);
             get3(c, GA(TRANSFORM_GET_LOCAL_SCALE), t, scale);
-            if (scale[0] != -1) return;
+            if (scale[0] != -1 && scale[0] != -1.5f) return;
             uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), t, 0, 0);
             call(c, GA(GAME_OBJECT_SET_ACTIVE), object, shown, 0);
             if (shown) same_materials(c, renderer, object);
         }
-        return;
     }
-    if (children || !shown) return;
+    if (children > 1 || !shown) return;
     Bounds b = bounds_of(c, renderer);
     float near = b.at[2] - b.half[2] - view.z, far = b.at[2] + b.half[2] - view.z, narrow = view.wide / wider();
     float left = view.x - (b.at[0] - b.half[0]), right = b.at[0] + b.half[0] - view.x;  // (from the camera to its ends)
-    if (near < 200 || 2 * b.half[0] < 2 * narrow * near) return;
+    if (b.half[2] > 50 && b.half[1] < 0.05f * b.half[2]) { sea(c, renderer, transform, children, &b, far); return; }
+    if (children || near < 200 || 2 * b.half[0] < 2 * narrow * near) return;
     if (left >= view.wide * far && right >= view.wide * far) return;
     if (left < narrow * near || right < narrow * near) return;
     if (call(c, GA(RENDERER_IN_STATIC_BATCH), renderer, 0, 0) & 1) return;
     uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), renderer, 0, 0);
     // (both made before either is its child: a copy has its original's children)
-    backdrop_copies(c, object, transform, &b);
+    uint64_t copies[2];
+    for (int i = 0; i < 2; i++) copies[i] = backdrop_copy(c, object);
+    for (int i = 0; i < 2; i++) backdrop_put(c, copies[i], transform, &b, i ? 1 : -1);
     LOG("[wide] a backdrop %.0f x %.0f, %.0f to %.0f away, continued past its ends\n", 2 * b.half[0], 2 * b.half[1], near, far);
 }
 
