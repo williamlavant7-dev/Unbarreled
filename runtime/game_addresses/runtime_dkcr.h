@@ -249,6 +249,22 @@ GA_ADDR(TIME_ORIGIN,                      0x190)
 GA_ADDR(TIME_RATIONAL,                    1)
 GA_ADDR(TIME_SET_CAPTURE_DELTA,           0x7001aa61e0)
 GA_ADDR(ANIMANCER_SET_TIME,               0x70020eef00)
+// ... its path on a wide picture: Animancer AnimancerComponent.Evaluate, UnityEngine Component.get_transform,
+// Transform.get_position and set_position
+GA_ADDR(ANIMANCER_EVALUATE,               0x70020dc690)
+GA_ADDR(COMPONENT_GET_TRANSFORM,          0x7005034570)
+GA_ADDR(TRANSFORM_GET_POSITION,           0x7005053a80)
+GA_ADDR(TRANSFORM_SET_POSITION,           0x7005053bc0)
+// ... and the rest that reaches the sides of a wide picture (runtime/hle/wide_picture.c): UnityEngine.UI
+// Image.OnPopulateMesh (called through its vtable), Transform.get_/set_localPosition and localScale
+GA_ADDR(IMAGE_POPULATE_MESH,              0x70051f2440)
+GA_ADDR(RAW_IMAGE_POPULATE_MESH,          0x7005510590)
+GA_ADDR(TRANSFORM_GET_LOCAL_POSITION,     0x7005053cf0)
+GA_ADDR(TRANSFORM_SET_LOCAL_POSITION,     0x7005053e30)
+GA_ADDR(TRANSFORM_GET_LOCAL_SCALE,        0x7005054e60)
+GA_ADDR(TRANSFORM_SET_LOCAL_SCALE,        0x7005054fa0)
+// ... the world map's sea: where its points are in the player's sharedassets3.assets (a place in the file)
+GA_ADDR(SEA_POINTS,                       0x12a318)
 // ... the loading screen's Kongs: Globals.spWorldTransManager -> m_UnityCWorldTransManagerAdapter (+0x10), its
 // m_kongModel and the partners after it (Diddy, Dixie), mrModelObject.SetModelSkin and m_CurrentSkin
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xb10)

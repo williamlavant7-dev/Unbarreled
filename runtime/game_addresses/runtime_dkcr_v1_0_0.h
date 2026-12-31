@@ -212,6 +212,22 @@ GA_ADDR(TIME_ORIGIN,                      0xe8)
 GA_ADDR(TIME_RATIONAL,                    0)
 GA_ADDR(TIME_SET_CAPTURE_DELTA,           0x700168b880)
 GA_ADDR(ANIMANCER_SET_TIME,               0x7001caa600)
+// ... its path on a wide picture: Animancer AnimancerComponent.Evaluate, UnityEngine Component.get_transform,
+// Transform.get_position and set_position
+GA_ADDR(ANIMANCER_EVALUATE,               0x7001c97490)
+GA_ADDR(COMPONENT_GET_TRANSFORM,          0x70040d23d0)
+GA_ADDR(TRANSFORM_GET_POSITION,           0x70040ea970)
+GA_ADDR(TRANSFORM_SET_POSITION,           0x70040eaa70)
+// ... and the rest that reaches the sides of a wide picture (runtime/hle/wide_picture.c): UnityEngine.UI
+// Image.OnPopulateMesh (called through its vtable), Transform.get_/set_localPosition and localScale
+GA_ADDR(IMAGE_POPULATE_MESH,              0x70041f8a70)
+GA_ADDR(RAW_IMAGE_POPULATE_MESH,          0x7004440c00)
+GA_ADDR(TRANSFORM_GET_LOCAL_POSITION,     0x70040eab60)
+GA_ADDR(TRANSFORM_SET_LOCAL_POSITION,     0x70040eac60)
+GA_ADDR(TRANSFORM_GET_LOCAL_SCALE,        0x70040eba50)
+GA_ADDR(TRANSFORM_SET_LOCAL_SCALE,        0x70040ebb50)
+// ... the world map's sea: where its points are in the player's sharedassets3.assets (a place in the file)
+GA_ADDR(SEA_POINTS,                       0x121718)
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xaf0)
 GA_ADDR(LOADING_MODELS,                   0x68)
 GA_ADDR(LOADING_MODEL_COUNT,              2)

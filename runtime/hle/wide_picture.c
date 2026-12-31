@@ -1,0 +1,156 @@
+// A picture wider than 16:9 (Aspect ratio: Unlocked; runtime/nvn/output_scale.c widens the cameras): the things the game
+// made just as wide as a 16:9 picture, made to reach the sides again. The DK tie's wipe is in runtime/hle/hooks.c.
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "../game_addresses.h"
+#include "../cpu.h"
+#include "../hle.h"
+#include "../rt.h"
+#include "wide_picture.h"
+
+float rt_dkcr_aspect(float aspect);  // runtime/nvn/output_scale.c
+
+static float wider(void) { return rt_dkcr_aspect(16.0f / 9.0f) / (16.0f / 9.0f); }  // (1: the picture is 16:9)
+
+static uint64_t rd64(uint64_t a) { return *(volatile uint64_t *)(uintptr_t)a; }
+static float rdf(uint64_t a) { return *(volatile float *)(uintptr_t)a; }
+static void wrf(uint64_t a, float f) { *(volatile float *)(uintptr_t)a = f; }
+
+static void get3(Cpu *c, uint64_t fn, uint64_t self, float p[3]) {
+    c->x[0] = self, c->x[1] = 0;
+    guest_call(c, fn);
+    for (int i = 0; i < 3; i++) memcpy(&p[i], &c->v[i], 4);
+}
+
+static void set3(Cpu *c, uint64_t fn, uint64_t self, const float p[3]) {
+    c->x[0] = self, c->x[1] = 0;
+    for (int i = 0; i < 3; i++) c->v[i] = 0, memcpy(&c->v[i], &p[i], 4);
+    guest_call(c, fn);
+}
+
+// The loading screen's scenery (LoadingScreenBackgroundGraphics): eight tiles in a row, 8.15 apart (1.0.0: 8.1), moving
+// past; one more than 40.75 from the middle goes to the other end of the row (UpdateBackgroud). The row starts, and is moved
+// round, off to one side of the middle: it covers the 33.6 a 16:9 picture sees, but its end shows in a wider one.
+// There the row is laid out about the middle and moved round evenly, which covers 57 at any time (21:9 sees 44). Wider
+// yet, the tiles are made wider by what is missing (32:9: a fifth). SetBackgroundGraphics lays it out again for every
+// load, which its two limits tell.
+enum { ADAPTER_SCENERY = 0x60, TILES = 0x30, SPEED = 0x38, ROUND = 0x3c, ROUND_ADJ = 0x40, TILE_COUNT = 8 };
+static const float SEEN = 34.4f;  // (what a 16:9 picture sees, and a little)
+
+static void scenery_spread(Cpu *c, uint64_t scenery) {
+    float w = wider(), round = rdf(scenery + ROUND), width = fabsf(round) / 7;
+    if (w <= 1.001f || width < 8 || width > 8.3f || fabsf(fabsf(rdf(scenery + ROUND_ADJ)) - 2 * width) > 0.02f) return;
+    uint64_t tiles = rd64(scenery + TILES);  // (a Transform[])
+    if (!tiles || *(volatile int *)(uintptr_t)(tiles + 0x18) != TILE_COUNT) return;
+    float stretch = fmaxf(1, SEEN * w / (7 * width)), tile = width * stretch, side = copysignf(1, round);
+    for (int i = 0; i < TILE_COUNT; i++) {
+        uint64_t t = rd64(tiles + 0x20 + 8 * (uint64_t)i);
+        float p[3], s[3];
+        get3(c, GA(TRANSFORM_GET_LOCAL_POSITION), t, p);
+        get3(c, GA(TRANSFORM_GET_LOCAL_SCALE), t, s);
+        p[0] = side * tile * (3.5f - (float)i);
+        s[0] = copysignf(stretch, s[0]);
+        set3(c, GA(TRANSFORM_SET_LOCAL_POSITION), t, p);
+        set3(c, GA(TRANSFORM_SET_LOCAL_SCALE), t, s);
+    }
+    wrf(scenery + ROUND, side * 7 * tile);
+    wrf(scenery + ROUND_ADJ, -3 * tile);  // (moved round 4 tiles from the middle: the difference of the two)
+}
+
+// Once a frame (runtime/hle/cheats.c): adapter is Globals.spWorldTransManager's UnityCWorldTransManagerAdapter, or 0
+void wide_loading_screen(Cpu *c, uint64_t adapter) {
+    uint64_t scenery = adapter && wider() > 1.001f ? rd64(adapter + ADAPTER_SCENERY) : 0;
+    if (scenery) scenery_spread(c, scenery);
+}
+
+// The plain fills that cover the whole 16:9 menu area, like the shade behind the world map's level menu: the menus stay
+// in the middle of a wider picture, and a shade that ends there shows two edges down the screen. The renderer draws
+// menus through a 16:9 viewport; it asks wide_picture_fill about each rectangle, and a square one that covers the menu
+// area gets the whole picture instead (vulkan/exec.c). The game's own fade is one (Main/CameraFilters/Fade, 4092: the
+// start screen's black, the clouds' white), and any other Image at least as large as the menu area (no sprite or a
+// black one, four corners) is made one with its mesh (VertexHelper.m_Positions, a List<Vector3>). The renderer sees it
+// at its menu's scale (the pause menu's Options: 0.68).
+static const float FADE = 4092;
+
+static void image_populate(Cpu *c) {
+    enum { COLOR = 0x28, SPRITE = 0xd8 };  // m_Color, m_Sprite (both versions)
+    uint64_t image = c->x[0], vh = c->x[1];
+    bool plain = !rd64(image + SPRITE) ||
+                 (rdf(image + COLOR) < 0.01f && rdf(image + COLOR + 4) < 0.01f && rdf(image + COLOR + 8) < 0.01f);
+    dispatch_lookup(GA(IMAGE_POPULATE_MESH))(c);
+    uint64_t list = wider() > 1.001f && plain && vh ? rd64(vh + 0x10) : 0, items = list ? rd64(list + 0x10) : 0;
+    if (!items || *(volatile int *)(uintptr_t)(list + 0x18) != 4) return;
+    float x0 = rdf(items + 0x20), x1 = x0, y0 = rdf(items + 0x24), y1 = y0;
+    for (int i = 1; i < 4; i++) {
+        float x = rdf(items + 0x20 + 12 * i), y = rdf(items + 0x24 + 12 * i);
+        x0 = fminf(x0, x), x1 = fmaxf(x1, x), y0 = fminf(y0, y), y1 = fmaxf(y1, y);
+    }
+    if (x1 - x0 < 1900 || y1 - y0 < 1060) return;
+    float at[2] = {(x0 + x1) / 2, (y0 + y1) / 2};
+    for (int i = 0; i < 4; i++)
+        for (int k = 0; k < 2; k++) {
+            uint64_t p = items + 0x20 + 12 * i + 4 * k;
+            wrf(p, at[k] + copysignf(FADE / 2, rdf(p) - at[k]));
+        }
+}
+
+// The spiral that closes the picture when a life is lost, and the one that opens it again (DeathTikiTransition/IntroSwirl
+// and OutroSwirl, RawImages of 2600 x 2000): wide enough for 21:9, not for 32:9. A wider picture gets them larger in the
+// same shape. No other raw picture is larger than the menu area (the DK tie's is the area itself).
+static void raw_image_populate(Cpu *c) {
+    uint64_t vh = c->x[1];
+    dispatch_lookup(GA(RAW_IMAGE_POPULATE_MESH))(c);
+    float seen = 1920 * wider() * 1.01f;
+    uint64_t list = seen > 2600 && vh ? rd64(vh + 0x10) : 0, items = list ? rd64(list + 0x10) : 0;
+    if (!items || *(volatile int *)(uintptr_t)(list + 0x18) != 4) return;
+    float w = fabsf(rdf(items + 0x20 + 24) - rdf(items + 0x20)), h = fabsf(rdf(items + 0x24 + 24) - rdf(items + 0x24));
+    if (w < 2500 || h < 1900 || w >= seen) return;
+    for (int i = 0; i < 4; i++)
+        for (int k = 0; k < 2; k++) wrf(items + 0x20 + 12 * i + 4 * k, rdf(items + 0x20 + 12 * i + 4 * k) * seen / w);
+}
+
+// Whether count indices (isz bytes each) are such fills and nothing else (Unity draws ones that follow each other
+// together: the game's own fade with the Options menu's): verts is the first vertex's position, stride bytes apart
+bool wide_picture_fill(const uint8_t *verts, uint32_t stride, uint64_t size, const void *idx, int count, int isz, int32_t base) {
+    if (wider() <= 1.001f || !verts || !idx || stride < 12 || count < 6 || count % 6) return false;
+    for (int quad = 0; quad < count; quad += 6) {
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+        for (int i = quad; i < quad + 6; i++) {
+            int64_t n = (isz == 2 ? ((const uint16_t *)idx)[i] : (int64_t)((const uint32_t *)idx)[i]) + base;
+            if (n < 0 || (uint64_t)n * stride + 12 > size) return false;
+            float p[2];
+            memcpy(p, verts + (uint64_t)n * stride, sizeof p);
+            x0 = fminf(x0, p[0]), x1 = fmaxf(x1, p[0]), y0 = fminf(y0, p[1]), y1 = fmaxf(y1, p[1]);
+        }
+        if (x1 - x0 < 1900 || fabsf((x1 - x0) - (y1 - y0)) >= 1) return false;
+    }
+    return true;
+}
+
+// The world map's sea (sharedassets3.assets, the mesh waterColor1): a sheet round the island whose outermost 20 points,
+// about 2350 from its middle, end inside a 32:9 picture of the whole island, black past them. They are moved further out
+// as the game reads them, just short of the sky's dome (4084). The water's texture runs evenly over the sheet, so its
+// coordinates go on by the same slope and everything inside the old edge stays as it was. points: the mesh's
+// SEA_POINT_COUNT vertices (position, normal, texture coordinate).
+void wide_sea(uint8_t *points) {
+    static const float OUT = 1.5f, SLOPE[2] = {1.82561e-4f, 8.79225e-5f};  // (u by x and v by z; u by z, -v by x)
+    int rim = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < SEA_POINT_COUNT; i++) {
+            float *p = (float *)(void *)(points + SEA_POINT_SIZE * i), *uv = p + 6, r = hypotf(p[0], p[2]);
+            if (!(r > 2200 && r < 2450 && fabsf(p[1] - 9.1f) < 0.1f)) continue;
+            if (!pass) { rim++; continue; }
+            if (rim != 20) return;  // (a mod's own map)
+            float dx = p[0] * (OUT - 1), dz = p[2] * (OUT - 1);
+            p[0] += dx, p[2] += dz;
+            uv[0] += SLOPE[0] * dx + SLOPE[1] * dz, uv[1] += SLOPE[0] * dz - SLOPE[1] * dx;
+        }
+}
+
+void wide_picture_init(void) {
+    hle_override(GA(RAW_IMAGE_POPULATE_MESH), raw_image_populate, "UnityEngine.UI.RawImage.OnPopulateMesh");
+    hle_override(GA(IMAGE_POPULATE_MESH), image_populate, "UnityEngine.UI.Image.OnPopulateMesh");
+}

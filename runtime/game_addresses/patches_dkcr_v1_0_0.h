@@ -187,6 +187,7 @@ GA_ADDR(ROOT_MOTION_SITE,                 0x70026a477c)
 // Rambi with DK on him takes DK alone (runtime/hle/cheats.c; tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
 GA_ADDR(BARREL_GRAB_SITE,                 0x7002386ee8)
 GA_ADDR(TIE_WIPE_START_SITE,              0x70028d23a0)
+GA_ADDR(TIE_WIPE_PLACE_SITE,              0x70028d26c0)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s, _14 and _15 1/30 s (the game's 30 Hz mode); 1.0.0 has no Turbo mode (_16.._26) and loads
 // _4 itself (no FRAME_HZ_SITE)

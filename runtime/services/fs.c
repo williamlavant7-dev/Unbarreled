@@ -21,6 +21,7 @@
 #include "../platform.h"
 #include "../game_addresses.h"
 #include "../hle/rambi_levels.h"
+#include "../hle/wide_picture.h"
 #include "../paths.h"
 #include "../romfs_build.h"
 #include "../settings.h"
@@ -525,6 +526,17 @@ void load_ahead_note(const char *file, uint64_t off, uint64_t size);  // runtime
 // ------------------------------------------------------------------ IStorage (raw RomFS image)
 typedef struct { uint64_t size; } Storage;
 
+// The world map's sea is made to reach the sides of a wide picture as it is read (runtime/hle/wide_picture.c). A read
+// may end in the middle of it: all of it is changed in a copy, and the part this read covers is taken.
+static void sea_note(const RomFile *f, uint64_t off, uint8_t *dst, uint64_t n) {
+    uint8_t sea[SEA_POINT_COUNT * SEA_POINT_SIZE];
+    uint64_t at = f->off + GA(SEA_POINTS), a = off > at ? off : at, z = off + n < at + sizeof sea ? off + n : at + sizeof sea;
+    if (a >= z || strcmp(f->path, "Data/sharedassets3.assets") || f->size < GA(SEA_POINTS) + sizeof sea) return;
+    if (romfs_read(sea, sizeof sea, at) != (ssize_t)sizeof sea) return;
+    wide_sea(sea);
+    memcpy(dst + (a - off), sea + (a - at), z - a);
+}
+
 static void storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
     switch (req->cmd) {
@@ -541,6 +553,7 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
             if (f && n > 0) {
                 uint64_t left = f->off + f->size - off;
                 load_ahead_note(path, off - f->off, (uint64_t)n < left ? (uint64_t)n : left);
+                sea_note(f, off, (uint8_t *)(uintptr_t)b->addr, (uint64_t)n);
             }
             static const char *last;
             if (path && path != last) {

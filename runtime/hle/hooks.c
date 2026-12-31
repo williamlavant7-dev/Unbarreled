@@ -27,9 +27,11 @@ void cheats_frame(Cpu *c);  // runtime/hle/cheats.c
 bool cheats_barrel_grab(Cpu *c, uint64_t player);
 void cheats_init(void);
 void load_ahead_init(void);
+void wide_picture_init(void);
 void hud_init(void);         // runtime/hle/hud.c
 int rt_frame_hz(void);       // runtime/hle/vi.c
 bool rt_dkcr_aspect_stale(float aspect);  // runtime/nvn/output_scale.c
+float rt_dkcr_aspect(float aspect);
 
 static Cpu *main_cpu;  // the game's main thread (dk3ds.Main.Update runs there)
 
@@ -292,19 +294,81 @@ void hooks_init(void) {
     hle_override(GA(TIME_UPDATE), clock_update, "TimeManager.Update");
     cheats_init();
     load_ahead_init();
+    wide_picture_init();
     hud_init();
+}
+
+// The DK tie's wipe on a picture wider than 16:9: its clip swings it between two places just past the sides of a 16:9
+// picture, and the game covers the picture up to where the tie is. A wider picture shows those places: the tie stood
+// in it while a level loaded, with nothing past it. Its path is spread from the camera's middle by as much as the
+// picture is wider (its model moved, not the animated bone), so it starts and ends past the sides again.
+enum { TIE_CAMERA = 0x30, TIE_BONE = 0x38, TIE_ANIMANCER = 0x40 };  // UnityCDKTieWipeAdapter (both versions)
+
+static uint64_t tie_call(Cpu *c, uint64_t fn, uint64_t self) {
+    c->x[0] = self, c->x[1] = 0;
+    guest_call(c, fn);
+    return c->x[0];
+}
+
+static void tie_place(Cpu *c, uint64_t transform, float p[3]) {
+    tie_call(c, GA(TRANSFORM_GET_POSITION), transform);
+    for (int i = 0; i < 3; i++) memcpy(&p[i], &c->v[i], 4);
+}
+
+static void tie_wipe_spread(Cpu *c, uint64_t adapter) {
+    static uint64_t model;       // the tie's model, how far it was moved and where that put it
+    static float moved, x_then;  // (another model, or one put back since: not moved)
+    float wider = rt_dkcr_aspect(16.0f / 9.0f) / (16.0f / 9.0f), at[3], bone[3], cam[3];
+    uint64_t m = tie_call(c, GA(COMPONENT_GET_TRANSFORM), *(uint64_t *)(uintptr_t)(adapter + TIE_ANIMANCER));
+    uint64_t cm = tie_call(c, GA(COMPONENT_GET_TRANSFORM), *(uint64_t *)(uintptr_t)(adapter + TIE_CAMERA));
+    if (!m || !cm) return;
+    tie_place(c, m, at);
+    if (m != model || at[0] != x_then) moved = 0;
+    if (wider <= 1.001f && !moved) return;
+    tie_place(c, *(uint64_t *)(uintptr_t)(adapter + TIE_BONE), bone);
+    tie_place(c, cm, cam);
+    float move = (wider - 1) * (bone[0] - moved - cam[0]);
+    at[0] += move - moved;
+    for (int i = 0; i < 3; i++) {
+        c->v[i] = 0;
+        memcpy(&c->v[i], &at[i], 4);
+    }
+    tie_call(c, GA(TRANSFORM_SET_POSITION), m);
+    tie_place(c, m, at);
+    model = m, moved = move, x_then = at[0];
+}
+
+// (UpdateTransition reads the tie's place next, all its registers as they were)
+static void tie_wipe_place(Cpu *c) {
+    uint64_t x[32], sp = c->sp, nzcv = c->nzcv;
+    __uint128_t v[32];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    tie_wipe_spread(c, x[19]);
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+    c->sp = sp;
+    c->nzcv = nzcv;
 }
 
 // The DK tie that wipes to and from the loading screen: UpdateTransition sets its animation's time each frame, from 0
 // the frame after it started, but on the frame it starts Unity's own update moves it by that frame's deltaTime. After
 // a long frame (a level just loaded) the tie was drawn far into the picture for one frame, then came in from the edge.
-// It starts that much before its first frame instead.
+// It starts that much before its first frame instead. On a wide picture it is posed at its start here already, for its
+// place (tie_wipe_spread): the last wipe may have left it at the other side.
 static void tie_wipe_start(Cpu *c) {
     uint64_t x[32], sp = c->sp, nzcv = c->nzcv, state = c->x[0];
     if (!state) return;
     __uint128_t v[32];
     memcpy(x, c->x, sizeof x);
     memcpy(v, c->v, sizeof v);
+    if (rt_dkcr_aspect(16.0f / 9.0f) > 16.0f / 9.0f + 0.002f) {
+        c->v[0] = 0;
+        c->x[0] = state, c->x[1] = 0;
+        guest_call(c, GA(ANIMANCER_SET_TIME));
+        tie_call(c, GA(ANIMANCER_EVALUATE), *(uint64_t *)(uintptr_t)(x[19] + TIE_ANIMANCER));
+    }
+    tie_wipe_spread(c, x[19]);
     c->x[0] = 0;  // (its MethodInfo)
     guest_call(c, GA(TIME_DELTA));
     float dt;
@@ -341,6 +405,10 @@ int rt_hook(Cpu *c, uint64_t site) {
     }
     if (site == GA(TIE_WIPE_START_SITE)) {
         tie_wipe_start(c);
+        return 0;
+    }
+    if (site == GA(TIE_WIPE_PLACE_SITE)) {
+        tie_wipe_place(c);
         return 0;
     }
     if (site == GA(START_SOUND_SITE)) {  // the sound a level starts with, just started

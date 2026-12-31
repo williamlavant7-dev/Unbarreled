@@ -43,6 +43,8 @@
 #include "../settings.h"
 #include "rambi_levels.h"
 
+void wide_loading_screen(Cpu *c, uint64_t adapter);  // runtime/hle/wide_picture.c
+
 void texpatch_set_mirror(bool on);  // runtime/nvn/texpatch.c (Blue KONG letters)
 
 enum {  // NPlayerState.EItemType (the same in both versions)
@@ -615,6 +617,8 @@ void cheats_frame(Cpu *c) {
     drop_spent_unlock_scene();  // (whether All levels is on or not: the save keeps the scene seen)
     finish_world_switch(c);     // (the same: the save keeps the levels beaten out of order)
     if (g_settings.cheat_levels) open_map(c);
+    uint64_t trans = rd64(statics + GA(GLOBALS_WORLD_TRANS));
+    wide_loading_screen(c, trans ? rd64(trans + 0x10) : 0);
     static bool rambi_was;
     if (g_settings.cheat_rambi) always_rambi(c, statics, !rambi_was);
     rambi_was = g_settings.cheat_rambi;

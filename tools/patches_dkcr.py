@@ -72,6 +72,9 @@ HOOKS = {
                          'BarrelCannon.CheckForPlayerGrab, skipped for Rambi carrying DK (runtime/hle/cheats.c)'),
     A.TIE_WIPE_START_SITE: ((0xd001fd76, 0x900171f6), (), 'adrp x22 (1.1.0, 1.0.0): UnityCDKTieWipeAdapter.StartAnimation after '
                             'Play, the wipe\'s first frame drawn at its start (runtime/hle/hooks.c)'),
+    A.TIE_WIPE_PLACE_SITE: ((0xaa1f03e1, 0xf9400ec8), (), 'mov x1, xzr (1.1.0), ldr x8, [x22, #0x18] (1.0.0): '
+                            'UnityCDKTieWipeAdapter.UpdateTransition, the tie\'s place on a wide picture '
+                            '(runtime/hle/hooks.c)'),
 }
 
 

@@ -192,6 +192,8 @@ GA_ADDR(BARREL_GRAB_SITE,                 0x70027fa518)
 // DKCR: the DK tie that wipes to and from the loading screen: dk3ds UnityCDKTieWipeAdapter.StartAnimation right after
 // Animancer's Play (adrp x22; x0 the animation's state; tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
 GA_ADDR(TIE_WIPE_START_SITE,              0x7002d6b7c8)
+// ... and UpdateTransition about to read where the tie is, for how much of the picture is covered (x19 the adapter)
+GA_ADDR(TIE_WIPE_PLACE_SITE,              0x7002d6bb78)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s (_4: 1.0.0 only - 1.1.0 divides by 60.0 there instead, FRAME_HZ_SITE), _14 and _15 1/30 s
 // (the game's 30 Hz mode), _16.._26 1.7/60 s (1.1.0's Turbo mode)

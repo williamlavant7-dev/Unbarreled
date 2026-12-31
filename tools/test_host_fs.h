@@ -50,6 +50,7 @@ int rt_romfs_mods;
 Settings g_settings;  // (runtime/settings.c: every setting off)
 _Atomic uint64_t g_romfs_reads;              // (runtime/hle/det.c)
 void load_ahead_note(const char *file, uint64_t off, uint64_t size) { (void)file, (void)off, (void)size; }  // (runtime/hle/load_ahead.c)
+void wide_sea(uint8_t *points) { (void)points; }  // (runtime/hle/wide_picture.c)
 const char *net_save_dir(void) { return NULL; }  // (runtime/hle/netplay.c: not online)
 const char *rt_data_root(void) { return "."; }
 bool settings_mod_off(const char *name) { return false; }
