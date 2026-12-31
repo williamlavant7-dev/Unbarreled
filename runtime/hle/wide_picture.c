@@ -205,25 +205,56 @@ static Bounds bounds_of(Cpu *c, uint64_t renderer) {
     return b;
 }
 
+// The point x, y, z of the world in a transform's own space
+static void local_point(Cpu *c, uint64_t transform, const float world[3], float out[3]) {
+    for (int k = 0; k < 3; k++) c->v[k] = 0, memcpy(&c->v[k], &world[k], 4);
+    call(c, GA(TRANSFORM_INVERSE_POINT), transform, 0, 0);
+    for (int k = 0; k < 3; k++) memcpy(&out[k], &c->v[k], 4);
+}
+
+// The turn (in the backdrop's own space) that makes a copy, flipped along its own x axis, the backdrop's mirror image
+// across the world's x axis: twice the angle from its x axis to the world's. None for a backdrop that faces the camera
+// straight; Sunset Shore's sky stands at an angle.
+static void mirror_turn(Cpu *c, uint64_t transform, const float at[3], float q[4]) {
+    float beside[3] = {at[0] + 100, at[1], at[2]}, a[3], b[3], n[3], length = 0;
+    local_point(c, transform, at, a);
+    local_point(c, transform, beside, b);
+    for (int k = 0; k < 3; k++) n[k] = b[k] - a[k], length += n[k] * n[k];
+    length = sqrtf(length);
+    if (!(length > 0)) length = 1, n[0] = 1, n[1] = n[2] = 0;
+    q[0] = 0, q[1] = -n[2] / length, q[2] = n[1] / length, q[3] = n[0] / length;
+}
+
 static void backdrop_copies(Cpu *c, uint64_t object, uint64_t transform, const Bounds *b) {
     static const float MIRRORED[3] = {-1, 1, 1};
     uint64_t copies[2];
-    float middle[3];
+    float middle[3], turn[4];
     for (int i = 0; i < 2; i++) copies[i] = call(c, GA(OBJECT_INSTANTIATE), object, 0, 0);
     get3(c, GA(TRANSFORM_GET_POSITION), transform, middle);
+    mirror_turn(c, transform, middle, turn);
     for (int i = 0; i < 2; i++) {
         if (!alive(copies[i])) continue;
         uint64_t t = call(c, GA(GAME_OBJECT_GET_TRANSFORM), copies[i], 0, 0);
         call(c, GA(TRANSFORM_SET_PARENT), t, transform, 0);
         // mirrored about its transform, then moved so that it is mirrored about the backdrop's end
-        float end = b->at[0] + (i ? 1 : -1) * b->half[0], place[3] = {2 * end - middle[0], middle[1], middle[2]};
+        // (a hair inside its end, so that no line of what is behind shows between them)
+        float end = b->at[0] + (i ? 1 : -1) * b->half[0] * 0.9995f, place[3] = {2 * end - middle[0], middle[1], middle[2]};
         // (a copy keeps the turn its original has in its own parent: here that is the original's already)
-        static const float NO_TURN[4] = {0, 0, 0, 1};
-        for (int k = 0; k < 4; k++) c->v[k] = 0, memcpy(&c->v[k], &NO_TURN[k], 4);
+        for (int k = 0; k < 4; k++) c->v[k] = 0, memcpy(&c->v[k], &turn[k], 4);
         call(c, GA(TRANSFORM_SET_LOCAL_ROTATION), t, 0, 0);
         set3(c, GA(TRANSFORM_SET_LOCAL_SCALE), t, MIRRORED);
         set3(c, GA(TRANSFORM_SET_POSITION), t, place);
     }
+}
+
+// A level can swap its scenery's materials after it is loaded (dk3ds.MaterialArray.Set; Peaceful Pier's sky was grey past
+// its ends): a copy takes its original's whenever the two are not the same.
+static void same_materials(Cpu *c, uint64_t renderer, uint64_t copy) {
+    uint64_t type = call(c, GA(OBJECT_GET_TYPE), renderer, 0, 0);
+    uint64_t r = call(c, GA(GAME_OBJECT_GET_COMPONENT), copy, type, 0);
+    if (!alive(r)) return;
+    if (call(c, GA(RENDERER_GET_MATERIAL), r, 0, 0) == call(c, GA(RENDERER_GET_MATERIAL), renderer, 0, 0)) return;
+    call(c, GA(RENDERER_SET_MATERIALS), r, call(c, GA(RENDERER_GET_MATERIALS), renderer, 0, 0), 0);
 }
 
 static void backdrop(Cpu *c, uint64_t renderer) {
@@ -239,6 +270,7 @@ static void backdrop(Cpu *c, uint64_t renderer) {
             if (scale[0] != -1) return;
             uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), t, 0, 0);
             call(c, GA(GAME_OBJECT_SET_ACTIVE), object, shown, 0);
+            if (shown) same_materials(c, renderer, object);
         }
         return;
     }
