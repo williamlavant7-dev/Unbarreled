@@ -186,8 +186,8 @@ void wide_sea(uint8_t *points) {
 // backdrop, and one whose end a 16:9 picture sees too ends there on purpose.
 typedef struct { float x, z, wide; } View;  // (the camera and the tangent of half the picture's width)
 static View view;
-static struct { uint64_t model, items, renderers[64]; int count; } still;  // the current level's static model
-RT_ON_RESET(backdrops_reset) { view.wide = 0, still.model = still.count = 0; }
+static struct { uint64_t model, items, renderers[64], floors[16]; int count, floor_count; } still;  // the current level's static model
+RT_ON_RESET(backdrops_reset) { view.wide = 0, still.model = still.count = still.floor_count = 0; }
 
 static uint64_t call(Cpu *c, uint64_t fn, uint64_t self, uint64_t a, uint64_t b) {
     c->x[0] = self, c->x[1] = a, c->x[2] = b, c->x[3] = 0;
@@ -218,7 +218,15 @@ static float copy_place(const Bounds *b, float middle, int side) {
 
 static uint64_t backdrop_copy(Cpu *c, uint64_t object) {
     uint64_t copy = call(c, GA(OBJECT_INSTANTIATE), object, 0, 0);
-    return alive(copy) ? copy : 0;
+    if (!alive(copy)) return 0;
+    // (a copy has its original's children: the copies made before it aren't wanted twice)
+    uint64_t t = call(c, GA(GAME_OBJECT_GET_TRANSFORM), copy, 0, 0);
+    int children = (int)call(c, GA(TRANSFORM_CHILD_COUNT), t, 0, 0);
+    for (int i = 0; i < children; i++) {
+        uint64_t child = call(c, GA(TRANSFORM_GET_CHILD), t, (uint64_t)i, 0);
+        call(c, GA(GAME_OBJECT_SET_ACTIVE), call(c, GA(COMPONENT_GET_GAME_OBJECT), child, 0, 0), 0, 0);
+    }
+    return copy;
 }
 
 static void backdrop_put(Cpu *c, uint64_t copy, uint64_t transform, const Bounds *b, int side) {
@@ -246,6 +254,34 @@ static void same_materials(Cpu *c, uint64_t renderer, uint64_t copy) {
     call(c, GA(RENDERER_SET_MATERIALS), r, call(c, GA(RENDERER_GET_MATERIALS), renderer, 0, 0), 0);
 }
 
+// The sea is clear, and the dark floor under it is a fixed piece of the level, which can't be copied: without one the bright
+// sky shone through the sea's copy. Another copy of the sea, tilted down as the floor is and made of the floor's material,
+// goes under it.
+static bool flat(const Bounds *b, float steep) { return b->half[2] > 50 && b->half[1] < steep * b->half[2]; }
+
+static void sea_floor(Cpu *c, uint64_t object, uint64_t transform, const Bounds *b, int side) {
+    for (int i = 0; i < still.floor_count; i++) {
+        uint64_t floor = still.floors[i];
+        if (!alive(floor)) continue;
+        Bounds f = bounds_of(c, floor);
+        float ends = f.at[0] + (float)side * f.half[0] - b->at[0] - (float)side * b->half[0];
+        float top = f.at[1] + f.half[1] - b->at[1] - b->half[1], back = f.at[2] + f.half[2] - b->at[2] - b->half[2];
+        if (fabsf(ends) > 60 || fabsf(top) > 5 || fabsf(back) > 30 || b->half[1] < 0.1f) continue;
+        uint64_t copy = backdrop_copy(c, object);
+        if (!copy) return;
+        backdrop_put(c, copy, transform, b, side);
+        uint64_t t = call(c, GA(GAME_OBJECT_GET_TRANSFORM), copy, 0, 0);
+        float at[3], scale[3] = {-1, (f.half[1] / f.half[2]) / (b->half[1] / b->half[2]), 1};
+        get3(c, GA(TRANSFORM_GET_POSITION), t, at);
+        at[1] = b->at[1] + b->half[1] + top - scale[1] * (b->at[1] + b->half[1] - at[1]) - 0.1f;
+        set3(c, GA(TRANSFORM_SET_LOCAL_SCALE), t, scale);
+        set3(c, GA(TRANSFORM_SET_POSITION), t, at);
+        same_materials(c, floor, copy);
+        LOG("[wide] ... and the floor under it (%.0f x %.0f)\n", 2 * f.half[0], 2 * f.half[2]);
+        return;
+    }
+}
+
 // A sea lies flat from the camera to the horizon, and the land hides one of its ends (Wonky Waterway's): each end that a
 // wider picture sees and a 16:9 one doesn't is continued by itself, when it comes into view.
 static void sea(Cpu *c, uint64_t renderer, uint64_t transform, int children, const Bounds *b, float far) {
@@ -261,14 +297,13 @@ static void sea(Cpu *c, uint64_t renderer, uint64_t transform, int children, con
             made = fabsf(at[0] - copy_place(b, middle[0], side)) < 1;
         }
         if (made || (call(c, GA(RENDERER_IN_STATIC_BATCH), renderer, 0, 0) & 1)) continue;
-        uint64_t copy = backdrop_copy(c, call(c, GA(COMPONENT_GET_GAME_OBJECT), renderer, 0, 0));
-        // (a copy has its original's children: the other end's isn't wanted twice)
-        uint64_t t = copy ? call(c, GA(GAME_OBJECT_GET_TRANSFORM), copy, 0, 0) : 0;
-        for (int i = 0; t && i < children; i++) {
-            uint64_t child = call(c, GA(TRANSFORM_GET_CHILD), t, (uint64_t)i, 0);
-            call(c, GA(GAME_OBJECT_SET_ACTIVE), call(c, GA(COMPONENT_GET_GAME_OBJECT), child, 0, 0), 0, 0);
-        }
-        backdrop_put(c, copy, transform, b, side);
+        // (the level's fixed pieces, and so the floors, are looked through at the end of its first frame)
+        static uint64_t seen[64];
+        uint64_t *was = &seen[(renderer >> 4 ^ renderer >> 12) % 64];
+        if (*was != renderer) { *was = renderer; return; }
+        uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), renderer, 0, 0);
+        backdrop_put(c, backdrop_copy(c, object), transform, b, side);
+        sea_floor(c, object, transform, b, side);
         LOG("[wide] a sea %.0f x %.0f continued past its %s end\n", 2 * b->half[0], 2 * b->half[2], side < 0 ? "left" : "right");
         return;
     }
@@ -279,7 +314,7 @@ static void backdrop(Cpu *c, uint64_t renderer) {
     uint64_t transform = call(c, GA(COMPONENT_GET_TRANSFORM), renderer, 0, 0);
     int children = (int)call(c, GA(TRANSFORM_CHILD_COUNT), transform, 0, 0);
     bool shown = call(c, GA(RENDERER_GET_ENABLED), renderer, 0, 0) & 1;
-    if (children == 1 || children == 2) {
+    if (children >= 1 && children <= 4) {
         for (uint64_t i = 0; i < (uint64_t)children; i++) {
             float scale[3];
             uint64_t t = call(c, GA(TRANSFORM_GET_CHILD), transform, i, 0);
@@ -287,14 +322,14 @@ static void backdrop(Cpu *c, uint64_t renderer) {
             if (scale[0] != -1 && scale[0] != -1.5f) return;
             uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), t, 0, 0);
             call(c, GA(GAME_OBJECT_SET_ACTIVE), object, shown, 0);
-            if (shown) same_materials(c, renderer, object);
+            if (shown && scale[1] == 1) same_materials(c, renderer, object);  // (a sea's floor has its own)
         }
     }
-    if (children > 1 || !shown) return;
+    if (children > 3 || !shown) return;
     Bounds b = bounds_of(c, renderer);
     float near = b.at[2] - b.half[2] - view.z, far = b.at[2] + b.half[2] - view.z, narrow = view.wide / wider();
     float left = view.x - (b.at[0] - b.half[0]), right = b.at[0] + b.half[0] - view.x;  // (from the camera to its ends)
-    if (b.half[2] > 50 && b.half[1] < 0.05f * b.half[2]) { sea(c, renderer, transform, children, &b, far); return; }
+    if (flat(&b, 0.05f)) { sea(c, renderer, transform, children, &b, far); return; }
     if (children || near < 200 || 2 * b.half[0] < 2 * narrow * near) return;
     if (left >= view.wide * far && right >= view.wide * far) return;
     if (left < narrow * near || right < narrow * near) return;
@@ -349,12 +384,13 @@ static void drawables_pre_draw(Cpu *c) {
     uint64_t model = rd64(self + 0x20), items = alive(model) ? rd64(model + 0x20) : 0;
     if (!items) { still.model = 0; return; }
     if (still.model != model || still.items != items || (still.count && !alive(still.renderers[0]))) {
-        still.model = model, still.items = items, still.count = 0;
+        still.model = model, still.items = items, still.count = still.floor_count = 0;
         int n = *(volatile int *)(uintptr_t)(items + 0x18);
         for (int i = 0; i < n && still.count < 64; i++) {
             uint64_t r = rd64(items + 0x20 + 8 * (uint64_t)i);
             if (!alive(r)) continue;
             Bounds b = bounds_of(c, r);
+            if (b.half[0] > 150 && flat(&b, 0.1f) && still.floor_count < 16) still.floors[still.floor_count++] = r;
             if (b.half[0] > 150 && b.at[2] - b.half[2] > 150) still.renderers[still.count++] = r;
         }
     }
