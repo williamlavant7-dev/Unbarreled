@@ -2,6 +2,7 @@
 // made just as wide as a 16:9 picture, made to reach the sides again. The DK tie's wipe is in runtime/hle/hooks.c.
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -184,7 +185,8 @@ void wide_sea(uint8_t *points) {
 // sees the end of is continued by a mirrored copy at both ends. The copies are children of the backdrop, so they move
 // with it, and are shown whenever it is. One that doesn't fill a 16:9 picture's width is a thing in the level, not a
 // backdrop, and one whose end a 16:9 picture sees too ends there on purpose.
-typedef struct { float x, z, wide; } View;  // (the camera and the tangent of half the picture's width)
+// The camera: the directions right, up and forward and its place, and the tangent of half the picture's width
+typedef struct { float right[3], up[3], forward[3], x, y, z, wide; } View;
 static View view;
 static struct { uint64_t model, items, renderers[64], floors[16]; int count, floor_count; } still;  // the current level's static model
 RT_ON_RESET(backdrops_reset) { view.wide = 0, still.model = still.count = still.floor_count = 0; }
@@ -205,11 +207,27 @@ static Bounds bounds_of(Cpu *c, uint64_t renderer) {
     return b;
 }
 
+static bool flat(const Bounds *b, float steep) { return b->half[2] > 50 && b->half[1] < steep * b->half[2]; }
+
+// Whether a picture whose half width has the tangent wide sees a backdrop's left (side -1) or right (1) end, anywhere
+// from from to to of its depth (0: nearest, 1: farthest). An opening shot can look sideways (Wonky Waterway's).
+static bool end_seen(const Bounds *b, int side, float wide, float from, float to) {
+    float x = b->at[0] + (float)side * b->half[0] - view.x, y = b->at[1] - view.y;
+    for (int i = 0; i <= 8; i++) {
+        float z = b->at[2] + b->half[2] * (2 * (from + (to - from) * (float)i / 8) - 1) - view.z;
+        float ahead = x * view.forward[0] + y * view.forward[1] + z * view.forward[2];
+        if (ahead > 1 && fabsf(x * view.right[0] + y * view.right[1] + z * view.right[2]) < wide * ahead) return true;
+    }
+    return false;
+}
+
 // Continues a backdrop past its left (side -1) or right (1) end by a copy that is mirrored about that end. The clouds of a
 // far sky are drawn out sideways in the copy: just mirrored, a cloud at the end was the same on both sides (Wonky
 // Waterway's start). The ends of one that leans away from the camera aren't upright (Sunset Shore's sky: 12 of its 4206),
 // which left a line of black between the two: its copy starts that much before the end.
-static float copy_stretch(const Bounds *b) { return b->at[2] - b->half[2] - view.z > 1000 ? 1.5f : 1; }
+static float copy_stretch(const Bounds *b) {
+    return !flat(b, 0.05f) && b->at[2] - b->half[2] - view.z > 1000 ? 1.5f : 1;
+}
 
 static float copy_place(const Bounds *b, float middle, int side) {
     float end = b->at[0] + (float)side * b->half[0] * (b->half[2] > 0.05f * b->half[0] ? 0.993f : 0.9995f);
@@ -257,8 +275,6 @@ static void same_materials(Cpu *c, uint64_t renderer, uint64_t copy) {
 // The sea is clear, and the dark floor under it is a fixed piece of the level, which can't be copied: without one the bright
 // sky shone through the sea's copy. Another copy of the sea, tilted down as the floor is and made of the floor's material,
 // goes under it.
-static bool flat(const Bounds *b, float steep) { return b->half[2] > 50 && b->half[1] < steep * b->half[2]; }
-
 static void sea_floor(Cpu *c, uint64_t object, uint64_t transform, const Bounds *b, int side) {
     for (int i = 0; i < still.floor_count; i++) {
         uint64_t floor = still.floors[i];
@@ -284,12 +300,11 @@ static void sea_floor(Cpu *c, uint64_t object, uint64_t transform, const Bounds 
 
 // A sea lies flat from the camera to the horizon, and the land hides one of its ends (Wonky Waterway's): each end that a
 // wider picture sees and a 16:9 one doesn't is continued by itself, when it comes into view.
-static void sea(Cpu *c, uint64_t renderer, uint64_t transform, int children, const Bounds *b, float far) {
+static void sea(Cpu *c, uint64_t renderer, uint64_t transform, int children, const Bounds *b) {
     float middle[3], narrow = view.wide / wider();
     get3(c, GA(TRANSFORM_GET_POSITION), transform, middle);
     for (int side = -1; side <= 1; side += 2) {
-        float away = (float)side * (b->at[0] - view.x) + b->half[0];
-        if (away >= view.wide * far || away < narrow * far) continue;
+        if (!end_seen(b, side, view.wide, 0, 1) || end_seen(b, side, narrow, 0, 1)) continue;
         bool made = false;
         for (int i = 0; i < children && !made; i++) {
             float at[3];
@@ -328,11 +343,10 @@ static void backdrop(Cpu *c, uint64_t renderer) {
     if (children > 3 || !shown) return;
     Bounds b = bounds_of(c, renderer);
     float near = b.at[2] - b.half[2] - view.z, far = b.at[2] + b.half[2] - view.z, narrow = view.wide / wider();
-    float left = view.x - (b.at[0] - b.half[0]), right = b.at[0] + b.half[0] - view.x;  // (from the camera to its ends)
-    if (flat(&b, 0.05f)) { sea(c, renderer, transform, children, &b, far); return; }
+    if (flat(&b, 0.05f)) { sea(c, renderer, transform, children, &b); return; }
     if (children || near < 200 || 2 * b.half[0] < 2 * narrow * near) return;
-    if (left >= view.wide * far && right >= view.wide * far) return;
-    if (left < narrow * near || right < narrow * near) return;
+    if (!end_seen(&b, -1, view.wide, 0, 1) && !end_seen(&b, 1, view.wide, 0, 1)) return;
+    if (end_seen(&b, -1, narrow, 0, 0) || end_seen(&b, 1, narrow, 0, 0)) return;
     if (call(c, GA(RENDERER_IN_STATIC_BATCH), renderer, 0, 0) & 1) return;
     uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), renderer, 0, 0);
     // (both made before either is its child: a copy has its original's children)
@@ -364,7 +378,8 @@ static void component_pre_draw(Cpu *c, uint64_t fn, uint32_t model_field) {
     uint64_t self = c->x[0], tester = c->x[1], camera = c->x[2];
     dispatch_lookup(fn)(c);
     if (wider() <= 1.001f) return;
-    view = (View){rdf(camera + 0x0c), rdf(camera + 0x2c), rdf(tester + 0x10)};
+    memcpy(&view, (const void *)(uintptr_t)camera, offsetof(View, wide));
+    view.wide = rdf(tester + 0x10);
     uint64_t model = rd64(self + model_field), list = alive(model) ? rd64(model + 0x68) : 0;  // (m_Renderers)
     if (!list || !model_large(c, model, list)) return;
     uint64_t result = c->x[0];
