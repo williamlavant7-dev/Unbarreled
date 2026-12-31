@@ -407,6 +407,11 @@ int rt_hook(Cpu *c, uint64_t site) {
         tie_wipe_start(c);
         return 0;
     }
+    if (site == GA(CREATURE_APPEAR_SITE)) {
+        extern void wide_creature_appear(Cpu *c);
+        wide_creature_appear(c);
+        return 0;
+    }
     if (site == GA(TIE_WIPE_PLACE_SITE)) {
         tie_wipe_place(c);
         return 0;

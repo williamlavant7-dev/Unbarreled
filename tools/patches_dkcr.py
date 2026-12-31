@@ -52,7 +52,27 @@ def _projection_aspect_hi(gen, a):
     return f'/* {a:#x}: movk w{w & 31}, #0x3fe3, lsl #16 (the aspect: loaded whole by the mov before) */'
 
 
+# mrSphereTester measures how far something is outside the picture, with a fixed 16:9: an enemy appears (Creature.
+# UpdateDespawn) when it comes near that edge, which on a wider picture is in plain sight. Its horizontal half angle
+# (sinf of it is worked out from s8 further on) and that angle's tangent get the picture's width; the vertical ones stay.
+SPHERE_TESTER_SITES = [A.SPHERE_TESTER_SITES_0, A.SPHERE_TESTER_SITES_1, A.SPHERE_TESTER_SITES_2, A.SPHERE_TESTER_SITES_3]
+
+
+def _sphere_tester(gen, a):
+    w = struct.unpack_from('<9I', gen.nso.image, a - gen.base - 16)
+    n = (w[4] >> 5) & 31
+    # mov w8, #0x3fe38e39 (two words); fmov s1, w8; fdiv s1, s0, s1; stp s0, s1, [xN, #0x10]; fmov s0, s1
+    assert w[:4] == (0x5291c728, 0x72a7fc68, 0x1e270101, 0x1e211801) and w[4] == 0x2d020400 | (n << 5) \
+        and w[5] == 0x1e204020, [hex(x) for x in w]
+    return (f'{{ extern float rt_dkcr_aspect(float); float k = rt_dkcr_aspect(16.0f / 9.0f) / (16.0f / 9.0f), t, v; '
+            f'uint32_t u = (uint32_t)c->v[0]; memcpy(&t, &u, 4); '
+            f'if (k > 1.001f) {{ t *= k; v = __builtin_atanf(t); memcpy(&u, &v, 4); c->v[8] = u; memcpy(&u, &t, 4); }} '
+            f'ST32(c->x[{n}] + 0x10ull, u); ST32(c->x[{n}] + 0x14ull, (uint32_t)c->v[1]); }}'
+            f'  /* {a:#x}: stp s0, s1, [x{n}, #0x10] (the picture\'s width) */')
+
+
 PATCHES = {a: _camera_aspect for a in CAMERA_ASPECT_SITES}
+PATCHES.update((a, _sphere_tester) for a in SPHERE_TESTER_SITES)
 for _a in PROJECTION_ASPECT_SITES:
     PATCHES[_a] = _projection_aspect
     PATCHES[_a + 4] = _projection_aspect_hi
@@ -72,6 +92,8 @@ HOOKS = {
                          'BarrelCannon.CheckForPlayerGrab, skipped for Rambi carrying DK (runtime/hle/cheats.c)'),
     A.TIE_WIPE_START_SITE: ((0xd001fd76, 0x900171f6), (), 'adrp x22 (1.1.0, 1.0.0): UnityCDKTieWipeAdapter.StartAnimation after '
                             'Play, the wipe\'s first frame drawn at its start (runtime/hle/hooks.c)'),
+    A.CREATURE_APPEAR_SITE: ((0xb00232b7, 0xb001a5d7), (), 'adrp x23 (1.1.0, 1.0.0): Creature.UpdateDespawn, one that '
+                             'is not there yet, on a wide picture (runtime/hle/wide_picture.c)'),
     A.TIE_WIPE_PLACE_SITE: ((0xaa1f03e1, 0xf9400ec8), (), 'mov x1, xzr (1.1.0), ldr x8, [x22, #0x18] (1.0.0): '
                             'UnityCDKTieWipeAdapter.UpdateTransition, the tie\'s place on a wide picture '
                             '(runtime/hle/hooks.c)'),

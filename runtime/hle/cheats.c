@@ -135,6 +135,8 @@ static uint64_t class_statics(uint64_t slot) {
     return rd64(klass + GA(CLASS_STATICS));
 }
 
+uint64_t cheats_globals(void) { return class_statics(GA(GLOBALS_CLASS_SLOT)); }  // dk3ds.Globals (wide_picture.c)
+
 static bool is_class(uint64_t obj, const char *name) {  // (Il2CppClass.name at +0x10)
     uint64_t klass = obj ? rd64(obj) : 0, n = klass ? rd64(klass + 0x10) : 0;
     return n && !strcmp((const char *)(uintptr_t)n, name);

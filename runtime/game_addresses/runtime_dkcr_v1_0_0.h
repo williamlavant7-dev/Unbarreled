@@ -228,6 +228,8 @@ GA_ADDR(TRANSFORM_GET_LOCAL_SCALE,        0x70040eba50)
 GA_ADDR(TRANSFORM_SET_LOCAL_SCALE,        0x70040ebb50)
 // ... the world map's sea: where its points are in the player's sharedassets3.assets (a place in the file)
 GA_ADDR(SEA_POINTS,                       0x121718)
+GA_ADDR(GLOBALS_SPHERE_TESTER,            0xd70)  // Globals.g_sphere_tester
+GA_ADDR(CREATURE_SCREEN_DISTANCES,        0x70020325f0)  // Creature.GetDespawnFrustumDistances(out, out)
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xaf0)
 GA_ADDR(LOADING_MODELS,                   0x68)
 GA_ADDR(LOADING_MODEL_COUNT,              2)

@@ -242,3 +242,11 @@ GA_ADDR(ANIM_INTERVAL_START_SITE,         0x7002aa6d80)
 // frame step: the x and y speeds, then the z speed; tools/patches_dkcr.py)
 GA_ADDR(PHYS_MOVE_XY_SITE,                0x70029c8708)
 GA_ADDR(PHYS_MOVE_Z_SITE,                 0x70029c8700)
+// How wide a view the game measures the way to the screen's edge with (enemies appear and leave by it): the store of
+// its two half angles' tangents (tools/patches_dkcr.py)
+GA_ADDR(SPHERE_TESTER_SITES_0,            0x7002970ed8)
+GA_ADDR(SPHERE_TESTER_SITES_1,            0x7002970fdc)
+GA_ADDR(SPHERE_TESTER_SITES_2,            0x70029712ec)
+GA_ADDR(SPHERE_TESTER_SITES_3,            0x7002c5cb20)
+// Creature.UpdateDespawn, a creature not there yet: how far outside the picture it is has just been measured
+GA_ADDR(CREATURE_APPEAR_SITE,             0x700249f3a0)

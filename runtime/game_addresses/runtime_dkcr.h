@@ -265,6 +265,8 @@ GA_ADDR(TRANSFORM_GET_LOCAL_SCALE,        0x7005054e60)
 GA_ADDR(TRANSFORM_SET_LOCAL_SCALE,        0x7005054fa0)
 // ... the world map's sea: where its points are in the player's sharedassets3.assets (a place in the file)
 GA_ADDR(SEA_POINTS,                       0x12a318)
+GA_ADDR(GLOBALS_SPHERE_TESTER,            0xdb0)  // Globals.g_sphere_tester
+GA_ADDR(CREATURE_SCREEN_DISTANCES,        0x700249d490)  // Creature.GetDespawnFrustumDistances(out, out)
 // ... the loading screen's Kongs: Globals.spWorldTransManager -> m_UnityCWorldTransManagerAdapter (+0x10), its
 // m_kongModel and the partners after it (Diddy, Dixie), mrModelObject.SetModelSkin and m_CurrentSkin
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xb10)

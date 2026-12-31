@@ -130,6 +130,35 @@ bool wide_picture_fill(const uint8_t *verts, uint32_t stride, uint64_t size, con
     return true;
 }
 
+// A creature appears outside the picture as it comes near its edge, which is the wide picture's edge now
+// (tools/patches_dkcr.py, SPHERE_TESTER_SITES). One that starts a level between that edge and a 16:9 picture's never
+// gets there from outside and would stay away: as long as it hasn't been there, it goes by the 16:9 edge, as it did.
+// Called where Creature.UpdateDespawn (x19) has its distance outside the picture at sp + 12.
+void wide_creature_appear(Cpu *c) {
+    enum { MUST_LEAVE_FIRST = 0xe7, HALF_WIDTH = 0x10, WIDTH_FACTOR = 0x20 };  // (both versions)
+    extern uint64_t cheats_globals(void);  // cheats.c
+    uint64_t creature = c->x[19], out = c->sp + 12;
+    if (wider() <= 1.001f || rdf(out) > 0 || *(volatile uint8_t *)(uintptr_t)(creature + MUST_LEAVE_FIRST)) return;
+    uint64_t statics = cheats_globals(), tester = statics ? rd64(statics + GA(GLOBALS_SPHERE_TESTER)) : 0;
+    if (!tester) return;
+    uint64_t x[32], sp = c->sp, nzcv = c->nzcv;
+    __uint128_t v[32];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    float wide = rdf(tester + HALF_WIDTH), factor = rdf(tester + WIDTH_FACTOR), half = wide / wider(), distance[2] = {0};
+    wrf(tester + HALF_WIDTH, half);
+    wrf(tester + WIDTH_FACTOR, sqrtf(1 + half * half));
+    c->x[0] = creature, c->x[1] = (uint64_t)(uintptr_t)&distance[0], c->x[2] = (uint64_t)(uintptr_t)&distance[1];
+    guest_call(c, GA(CREATURE_SCREEN_DISTANCES));
+    wrf(tester + HALF_WIDTH, wide);
+    wrf(tester + WIDTH_FACTOR, factor);
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+    c->sp = sp;
+    c->nzcv = nzcv;
+    wrf(out, distance[0]);
+}
+
 // The world map's sea (sharedassets3.assets, the mesh waterColor1): a sheet round the island whose outermost 20 points,
 // about 2350 from its middle, end inside a 32:9 picture of the whole island, black past them. They are moved further out
 // as the game reads them, just short of the sky's dome (4084). The water's texture runs evenly over the sheet, so its
