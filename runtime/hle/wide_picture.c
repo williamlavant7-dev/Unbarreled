@@ -182,7 +182,7 @@ void wide_sea(uint8_t *points) {
 
 // A level's backdrops (the sky, the far trees and hills): large flat pictures that end a little past the sides of a 16:9
 // picture, with black beyond (Jungle Hijinxs' sky: 32:9 sees 270 past its end at the hut). Each that a wider picture
-// sees the end of is continued by a mirrored copy at both ends. The copies are children of the backdrop, so they move
+// sees the end of is continued by a copy at both ends. The copies are children of the backdrop, so they move
 // with it, and are shown whenever it is. One that doesn't fill a 16:9 picture's width is a thing in the level, not a
 // backdrop, and one whose end a 16:9 picture sees too ends there on purpose.
 // The camera: the directions right, up and forward and its place, and the tangent of half the picture's width
@@ -225,13 +225,32 @@ static bool end_seen(const Bounds *b, int side, float wide, float from, float to
 // far sky are drawn out sideways in the copy: just mirrored, a cloud at the end was the same on both sides (Wonky
 // Waterway's start). The ends of one that leans away from the camera aren't upright (Sunset Shore's sky: 12 of its 4206),
 // which left a line of black between the two: its copy starts that much before the end.
-static float copy_stretch(const Bounds *b) {
-    return !flat(b, 0.05f) && b->at[2] - b->half[2] - view.z > 1000 ? 1.5f : 1;
+// Many skies have their picture on them a whole number of times from end to end: a copy of one of those is moved, not
+// mirrored, and its clouds go on where the original's stop. The level files' skies of that kind are known by their sizes
+// (all their pieces have the same names). SHIFTED is such a copy's scale, which no child of the game's own has.
+#define SHIFTED 1.001f
+
+static bool picture_repeats(const Bounds *b) {
+    static const float SKIES[][2] = {  // (width, height; the same in 1.0.0 and 1.1.0)
+        {2058.2f, 514.6f}, {2058.2f, 625.1f}, {4116.4f, 1667.6f}, {4193.2f, 1698.8f}, {4193.2f, 1848.6f},
+        {4193.2f, 1983.8f}, {4193.2f, 2056.0f}, {4193.2f, 2353.4f}, {4205.7f, 1805.4f}, {4688.3f, 1937.9f},
+        {5507.6f, 2732.6f}, {6541.6f, 3207.4f},
+    };
+    for (unsigned i = 0; i < sizeof SKIES / sizeof *SKIES; i++)
+        if (fabsf(2 * b->half[0] - SKIES[i][0]) < 1 && fabsf(2 * b->half[1] - SKIES[i][1]) < 1) return true;
+    return false;
 }
 
-static float copy_place(const Bounds *b, float middle, int side) {
-    float end = b->at[0] + (float)side * b->half[0] * (b->half[2] > 0.05f * b->half[0] ? 0.993f : 0.9995f);
-    return end + copy_stretch(b) * (end - middle);
+static float copy_scale(const Bounds *b) {
+    if (flat(b, 0.05f) || b->at[2] - b->half[2] - view.z <= 1000) return -1;
+    return picture_repeats(b) ? SHIFTED : -1.5f;
+}
+
+static float copy_place(const Bounds *b, float middle, int side, float scale) {
+    float end = b->half[0] * (b->half[2] > 0.05f * b->half[0] ? 0.993f : 0.9995f);
+    if (scale == SHIFTED) return middle + (float)side * 2 * end;
+    end = b->at[0] + (float)side * end;
+    return end - scale * (end - middle);
 }
 
 static uint64_t backdrop_copy(Cpu *c, uint64_t object) {
@@ -247,12 +266,12 @@ static uint64_t backdrop_copy(Cpu *c, uint64_t object) {
     return copy;
 }
 
-static void backdrop_put(Cpu *c, uint64_t copy, uint64_t transform, const Bounds *b, int side) {
+static void backdrop_put(Cpu *c, uint64_t copy, uint64_t transform, const Bounds *b, int side, float across) {
     static const float NO_TURN[4] = {0, 0, 0, 1};
-    float middle[3], scale[3] = {-copy_stretch(b), 1, 1};
+    float middle[3], scale[3] = {across, 1, 1};
     if (!copy) return;
     get3(c, GA(TRANSFORM_GET_POSITION), transform, middle);
-    middle[0] = copy_place(b, middle[0], side);
+    middle[0] = copy_place(b, middle[0], side, across);
     uint64_t t = call(c, GA(GAME_OBJECT_GET_TRANSFORM), copy, 0, 0);
     call(c, GA(TRANSFORM_SET_PARENT), t, transform, 0);
     // (a copy keeps the turn its original has in its own parent: here that is the original's already)
@@ -285,7 +304,7 @@ static void sea_floor(Cpu *c, uint64_t object, uint64_t transform, const Bounds 
         if (fabsf(ends) > 60 || fabsf(top) > 5 || fabsf(back) > 30 || b->half[1] < 0.1f) continue;
         uint64_t copy = backdrop_copy(c, object);
         if (!copy) return;
-        backdrop_put(c, copy, transform, b, side);
+        backdrop_put(c, copy, transform, b, side, -1);
         uint64_t t = call(c, GA(GAME_OBJECT_GET_TRANSFORM), copy, 0, 0);
         float at[3], scale[3] = {-1, (f.half[1] / f.half[2]) / (b->half[1] / b->half[2]), 1};
         get3(c, GA(TRANSFORM_GET_POSITION), t, at);
@@ -309,7 +328,7 @@ static void sea(Cpu *c, uint64_t renderer, uint64_t transform, int children, con
         for (int i = 0; i < children && !made; i++) {
             float at[3];
             get3(c, GA(TRANSFORM_GET_POSITION), call(c, GA(TRANSFORM_GET_CHILD), transform, (uint64_t)i, 0), at);
-            made = fabsf(at[0] - copy_place(b, middle[0], side)) < 1;
+            made = fabsf(at[0] - copy_place(b, middle[0], side, -1)) < 1;
         }
         if (made || (call(c, GA(RENDERER_IN_STATIC_BATCH), renderer, 0, 0) & 1)) continue;
         // (the level's fixed pieces, and so the floors, are looked through at the end of its first frame)
@@ -317,7 +336,7 @@ static void sea(Cpu *c, uint64_t renderer, uint64_t transform, int children, con
         uint64_t *was = &seen[(renderer >> 4 ^ renderer >> 12) % 64];
         if (*was != renderer) { *was = renderer; return; }
         uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), renderer, 0, 0);
-        backdrop_put(c, backdrop_copy(c, object), transform, b, side);
+        backdrop_put(c, backdrop_copy(c, object), transform, b, side, -1);
         sea_floor(c, object, transform, b, side);
         LOG("[wide] a sea %.0f x %.0f continued past its %s end\n", 2 * b->half[0], 2 * b->half[2], side < 0 ? "left" : "right");
         return;
@@ -334,7 +353,7 @@ static void backdrop(Cpu *c, uint64_t renderer) {
             float scale[3];
             uint64_t t = call(c, GA(TRANSFORM_GET_CHILD), transform, i, 0);
             get3(c, GA(TRANSFORM_GET_LOCAL_SCALE), t, scale);
-            if (scale[0] != -1 && scale[0] != -1.5f) return;
+            if (scale[0] != -1 && scale[0] != -1.5f && scale[0] != SHIFTED) return;
             uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), t, 0, 0);
             call(c, GA(GAME_OBJECT_SET_ACTIVE), object, shown, 0);
             if (shown && scale[1] == 1) same_materials(c, renderer, object);  // (a sea's floor has its own)
@@ -351,9 +370,10 @@ static void backdrop(Cpu *c, uint64_t renderer) {
     uint64_t object = call(c, GA(COMPONENT_GET_GAME_OBJECT), renderer, 0, 0);
     // (both made before either is its child: a copy has its original's children)
     uint64_t copies[2];
+    float across = copy_scale(&b);
     for (int i = 0; i < 2; i++) copies[i] = backdrop_copy(c, object);
-    for (int i = 0; i < 2; i++) backdrop_put(c, copies[i], transform, &b, i ? 1 : -1);
-    LOG("[wide] a backdrop %.0f x %.0f, %.0f to %.0f away, continued past its ends\n", 2 * b.half[0], 2 * b.half[1], near, far);
+    for (int i = 0; i < 2; i++) backdrop_put(c, copies[i], transform, &b, i ? 1 : -1, across);
+    LOG("[wide] a backdrop %.0f x %.0f, %.0f to %.0f away, continued past its ends%s\n", 2 * b.half[0], 2 * b.half[1], near, far, across == SHIFTED ? ", its picture repeated" : "");
 }
 
 // Whether one of a model's renderers is large enough for a backdrop: asked once for each model (a level has hundreds)
