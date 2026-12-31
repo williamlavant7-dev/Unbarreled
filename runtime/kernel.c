@@ -20,6 +20,7 @@
 #define R_INVALID_HANDLE 0xE401
 #define R_INVALID_STATE 0xFA01
 #define R_INVALID_ADDRESS 0xCC01
+#define R_INVALID_CURRENT_MEMORY 0xD401
 #define R_NOT_FOUND 0xF201
 #define R_INVALID_ENUM 0xF001
 #define R_OUT_OF_RESOURCE 0xD001
@@ -297,6 +298,12 @@ static void region_remove(uint64_t addr) {
             return;
         }
     }
+}
+
+static const Region *region_in(uint64_t addr, uint64_t size) {
+    for (int i = 0; i < nregions; i++)
+        if (regions[i].addr < addr + size && regions[i].addr + regions[i].size > addr) return &regions[i];
+    return NULL;
 }
 
 static void query_memory(uint64_t addr, uint64_t out) {
@@ -1004,7 +1011,18 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     }
     case 0x02: case 0x03: x[0] = R_OK; break;  // SetMemoryPermission / SetMemoryAttribute
     case 0x04:  // MapMemory(dst, src, size): src is inaccessible while mapped, so copying is equivalent
+        // nn::os maps each thread's stack at a random address: it looks for a free one (QueryMemory), maps it, and tries
+        // another when the kernel refuses. Two threads made at once can both find the same place free, so a taken one
+        // must be refused, as Horizon does: mapped over, the new stack was copied onto a running thread's.
         pthread_mutex_lock(&mem_lock);
+        const Region *taken = region_in(x[0], x[2]);
+        if (taken) {
+            LOG("[kernel] MapMemory %llx size %llx refused: %llx size %llx is mapped there\n", x[0], x[2],
+                (unsigned long long)taken->addr, (unsigned long long)taken->size);
+            pthread_mutex_unlock(&mem_lock);
+            x[0] = R_INVALID_CURRENT_MEMORY;
+            break;
+        }
         window_mapped(x[0], x[2]);
         memcpy((void *)x[0], (void *)x[1], x[2]);
         region_add(x[0], x[2], 0xB, 3);
@@ -1030,7 +1048,12 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x08: {  // CreateThread(_, entry, arg, stack_top, prio, core)
         KThread *t = thread_new(x[1], x[2], x[3], (int)x[4], (int)(int32_t)x[5]);
         t->handle = kernel_new_handle(&t->obj);
-        LOG("[kernel] CreateThread entry=%llx stack=%llx prio=%d -> %x\n", x[1], x[3], (int)x[4], t->handle);
+        pthread_mutex_lock(&mem_lock);
+        const Region *st = region_in(x[3] - 16, 16);
+        uint64_t st_size = st ? st->size : 0;
+        pthread_mutex_unlock(&mem_lock);
+        LOG("[kernel] CreateThread entry=%llx stack=%llx (%llx) prio=%d -> %x\n", x[1], x[3], (unsigned long long)st_size,
+            (int)x[4], t->handle);
         x[0] = R_OK;
         x[1] = t->handle;
         break;

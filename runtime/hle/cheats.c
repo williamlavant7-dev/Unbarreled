@@ -43,6 +43,8 @@
 #include "../settings.h"
 #include "rambi_levels.h"
 
+void wide_loading_screen(Cpu *c, uint64_t adapter);  // runtime/hle/wide_picture.c
+
 void texpatch_set_mirror(bool on);  // runtime/nvn/texpatch.c (Blue KONG letters)
 
 enum {  // NPlayerState.EItemType (the same in both versions)
@@ -132,6 +134,8 @@ static uint64_t class_statics(uint64_t slot) {
     if (!klass || (klass & 1) || !*(volatile uint32_t *)(uintptr_t)(klass + GA(CLASS_CCTOR_DONE))) return 0;
     return rd64(klass + GA(CLASS_STATICS));
 }
+
+uint64_t cheats_globals(void) { return class_statics(GA(GLOBALS_CLASS_SLOT)); }  // dk3ds.Globals (wide_picture.c)
 
 static bool is_class(uint64_t obj, const char *name) {  // (Il2CppClass.name at +0x10)
     uint64_t klass = obj ? rd64(obj) : 0, n = klass ? rd64(klass + 0x10) : 0;
@@ -615,6 +619,8 @@ void cheats_frame(Cpu *c) {
     drop_spent_unlock_scene();  // (whether All levels is on or not: the save keeps the scene seen)
     finish_world_switch(c);     // (the same: the save keeps the levels beaten out of order)
     if (g_settings.cheat_levels) open_map(c);
+    uint64_t trans = rd64(statics + GA(GLOBALS_WORLD_TRANS));
+    wide_loading_screen(c, trans ? rd64(trans + 0x10) : 0);
     static bool rambi_was;
     if (g_settings.cheat_rambi) always_rambi(c, statics, !rambi_was);
     rambi_was = g_settings.cheat_rambi;

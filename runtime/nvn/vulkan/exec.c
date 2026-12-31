@@ -7922,6 +7922,14 @@ static void draw_(CmdRec *r, bool indexed) {
             composite = pause_fill_scene_pane(reshaped, (const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
         }
         if (!composite) wide_frame = ~0ull;
+        if (!composite && indexed && r->x[2] <= 24 && r->x[1] >= 1 && st.nattrib && !fullscreen_fill) {
+            // (DKCR: a menu's shade or fade over the whole picture, runtime/hle/wide_picture.c)
+            extern bool wide_picture_fill(const uint8_t *verts, uint32_t stride, uint64_t size, const void *idx, int count, int isz, int32_t base);
+            uint32_t sn = (st.attrib[0] >> 8) & 0x1F, off = st.attrib[0] >> 13;
+            if (sn < 16 && st.vbuf[sn].addr && st.vbuf[sn].size > off)
+                composite = wide_picture_fill((const uint8_t *)(uintptr_t)st.vbuf[sn].addr + off, st.stream[sn][0], st.vbuf[sn].size - off,
+                                              (const void *)(uintptr_t)r->x[3], (int)r->x[2], r->x[1] == 1 ? 2 : 4, (int32_t)r->x[4]);
+        }
         if (!composite) {
             int pw, ph;
             pass_size(&pw, &ph);

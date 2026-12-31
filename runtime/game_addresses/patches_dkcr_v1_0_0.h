@@ -187,6 +187,7 @@ GA_ADDR(ROOT_MOTION_SITE,                 0x70026a477c)
 // Rambi with DK on him takes DK alone (runtime/hle/cheats.c; tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
 GA_ADDR(BARREL_GRAB_SITE,                 0x7002386ee8)
 GA_ADDR(TIE_WIPE_START_SITE,              0x70028d23a0)
+GA_ADDR(TIE_WIPE_PLACE_SITE,              0x70028d26c0)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s, _14 and _15 1/30 s (the game's 30 Hz mode); 1.0.0 has no Turbo mode (_16.._26) and loads
 // _4 itself (no FRAME_HZ_SITE)
@@ -235,3 +236,11 @@ GA_ADDR(ANIM_INTERVAL_START_SITE,         0x70025f9250)
 // frame step: the x and y speeds, then the z speed; tools/patches_dkcr.py)
 GA_ADDR(PHYS_MOVE_XY_SITE,                0x700254a88c)
 GA_ADDR(PHYS_MOVE_Z_SITE,                 0x700254a894)
+// How wide a view the game measures the way to the screen's edge with (enemies appear and leave by it): the store of
+// its two half angles' tangents (tools/patches_dkcr.py)
+GA_ADDR(SPHERE_TESTER_SITES_0,            0x70024f5318)
+GA_ADDR(SPHERE_TESTER_SITES_1,            0x70024f541c)
+GA_ADDR(SPHERE_TESTER_SITES_2,            0x70024f572c)
+GA_ADDR(SPHERE_TESTER_SITES_3,            0x70027cde10)
+// Creature.UpdateDespawn, a creature not there yet: how far outside the picture it is has just been measured
+GA_ADDR(CREATURE_APPEAR_SITE,             0x70020344d0)

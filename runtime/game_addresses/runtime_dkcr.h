@@ -249,6 +249,40 @@ GA_ADDR(TIME_ORIGIN,                      0x190)
 GA_ADDR(TIME_RATIONAL,                    1)
 GA_ADDR(TIME_SET_CAPTURE_DELTA,           0x7001aa61e0)
 GA_ADDR(ANIMANCER_SET_TIME,               0x70020eef00)
+// ... its path on a wide picture: Animancer AnimancerComponent.Evaluate, UnityEngine Component.get_transform,
+// Transform.get_position and set_position
+GA_ADDR(ANIMANCER_EVALUATE,               0x70020dc690)
+GA_ADDR(COMPONENT_GET_TRANSFORM,          0x7005034570)
+GA_ADDR(TRANSFORM_GET_POSITION,           0x7005053a80)
+GA_ADDR(TRANSFORM_SET_POSITION,           0x7005053bc0)
+// ... and the rest that reaches the sides of a wide picture (runtime/hle/wide_picture.c): UnityEngine.UI
+// Image.OnPopulateMesh (called through its vtable), Transform.get_/set_localPosition and localScale
+GA_ADDR(IMAGE_POPULATE_MESH,              0x70051f2440)
+GA_ADDR(RAW_IMAGE_POPULATE_MESH,          0x7005510590)
+GA_ADDR(TRANSFORM_GET_LOCAL_POSITION,     0x7005053cf0)
+GA_ADDR(TRANSFORM_SET_LOCAL_POSITION,     0x7005053e30)
+GA_ADDR(TRANSFORM_GET_LOCAL_SCALE,        0x7005054e60)
+GA_ADDR(TRANSFORM_SET_LOCAL_SCALE,        0x7005054fa0)
+// ... the world map's sea: where its points are in the player's sharedassets3.assets (a place in the file)
+GA_ADDR(SEA_POINTS,                       0x12a318)
+GA_ADDR(GLOBALS_SPHERE_TESTER,            0xdb0)  // Globals.g_sphere_tester
+GA_ADDR(CREATURE_SCREEN_DISTANCES,        0x700249d490)  // Creature.GetDespawnFrustumDistances(out, out)
+GA_ADDR(MODEL_PRE_DRAW,                   0x7002b26370)  // ModelComponent.PreDraw(dt, sphere tester, camera)
+GA_ADDR(ANIMATION_PRE_DRAW,               0x7002b1b3b0)  // AnimationComponent.PreDraw(the same)
+GA_ADDR(DRAWABLES_PRE_DRAW,               0x7002b23850)  // DrawableSystem.ISPD_PreDraw(dt)
+GA_ADDR(OBJECT_INSTANTIATE,               0x7005046200)  // Object.Instantiate(original)
+GA_ADDR(TRANSFORM_SET_PARENT,             0x7005055750)  // SetParent(parent, worldPositionStays)
+GA_ADDR(TRANSFORM_SET_LOCAL_ROTATION,     0x70050546d0)
+GA_ADDR(TRANSFORM_GET_CHILD,              0x7005057d40)
+GA_ADDR(TRANSFORM_CHILD_COUNT,            0x70050570d0)
+GA_ADDR(RENDERER_GET_BOUNDS,              0x7004fed680)
+GA_ADDR(RENDERER_GET_ENABLED,             0x7004fee910)
+GA_ADDR(RENDERER_GET_MATERIAL,            0x7004ff0920)  // get_sharedMaterial
+GA_ADDR(RENDERER_GET_MATERIALS,           0x7004ff0ba0)  // get_sharedMaterials
+GA_ADDR(RENDERER_SET_MATERIALS,           0x7004ff0c50)  // set_sharedMaterials
+GA_ADDR(RENDERER_IN_STATIC_BATCH,         0x7004fefcf0)  // Renderer.get_isPartOfStaticBatch
+GA_ADDR(GAME_OBJECT_GET_TRANSFORM,        0x700503c2a0)
+GA_ADDR(GAME_OBJECT_SET_ACTIVE,           0x700503c700)
 // ... the loading screen's Kongs: Globals.spWorldTransManager -> m_UnityCWorldTransManagerAdapter (+0x10), its
 // m_kongModel and the partners after it (Diddy, Dixie), mrModelObject.SetModelSkin and m_CurrentSkin
 GA_ADDR(GLOBALS_WORLD_TRANS,              0xb10)
