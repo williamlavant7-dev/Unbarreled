@@ -387,7 +387,9 @@ static void suspend_point(KThread *t) {
 
 void rt_unwind_point(void) {
     if (__builtin_expect(g_rt_unwind, 0) && t_cur) longjmp(t_cur->unwind, 1);
-    if (__builtin_expect(__atomic_load_n(&g_suspend_reqs, __ATOMIC_RELAXED), 0) && t_cur) {
+    // (seq_cst, as rt_svc's in_svc = false before it: relaxed, ARM may read this first, miss the request of a thread that
+    // still saw in_svc set, and run on while it counts as stopped. A plain load on x86 either way.)
+    if (__builtin_expect(__atomic_load_n(&g_suspend_reqs, __ATOMIC_SEQ_CST), 0) && t_cur) {
         suspend_point(t_cur);
         if (g_rt_unwind) longjmp(t_cur->unwind, 1);
     }
@@ -527,9 +529,11 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
 
 static void thread_start(KThread *t) {
 #ifdef _WIN32
+    // (started first: the new thread may run before this one goes on, and a thread not started counts as stopped - the
+    // garbage collector would scan memory while it runs)
+    __atomic_store_n(&t->started, true, __ATOMIC_SEQ_CST);
     t->host = guest_thread_create(thread_main, t, (unsigned)GUEST_HOST_STACK);
     if (!t->host) FATAL("Could not create a game thread.\n");
-    t->started = true;
 #else
     pthread_attr_t attr;
     pthread_attr_init(&attr);
