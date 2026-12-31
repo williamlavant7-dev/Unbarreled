@@ -214,13 +214,39 @@ static int write_glsl(const char *dir) {
     return bad != 0;
 }
 
+// SHFL with a mask of whole quads (LM2 HD's shadow bias, 0x1c03): a lane of the pixel's own quad, not of the subgroup
+// (AMD's RX 6000 drew speckled shadows with it, issue #14).
+static int quad_lane_check(void) {
+    static const struct { uint64_t w; bool deriv; const char *glsl, *msl; } T[] = {
+        {0xef17700c2ff70710ull, false, "subgroupQuadBroadcast(r7, 0u)", "quad_broadcast(r7, ushort(0))"},
+        {0xef17700c30170f11ull, false, "subgroupQuadBroadcast(r15, 1u)", "quad_broadcast(r15, ushort(1))"},
+        {0xef17700c30270f10ull, true, "qlane(as_f(r15), 2)", "quad_broadcast(r15, ushort(2))"},
+    };
+    int bad = 0;
+    for (int i = 0; i < 3; i++) {
+        uint64_t prog[20] = {0};  // (a graphics stage: 0x80 bytes of headers first)
+        prog[17] = T[i].w, prog[18] = 0xe30000000007000full, prog[19] = 0x50b0000000070f00ull;
+        for (int glsl = 0; glsl < 2; glsl++) {
+            ShaderKey key = {0};
+            key.glsl = glsl;
+            maxwell_glsl_quad_deriv = T[i].deriv;
+            ShaderInfo *s = maxwell_translate((const uint8_t *)prog, sizeof prog, STAGE_FRAGMENT, &key);
+            const char *want = glsl ? T[i].glsl : T[i].msl;
+            if (!s->msl || !strstr(s->msl, want)) { printf("FAIL quad lane %d: no %s (%s)\n", i, want, s->msl ? "other code" : s->error); bad++; }
+            maxwell_free(s);
+        }
+    }
+    maxwell_glsl_quad_deriv = false;
+    return bad;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--glsl")) return write_glsl(argv[2]);
     if (argc < 2) { fprintf(stderr, "usage: %s <out.cpp> | --glsl <dir>\n", argv[0]); return 2; }
     FILE *o = fopen(argv[1], "w");
     if (!o) { perror(argv[1]); return 2; }
     fputs(prelude, o);
-    int n, bad = 0;
+    int n, bad = quad_lane_check();
     const Case *cs = cases(&n);
     for (int i = 0; i < n; i++) {
         uint64_t prog[16];

@@ -127,6 +127,7 @@ typedef struct {
     int ipa_mul;   // its multiplier register (mode 1: the result is the "pass" value attr/w times this register)
     // GLSL (fields kept last: the MSL path's layout, including its out-of-range reg_used writes, is unchanged)
     bool glsl;               // emit Vulkan GLSL: dialect-specific constructs here, the rest via glsl_rewrite()
+    bool quad_ops;           // (GLSL) a quad broadcast was emitted: its extension goes in the prelude
     bool quad_used;          // (GLSL) a quad swap through derivatives was emitted: the qswap helpers go in the prelude
     bool uses_gmem_store;    // STG present: the gmem buffer is not readonly
     uint32_t cbuf_need[18];  // highest constant vec4 index + 1 per cbuf (array size of the GLSL block)
@@ -1936,8 +1937,21 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         char bb[32];
         const char *bv = bits(w, 28, 1) ? (sprintf(bb, "%uu", (unsigned)bits(w, 20, 5)), bb) : R((int)bits(w, 20, 8));
         int pd = (int)bits(w, 48, 3);
+        // The mask operand (bits 0-4: the lane bits the index may change, 8-12: the lane's own bits that stay) splits the
+        // 32 lanes into segments; a plain index counts from the start of the lane's own segment. Unity's shadow lookups
+        // (seen in LM2 HD) take their depth's slope this way (quad lanes 0, 1 and 2, mask 0x1c03) for the bias. Read as lanes of the whole
+        // subgroup they gave every pixel the slope of the subgroup's first quad, which can be any other part of the draw:
+        // speckled shadows (LM2 Recomp issue #14).
+        uint32_t seg = bits(w, 29, 1) ? (uint32_t)bits(w, 42, 5) : 0;
+        int ix = bits(w, 28, 1) ? (int)bits(w, 20, 5) : (int)bits(w, 20, 8) == RZ ? 0 : -1;
+        bool quad_ix = mode == 0 && seg == 28 && ix >= 0 && c->stage == STAGE_FRAGMENT;
         if (c->stage == STAGE_VERTEX) {
             set_reg(c, d, R(a));  // no SIMD-group functions in vertex functions: lane-local value
+        } else if (quad_ix) {
+            if (!c->glsl) sprintf(t, "quad_broadcast(%s, ushort(%d))", R(a), ix & 3);
+            else if (maxwell_glsl_quad_deriv) sprintf(t, "as_u(qlane(as_f(%s), %d))", R(a), ix & 3), c->quad_used = true;
+            else sprintf(t, "subgroupQuadBroadcast(%s, %du)", R(a), ix & 3), c->quad_ops = true;
+            set_reg(c, d, t);
         } else if (c->glsl && maxwell_glsl_quad_deriv && c->stage == STAGE_FRAGMENT && mode == 3 && bits(w, 28, 1) &&
                    bits(w, 20, 5) >= 1 && bits(w, 20, 5) <= 3) {  // (maxwell_glsl_quad_deriv) lane xor 1 / 2 / 3: the
             sprintf(t, "as_u(qswap%u(as_f(%s)))", (unsigned)bits(w, 20, 5), R(a));  // neighbour from fine derivatives
@@ -1947,7 +1961,8 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             set_reg(c, d, R(a));  // (no subgroups in fragment shaders here) any other shuffle: the lane's own value
         } else if (c->glsl) {  // a quad xor (lane mask < 4) is the subgroup xor within the quad
             static const char *const fn[] = {"subgroupShuffle", "subgroupShuffleUp", "subgroupShuffleDown", "subgroupShuffleXor"};
-            sprintf(t, "%s(%s, uint(%s))", fn[mode], R(a), bv);
+            if (mode == 0 && seg) sprintf(t, "subgroupShuffle(%s, (gl_SubgroupInvocationID & %uu) | (uint(%s) & %uu))", R(a), seg, bv, ~seg & 31);
+            else sprintf(t, "%s(%s, uint(%s))", fn[mode], R(a), bv);
             set_reg(c, d, t);
         } else if (mode == 3) {
             bool quad = bits(w, 28, 1) && bits(w, 20, 5) < 4;
@@ -2316,6 +2331,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     Str s = {0};
     sp(&s, "#version 460\n");  // (the prelude's first line; an extension directive has to follow it)
     if (info->uses_gmem && maxwell_gmem_chunk_shift && maxwell_gmem_lazy) sp(&s, "#extension GL_EXT_buffer_reference : require\n");
+    if (c->quad_ops) sp(&s, "#extension GL_KHR_shader_subgroup_quad : require\n");
     sp(&s, "%s", glsl_prelude + sizeof "#version 460\n" - 1);
     static int exact = -1;
     if (exact < 0) exact = getenv("LARECOMP_VK_EXACT_H2F") && atoi(getenv("LARECOMP_VK_EXACT_H2F")) != 0;
@@ -2324,7 +2340,10 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     if (c->quad_used)  // (maxwell_glsl_quad_deriv) the quad neighbour's value: v + its fine derivative, by the pixel's side
         sp(&s, "float qswap1(float v) { float d = dFdxFine(v); return (int(gl_FragCoord.x) & 1) == 0 ? v + d : v - d; }\n"
                "float qswap2(float v) { float d = dFdyFine(v); return (int(gl_FragCoord.y) & 1) == 0 ? v + d : v - d; }\n"
-               "float qswap3(float v) { return qswap2(qswap1(v)); }\n");
+               "float qswap3(float v) { return qswap2(qswap1(v)); }\n"
+               "float qlane(float v, int k) {\n"  // (lane k of the quad: across, then down)
+               "  float a = qswap1(v); if (((int(gl_FragCoord.x) ^ k) & 1) != 0) v = a;\n"
+               "  float b = qswap2(v); return ((int(gl_FragCoord.y) ^ (k >> 1)) & 1) != 0 ? b : v; }\n");
     // (maxwell_glsl_fast_minmax) the GPU's own min / max / saturation for the code after here: Adreno, as D3D requires,
     // returns the operand that isn't NaN from min / max and saturates NaN to 0 - the Maxwell semantics the helpers above
     // spell out with NaN tests (two tests and selects each, ~40 in the lit pass's light loop: 1717 -> 1637
