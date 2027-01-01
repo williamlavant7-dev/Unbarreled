@@ -102,6 +102,9 @@ pop and push a lock-free free list the way Unity's allocator does, and no node m
 `python tools/test_shader_index.py` checks the shader preparation's index of the game files' shaders (Unity's Shader
 and ComputeShader objects) on synthetic files, without game data, and the index kept between starts.
 
+`build/gen-venv/bin/python tools/test_jump_table.py` checks that the game code generator finds jump tables, on made-up
+code (it needs the generator's packages: `make gen-helper`).
+
 Build-cache regression tests use synthetic inputs and the production scheduler:
 `python tools/test_build_cache.py` and `python tools/test_gamebuild_resume.py`. Also run
 `python tools/test_windows_processes.py` to check independent helper process trees, descendant cleanup and crash exit

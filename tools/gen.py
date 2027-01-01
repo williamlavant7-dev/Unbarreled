@@ -109,6 +109,20 @@ class Module:
             self.mu = mu
         return self.mu
 
+    # How far a table's bounds check can be from its br, in words: the compiler puts other work between them (1.1.0
+    # main+0x1ec291c and subsdk0+0x5333c: over 16 words). The searches stop at other control flow before this.
+    TABLE_SPAN = 1024
+
+    def feeds_br(self, a, rd):
+        """True if the address the ADR at `a` puts in rd is a jump table's base: the code goes straight on to `br rd`."""
+        for p in range(a + 4, min(a + 4 * self.TABLE_SPAN, self.hi), 4):
+            w = self.word(p)
+            if (w & 0xFFFFFC1F) == 0xD61F0000:
+                return (w >> 5) & 31 == rd
+            if self.lift(p).kind not in ('op', 'asm', 'bcond'):
+                return False
+        return False
+
     def jump_table(self, br_pc, entry, end):
         """Resolve `br xN` targets from a bounds-checked jump table, or None."""
         r = self._jump_table_fallthrough(br_pc, entry, end)
@@ -172,7 +186,7 @@ class Module:
 
         def step_to(frm, to):
             pc = frm
-            for _ in range(64):
+            for _ in range(64 + self.TABLE_SPAN):
                 if pc == to:
                     return True
                 mu.emu_start(pc, 0, count=1)
@@ -233,7 +247,7 @@ class Module:
         # find the guarding b.hi / b.hs and its cmp, scanning backwards
         a = br_pc - 4
         guard = cmp = None
-        while a >= entry and br_pc - a <= 4 * 16:
+        while a >= entry and br_pc - a <= 4 * self.TABLE_SPAN:
             w = self.word(a)
             if (w & 0xFF000010) == 0x54000000 and bits(w, 0, 4) in (8, 2):
                 guard = a
@@ -250,7 +264,10 @@ class Module:
             if (w & 0x7F80001F) == 0x7100001F:
                 cmp = a
                 break
-            if self.lift(a).kind != 'op':
+            # ('asm': a vector or float instruction on ARM hosts, 'op' with --simd c. A level's Instantiate wrapper, 1.1.0
+            # main+0x2171660, stores vectors here: its table wasn't found on a Mac only, and World 7-1 stopped the game)
+            sets_flags = (w & 0x5F203C00) == 0x1E202000 or (w & 0x5F200C00) == 0x1E200400  # FCMP / FCCMP
+            if self.lift(a).kind not in ('op', 'asm') or sets_flags:
                 return None
             a -= 4
         if cmp is None:
@@ -274,7 +291,7 @@ class Module:
         def step_to(frm, to):
             # single-step: Unicorn's `until` is unreliable mid translation-block
             pc = frm
-            for _ in range(64):
+            for _ in range(64 + self.TABLE_SPAN):
                 if pc == to:
                     return True
                 mu.emu_start(pc, 0, count=1)
@@ -314,11 +331,11 @@ class Module:
         """True if the br register comes from address arithmetic (a table) rather than a load."""
         rn = bits(self.word(br_pc), 5, 5)
         a = br_pc - 4
-        while a >= entry and br_pc - a <= 4 * 16:
+        while a >= entry and br_pc - a <= 4 * self.TABLE_SPAN:
             w = self.word(a)
             if self.lift(a).kind not in ('op', 'asm'):
                 return False
-            if (w & 31) == rn:
+            if (w & 31) == rn and (w & 0x0C000000) != 0x0C000000:  # (FP / SIMD: vN, not xN - fmov s10 isn't x10)
                 if (w & 0x1F000000) == 0x0B000000:  # ADD/SUB (shifted or extended register)
                     return True
                 if (w & 0x9F000000) == 0x10000000:  # ADR
@@ -661,13 +678,11 @@ def main():
             imm = ((w >> 5) & 0x7FFFF) << 2 | ((w >> 29) & 3)
             if imm & (1 << 20):
                 imm -= 1 << 21
-            # A jump table's base (adr xD, base ; ldrb/ldrh ; add xD, xD, wI, lsl #2 ; br xD, up to 16 words on) isn't a function:
+            # A jump table's base (adr xD, base ; ldrb/ldrh ; add xD, xD, wI, lsl #2 ; br xD) isn't a function:
             # DKCR's newer compiler puts the base right after the br (vfprintf's format switch), and a start there
             # cut the function at the table, leaving every case outside it and the table unresolved.
             rd = w & 31
-            feeds_br = any((m.words[j] & 0xFFFFFC1F) == 0xD61F0000 and (m.words[j] >> 5) & 31 == rd
-                           for j in range(i + 1, min(i + 17, len(m.words))))  # (hash tails: 11 words on)
-            if m.in_text(pc + imm) and not feeds_br:
+            if m.in_text(pc + imm) and not m.feeds_br(pc, rd):
                 start_set.add(pc + imm)
         elif (w & 0x9F000000) == 0x90000000:  # ADRP
             imm = ((w >> 5) & 0x7FFFF) << 2 | ((w >> 29) & 3)
