@@ -1943,6 +1943,16 @@ static pthread_mutex_t st_mx = PTHREAD_MUTEX_INITIALIZER;
 // would be the display's.
 static _Atomic double ip_fps_val;
 static _Atomic uint64_t ip_fps_when;  // (plat_now_ns of the last window; 0: none)
+// The same while the game outruns the display (next_drawable): the game's frames a second, those left out of the window
+// too - the overlay is only built for the ones shown, and the counter read 60 with the game at 120. -1: it doesn't.
+static _Atomic uint64_t game_frames;
+double ui_game_fps(void) {  // (the thread that builds the overlay, twice a second)
+    static uint64_t n0, t0;
+    uint64_t n = atomic_load(&game_frames), t = plat_now_ns();
+    double f = t0 && t > t0 ? (double)(n - n0) * 1e9 / (double)(t - t0) : -1;
+    n0 = n, t0 = t;
+    return atomic_load(&outruns_display) ? f : -1;
+}
 double ui_interp_fps(void) {
     uint64_t w = atomic_load(&ip_fps_when);
     if (!atomic_load(&ip_on) || !w || plat_now_ns() - w > 1000000000ull) return -1;
@@ -2554,6 +2564,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         interp_frame_rotate();
         if (want != INTERP_OFF) interp_log_stats();
     }
+    if (!repeat) atomic_fetch_add(&game_frames, 1);
     if (present_direct(t, frame)) present_tail(t, frame);
 }
 

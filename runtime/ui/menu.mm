@@ -719,6 +719,7 @@ extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
 #ifdef __APPLE__
+extern "C" double ui_game_fps(void);    // runtime/nvn/metal.m (-1: every frame of the game is shown)
 extern "C" double ui_interp_fps(void);  // runtime/nvn/metal.m (-1: frame interpolation off)
 #endif
 
@@ -1624,6 +1625,8 @@ static void fps_note(double now, float dt) {
         g_fps_shown = g_fps_sum > 0 ? g_fps_n / g_fps_sum : 0;
 #ifdef __APPLE__
         double f = ui_interp_fps();  // (frame interpolation on: different images, not the overlay's vsync rate)
+        double g = ui_game_fps();
+        if (f < 0) f = g;
         if (f >= 0) g_fps_shown = f;
 #endif
     }
