@@ -193,6 +193,8 @@ These work on both Metal and Vulkan unless noted.
 | `LARECOMP_METAL_ARCHIVE` | 0 / 1 | Use a Metal binary archive for pipelines (off by default; off removes the archive). |
 | `LARECOMP_SHADER_SALT` | text | Tag shader sources so Metal's disk cache misses, to measure cold compiles. |
 | `LARECOMP_DISPLAY_SYNC` | 0 / 1 | The layer's display sync off / on, whatever the VSync setting. |
+| `LARECOMP_WINDOW_MAX_MB` | MB | (Mac) As if the largest Metal buffer were this small (12288 on an M3 with 24 GB; less on smaller Macs), for trying how the game memory window is shared with the GPU. |
+| `LARECOMP_WINDOW_PARTS` | `1` / `0` | (Mac) The game memory window in 16 MB parts, wrapped as draws reach them (the default where one buffer can't span its 16 GB), or as one buffer: the game then gets only as many addresses as that spans, and with 4096 MB it crashes on the way to the world map. |
 | `LARECOMP_PRESENT_DEADLINE` | 0 | Present without the one-frame deadline. |
 | `LARECOMP_MTL_COUNTER` | `cpu` | Give the game's GPU timing counters the host clock only. |
 | `LARECOMP_SYNC_SUBMIT` | 1 | Wait for the GPU after each command list submit (old behaviour). |

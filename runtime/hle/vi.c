@@ -27,6 +27,8 @@ int rt_frame_hz(void) {
     return hz;
 }
 
+int rt_frame_hz_booted(void) { return boot_hz ? boot_hz : 60; }  // (without deciding it: before the first ask, 60)
+
 static void *vsync_thread(void *arg) {
     (void)arg;
     plat_thread_realtime(16666667);

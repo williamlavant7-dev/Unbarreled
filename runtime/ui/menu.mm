@@ -55,8 +55,8 @@ extern "C" bool cheats_draw(float scale, bool in_game);  // cheats.mm
 #ifndef __APPLE__
 extern "C" int vk_hdr_status(void);  // nvn/vulkan/device.c (the Video tab's HDR rows)
 extern "C" void vk_hdr_display_levels(int *paper, int *peak);
-extern "C" bool renderer_program_store(void);  // nvn/shader_prep.h
 #endif
+extern "C" bool renderer_program_store(void);  // nvn/shader_prep.h
 void touch_tab_draw(float scale);     // controls_ui.mm (touch screens)
 bool controls_ui_took_back(void);
 #include "../input_bind.h"
@@ -719,6 +719,7 @@ extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
 #ifdef __APPLE__
+extern "C" double ui_game_fps(void);    // runtime/nvn/metal.m (-1: every frame of the game is shown)
 extern "C" double ui_interp_fps(void);  // runtime/nvn/metal.m (-1: frame interpolation off)
 #endif
 
@@ -1631,6 +1632,8 @@ static void fps_note(double now, float dt) {
         g_fps_shown = g_fps_sum > 0 ? g_fps_n / g_fps_sum : 0;
 #ifdef __APPLE__
         double f = ui_interp_fps();  // (frame interpolation on: different images, not the overlay's vsync rate)
+        double g = ui_game_fps();
+        if (f < 0) f = g;
         if (f >= 0) g_fps_shown = f;
 #endif
     }

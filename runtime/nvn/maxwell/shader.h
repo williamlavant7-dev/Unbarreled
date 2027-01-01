@@ -106,6 +106,9 @@ typedef struct {
 // slots by the entry's slot bits (exec.c gmap_build) - which slots each program writes.
 #define GFAST_FLAG_WORD ((32u << 20) / 4 - 64u)
 extern uint64_t maxwell_gmem_base, maxwell_gmem_size;
+// (MSL / Metal) Not 0: the heap comes in parts of 1 << this bytes (metal.m), and GMEM_BUFFER_INDEX is a table of their GPU
+// addresses. A part with none (0) reads 0 and drops the store.
+extern uint32_t maxwell_gmem_part_shift;
 // (GLSL / Vulkan) The heap reaches shaders in chunks of 1 << maxwell_gmem_chunk_shift bytes in two cases:
 // - windows of one import where a storage buffer can't span the heap (issue #8) and lazy chunks aren't possible (or
 //   LARECOMP_VK_GMEM_LAZY=0): one binding per window (GMEM_CHUNK_BINDING + k in set GMEM_CHUNK_SET) and plain

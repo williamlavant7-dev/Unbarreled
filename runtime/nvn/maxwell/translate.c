@@ -23,6 +23,7 @@
 #include "shader.h"
 
 uint64_t maxwell_gmem_base, maxwell_gmem_size;
+uint32_t maxwell_gmem_part_shift;  // (MSL: shader.h)
 uint32_t maxwell_gmem_chunk_shift;  // 0: one buffer for the whole heap (GLSL; shader.h)
 bool maxwell_gmem_lazy;
 bool maxwell_gmem_fs_miss;
@@ -1759,6 +1760,10 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         else sprintf(addr, "(ulong(%s) + ulong(%lld))", R(a), (long long)off);
         sp(&c->body, "    { ulong ga = %s - 0x%llxul; bool ok = ga < 0x%llxul;\n", addr,
            (unsigned long long)maxwell_gmem_base, (unsigned long long)maxwell_gmem_size);
+        if (!c->glsl && maxwell_gmem_part_shift)  // (an aligned 8 or 16 byte access never crosses a part's end)
+            sp(&c->body, "      device uchar *gmem = ok ? reinterpret_cast<device uchar *>(gmemt[ga >> %uul]) : nullptr;\n"
+                         "      ok = gmem != nullptr; ga &= 0x%llxul;\n", maxwell_gmem_part_shift,
+               (1ull << maxwell_gmem_part_shift) - 1);
         static const char *const ld_small[] = {"uint(gmem[ga])", "uint(int(char(gmem[ga])))",
                                                "uint(*(device ushort *)(gmem + ga))", "uint(int(*(device short *)(gmem + ga)))"};
         int nw = size == 5 ? 2 : size >= 6 ? 4 : 1;
@@ -3531,7 +3536,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
             args = (Str){0};  // (was a use after free + double free of args.buf)
             fail(c, "cbuf %d clashes with gmem", GMEM_BUFFER_INDEX);
         }
-        sp(&args, ", device uchar *gmem [[buffer(%d)]]", GMEM_BUFFER_INDEX);
+        sp(&args, maxwell_gmem_part_shift ? ", constant ulong *gmemt [[buffer(%d)]]" : ", device uchar *gmem [[buffer(%d)]]", GMEM_BUFFER_INDEX);
     }
     if (c->uses_rscale && stage != STAGE_VERTEX) {
         sp(&args, ", constant float4 *rscale [[buffer(18)]]");
