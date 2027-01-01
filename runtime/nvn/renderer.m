@@ -23,8 +23,13 @@
 #include "output_scale.h"
 #include "../settings.h"
 
-uint64_t backend_window_max(void);  // metal.m
-#define WINDOW_MAX backend_window_max()  // the part of the guest window g_guest_buffer spans
+uint64_t backend_window_max(void);  // metal.m (as these: the guest window as one buffer, or in parts)
+uint32_t backend_window_part_shift(void);
+void backend_parts_touch(uint64_t addr, uint64_t size);
+id<MTLBuffer> backend_guest_range(uint64_t addr, uint64_t size, uint64_t *off);
+id<MTLBuffer> backend_guest_table(void);
+int backend_parts(__unsafe_unretained id<MTLResource> **list);
+#define WINDOW_MAX backend_window_max()  // the part of the guest window the GPU reaches
 
 static id<MTLDevice> dev;
 static id<MTLCommandBuffer> cmdbuf;
@@ -161,6 +166,17 @@ static void E_cbuf(int stage, id<MTLBuffer> b, uint64_t off, int idx, int32_t cb
     }
 }
 static void E_buf(int stage, id<MTLBuffer> b, uint64_t off, int idx) { E_cbuf(stage, b, off, idx, -1, 0); }
+// The window in parts (metal.m): a shader reaches them by GPU address, so the encoder is told of them - all those wrapped,
+// again when there are more. Read and write, as the one buffer was bound: Metal then orders the passes around them.
+static int parts_told;  // (of the pass's encoder: 0 at its start)
+static void parts_use(id<MTLRenderCommandEncoder> e, int *told) {
+    __unsafe_unretained id<MTLResource> *list;
+    int n = backend_window_part_shift() ? backend_parts(&list) : 0;
+    if (n <= *told) return;
+    [e useResources:list + *told count:(NSUInteger)(n - *told) usage:MTLResourceUsageRead | MTLResourceUsageWrite
+             stages:MTLRenderStageVertex | MTLRenderStageFragment];
+    *told = n;
+}
 static void E_bytes(int stage, const void *p, uint64_t len, int idx) {
     if (stage == 0) [enc setVertexBytes:p length:len atIndex:idx];
     else [enc setFragmentBytes:p length:len atIndex:idx];
@@ -276,6 +292,20 @@ static struct {
     uint32_t restart_index;
     uint64_t copy_row_stride, copy_image_stride;
 } st;
+// What a stage (5: compute) may read by address, wrapped before its table is bound: its storage buffers and some way past
+// them (the game binds sizes its shaders read past: vulkan/exec.c gc_touch) ...
+static void parts_touch_storage(int stage) {
+    if (!backend_window_part_shift()) return;
+    for (int i = 0; i < 16; i++)
+        if (st.sbuf[stage][i].addr) backend_parts_touch(st.sbuf[stage][i].addr, st.sbuf[stage][i].size + (16ull << 20));
+}
+// ... and where the pointers in its uniform buffers go (light lists, instance tables: gc_scan_pointers there).
+static void parts_touch_pointers(const void *data, uint64_t bytes) {
+    if (!backend_window_part_shift()) return;
+    const uint64_t *w = data;
+    for (uint64_t i = 0; i < bytes / 8; i++)
+        if (w[i] - HEAP_BASE < HEAP_MAX && !(w[i] & 3)) backend_parts_touch(w[i], 1);
+}
 
 extern uint32_t g_window_origin_lower_left_hack;
 uint32_t nvn_window_origin(void);
@@ -1058,6 +1088,7 @@ static void begin_pass(void) {
     if (chunk < 0) { const char *e = ENV("LARECOMP_CHUNK_PASSES"); chunk = e ? atoi(e) : 8; }
     if (chunk > 0 && cmdbuf && ++g_passes_in_cb >= chunk) renderer_submit();
     enc = [cb() renderCommandEncoderWithDescriptor:rp];
+    parts_told = 0;
     if (tp_on()) tp_push(TP_PASS)->obj = tp_obj(rp);
     opening_pass = false;
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
@@ -1469,7 +1500,9 @@ static void bind_guest(id<MTLRenderCommandEncoder> e, bool vertex_stage, uint64_
         if (!dyn_copy(addr, size)) {
             tape_copy_small(addr, size);
             if (!iv_sub_buf) tape_note_inplace(addr, size);
-            E_buf(vertex_stage ? 0 : 1, g_guest_buffer, addr - HEAP_BASE, index);
+            uint64_t off;
+            id<MTLBuffer> b = backend_guest_range(addr, size, &off);
+            E_buf(vertex_stage ? 0 : 1, b, off, index);
             return;
         }
     }
@@ -1862,6 +1895,7 @@ static bool translate_program(Prog *pr, const uint8_t *vcode, size_t vmax, const
                               ShaderKey *vkey, ShaderKey *fkey, uint64_t vaddr, uint64_t faddr) {
     maxwell_gmem_base = HEAP_BASE;
     maxwell_gmem_size = WINDOW_MAX;
+    maxwell_gmem_part_shift = backend_window_part_shift();
     pr->vi = slow_translate(vcode, vmax, STAGE_VERTEX, vkey);
     if (!pr->vi->msl) {
         LOG("[shader] VS translate failed: %s (code %llx)\n", pr->vi->error, vaddr);
@@ -2879,6 +2913,7 @@ static void bind_cbufs(int stage, ShaderInfo *si) {
         }
         uint64_t off = ring_alloc(src, size);  // snapshot, as later CPU writes must not leak in
         E_cbuf(stage, ring, off, k, cbi, size);
+        if (si->uses_gmem) parts_touch_pointers(src, size);
     }
 }
 
@@ -2927,6 +2962,7 @@ static uint64_t cs_content_key(uint64_t code_hash, const uint32_t local[3]) {
 static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max) {
     maxwell_gmem_base = HEAP_BASE;
     maxwell_gmem_size = WINDOW_MAX;
+    maxwell_gmem_part_shift = backend_window_part_shift();
     ShaderKey k = {0};
     cp->si = slow_translate(code, max, STAGE_COMPUTE, &k);
     if (!cp->si->msl) { LOG("[compute] translate failed: %s (code %llx)\n", cp->si->error, cp->code_addr); cp->failed = true; return false; }
@@ -3066,6 +3102,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
                 if (size > r.size && r.size) size = r.size;
                 if (size < 16) size = 16;
                 off = ring_alloc((void *)(uintptr_t)r.addr, size);
+                if (si->uses_gmem) parts_touch_pointers((const void *)(uintptr_t)r.addr, size);
             } else {
                 static const uint8_t zeros[0x10000];
                 off = ring_alloc(zeros, size);
@@ -3074,7 +3111,13 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         [ce setBuffer:ring offset:off atIndex:k];
     }
     CST("gmem");
-    if (si->uses_gmem) [ce setBuffer:g_guest_buffer offset:0 atIndex:GMEM_BUFFER_INDEX];
+    if (si->uses_gmem) {
+        parts_touch_storage(5);
+        [ce setBuffer:backend_guest_table() offset:0 atIndex:GMEM_BUFFER_INDEX];
+        __unsafe_unretained id<MTLResource> *list;
+        int n = backend_window_part_shift() ? backend_parts(&list) : 0;
+        if (n) [ce useResources:list count:(NSUInteger)n usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    }
     CST("textures");
     bool cmapped = si->ntex > MSL_MAX_SAMPLERS;
     __strong id<MTLSamplerState> msmp[64];
@@ -3821,7 +3864,10 @@ static void draw_one(CmdRec *r, bool indexed) {
                 if ((si->ssbo_read & (1u << i)) && st.sbuf[s_][i].addr && g_bound_sbuf[s_][i] == st.sbuf[s_][i].addr)
                     interp_storage(st.sbuf[s_][i].addr, st.sbuf[s_][i].size);
         }
-    if (pr->vi->uses_gmem) E_buf(0, g_guest_buffer, 0, GMEM_BUFFER_INDEX);
+    if (pr->vi->uses_gmem) parts_touch_storage(0);
+    if (pr->fi->uses_gmem) parts_touch_storage(1);
+    if (pr->vi->uses_gmem || pr->fi->uses_gmem) parts_use(enc, &parts_told);
+    if (pr->vi->uses_gmem) E_buf(0, backend_guest_table(), 0, GMEM_BUFFER_INDEX);
     static id<MTLBuffer> dbgvs;
     bool dbg_this = maxwell_dbg_vs && (const uint8_t *)(uintptr_t)st.program->stages[0].code_addr == maxwell_dbg_vs;
     if (dbg_this) {
@@ -3829,7 +3875,7 @@ static void draw_one(CmdRec *r, bool indexed) {
         memset(dbgvs.contents, 0xff, 2 * 64 * 8 * 16);
         E_buf(0, dbgvs, 0, DBG_VS_BUFFER_INDEX);
     }
-    if (pr->fi->uses_gmem) E_buf(1, g_guest_buffer, 0, GMEM_BUFFER_INDEX);
+    if (pr->fi->uses_gmem) E_buf(1, backend_guest_table(), 0, GMEM_BUFFER_INDEX);
     bind_textures(0, pr->vi);
     bind_textures(1, pr->fi);
     extern bool pets_hide_item_cursor(void);  // (the cursor is on the companion card: runtime/hle/pets.c)
@@ -4046,13 +4092,13 @@ static void draw_one(CmdRec *r, bool indexed) {
             // memory and mostly showed nothing. Vertex offsets that far work. DKCR maps memory all over the window
             // (HEAP_MAX), and Unity's scratch pools for per-frame geometry came and went from past 4 GB after a level:
             // the world map's fog was gone for 45 frames at a time.
-            if (iaddr - HEAP_BASE + (uint64_t)count * isz > 1ull << 32) in_heap = false;
+            if (!backend_window_part_shift() && iaddr - HEAP_BASE + (uint64_t)count * isz > 1ull << 32) in_heap = false;
             if (in_heap) { bind_note(1, iaddr, (uint64_t)count * isz); snap_note_vertex_bind(iaddr, (uint64_t)count * isz); }
             id<MTLBuffer> ivb; uint64_t ivo;
             if (in_heap && iv_geometry(iaddr, (uint64_t)count * isz, &ivb, &ivo)) {
                 ib = ivb; ioff = ivo;
             } else if (in_heap && !dyn_copy(iaddr, (uint64_t)count * isz)) {
-                ib = g_guest_buffer; ioff = iaddr - HEAP_BASE;
+                ib = backend_guest_range(iaddr, (uint64_t)count * isz, &ioff);
                 tape_copy_small(iaddr, (uint64_t)count * isz);
                 if (!iv_sub_buf) tape_note_inplace(iaddr, (uint64_t)count * isz);
             } else {
@@ -4309,11 +4355,13 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     id<MTLBlitCommandEncoder> b = [cb() blitCommandEncoder];
     if (renderer_pixel_format_bytes(tex.pixelFormat, fi->bpb) != fi->bpb) { [b endEncoding]; return; }
     bool array = tex.textureType == MTLTextureType2DArray || tex.textureType == MTLTextureTypeCube;
+    uint64_t doff;
+    id<MTLBuffer> db = backend_guest_range(dst, img * (uint64_t)(rg[5] > 1 ? rg[5] : 1), &doff);
     for (int z = 0; z < (array ? rg[5] : 1); z++)
         [b copyFromTexture:tex sourceSlice:array ? rg[2] + z : 0 sourceLevel:level
               sourceOrigin:MTLOriginMake(rg[0], rg[1], array ? 0 : rg[2])
-                sourceSize:MTLSizeMake(rg[3], rg[4], array ? 1 : rg[5]) toBuffer:g_guest_buffer
-         destinationOffset:dst - HEAP_BASE + (uint64_t)z * img destinationBytesPerRow:row destinationBytesPerImage:img];
+                sourceSize:MTLSizeMake(rg[3], rg[4], array ? 1 : rg[5]) toBuffer:db
+         destinationOffset:doff + (uint64_t)z * img destinationBytesPerRow:row destinationBytesPerImage:img];
     [b endEncoding];
     renderer_flush();  // the CPU may read the result right after the fence
 }
@@ -4943,12 +4991,13 @@ bool renderer_interp_tape_replay(void) {
     interp_replay_begin();
     @autoreleasepool {
         id<MTLRenderCommandEncoder> e = nil;
+        int told = 0;  // (parts_use)
         NSArray *objs = tape_objs;
         #define OBJ(o) ((o)->obj >= 0 ? objs[(NSUInteger)(o)->obj] : nil)
         for (uint32_t i = 0; i < tape_n; i++) {
             const TapeOp *o = &tape[i];
             switch (o->op) {
-            case TP_PASS: e = [cb() renderCommandEncoderWithDescriptor:OBJ(o)]; break;
+            case TP_PASS: e = [cb() renderCommandEncoderWithDescriptor:OBJ(o)]; told = 0; break;
             case TP_END: [e endEncoding]; e = nil; break;
             case TP_BLOCK: ((void (^)(void))OBJ(o))(); break;
             case TP_PIPE: [e setRenderPipelineState:OBJ(o)]; break;
@@ -4963,6 +5012,7 @@ bool renderer_interp_tape_replay(void) {
             case TP_VIEWPORT: [e setViewport:(MTLViewport){o->f[0], o->f[1], o->f[2], o->f[3], o->f[4], o->f[5]}]; break;
             case TP_SCISSOR: [e setScissorRect:(MTLScissorRect){(NSUInteger)o->a, (NSUInteger)o->b, (NSUInteger)o->c, (NSUInteger)o->d}]; break;
             case TP_BUF: {
+                if (o->idx == GMEM_BUFFER_INDEX) parts_use(e, &told);
                 id<MTLBuffer> b = OBJ(o);
                 uint64_t off = o->a;
                 const void *bl = o->cb >= 0 ? interp_tape_cb(o->cb) : NULL;  // (the blended copy, NULL: the frame's own)

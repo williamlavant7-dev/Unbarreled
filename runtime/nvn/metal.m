@@ -40,7 +40,7 @@ static SDL_Window *window;
 static atomic_bool ui_ready;
 static id<MTLRenderPipelineState> present_pipe;
 static id<MTLSamplerState> present_sampler;
-id<MTLBuffer> g_guest_buffer;  // wraps the guest heap so GPU addresses map to buffer offsets
+id<MTLBuffer> g_guest_buffer;  // wraps the guest heap so GPU addresses map to buffer offsets (nil: in parts, backend_guest_range)
 uint64_t g_guest_buffer_base;
 
 // ================================================================== formats
@@ -867,24 +867,122 @@ static const char *present_src =
     SCREEN_FILTER_SRC("float3")  // (the screen filter: screen_filter.h)
     "  return float4(c, 1.0); }\n";
 
-// The guest window is one Metal buffer, and a device takes only so big a one (maxBufferLength: 12 GB on an M3 with
-// 24 GB of memory, less on smaller Macs), where DKCR's window is 16 GB of addresses (rt.h HEAP_MAX): the game is told of
-// as much of the window as the buffer can span (kernel.c GetInfo), so all it maps there is inside. Only addresses are
-// lost: untouched pages of the buffer cost nothing (12 GB wrapped and used: 49 MB).
-uint64_t backend_window_max(void) {
-    static uint64_t size;
+// The guest window reaches the GPU as one Metal buffer where a device takes one that big, else in parts. DKCR's window is
+// 16 GB of addresses (rt.h HEAP_MAX) and the largest buffer is smaller on most Macs (maxBufferLength: 12 GB on an M3 with
+// 24 GB of memory). The game was first told of only as much of the window as one buffer spans, but it spreads its
+// mappings thin: with 4 GB it ran out of addresses with 2.1 GB mapped, got no texture and crashed on the way to the
+// world map. One buffer also counts whole against the memory the GPU may use (16 GB on that M3), so two copies of the
+// game at once ran at 0.7 fps, with Metal swapping them every frame.
+// Parts: PART_SIZE each, wrapped when a draw or dispatch first reaches them and let go once none has for PART_IDLE frames
+// (each level's memory is mapped at new addresses: kept, they added up to 2.9 GB by the first level). The shaders find a part by
+// its GPU address in a table (maxwell_gmem_part_shift, maxwell/shader.h).
+// LARECOMP_WINDOW_PARTS=1 / 0 (tests) overrides the choice; LARECOMP_WINDOW_MAX_MB: as if the largest buffer were smaller.
+#define PART_SHIFT 24
+#define PART_IDLE 300  // frames
+#define PART_SIZE (1ull << PART_SHIFT)
+#define PART_N (int)((HEAP_MAX + PART_SIZE - 1) >> PART_SHIFT)
+static uint64_t window_size;
+static bool window_parts;
+static void window_decide(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         uint64_t max = MTLCreateSystemDefaultDevice().maxBufferLength & ~((16ull << 20) - 1);  // (whole 16 MB blocks: kernel.c)
-        size = max && max < HEAP_MAX ? max : HEAP_MAX;
-        // LARECOMP_WINDOW_MAX_MB (tests): a smaller one, as on a Mac with less memory. Also for two copies on one Mac:
-        // each one's buffer counts whole against the GPU's memory (16 GB on that M3), and past it Metal swaps them every
-        // frame (0.7 fps).
         uint64_t mb = getenv("LARECOMP_WINDOW_MAX_MB") ? strtoull(getenv("LARECOMP_WINDOW_MAX_MB"), NULL, 10) & ~15ull : 0;
-        if (mb && mb << 20 < size) size = mb << 20;
-        LOG("[metal] game memory window: %llu MB (largest buffer %llu MB)\n", size >> 20, max >> 20);
+        if (mb && mb << 20 < max) max = mb << 20;
+        const char *e = getenv("LARECOMP_WINDOW_PARTS");
+        window_parts = e ? atoi(e) != 0 : max && max < HEAP_MAX;
+        if (@available(macOS 13.0, iOS 16.0, *)) {} else window_parts = false;  // (MTLBuffer.gpuAddress)
+        window_size = window_parts || !max || max >= HEAP_MAX ? HEAP_MAX : max;
+        LOG("[metal] game memory window: %llu MB, %s (largest buffer %llu MB)\n", window_size >> 20,
+            window_parts ? "in parts" : "one buffer", max >> 20);
     });
-    return size;
+}
+uint64_t backend_window_max(void) { window_decide(); return window_size; }
+uint32_t backend_window_part_shift(void) { window_decide(); return window_parts ? PART_SHIFT : 0; }
+
+static id<MTLBuffer> part_buf[HEAP_MAX >> PART_SHIFT];   // (render thread, as all below)
+static id<MTLBuffer> part_pair[HEAP_MAX >> PART_SHIFT];  // parts k and k + 1 in one, for a range across their border
+static id<MTLBuffer> part_table;  // each part's GPU address, 0: not wrapped. (A new one per change: the GPU may be reading the last)
+static __unsafe_unretained id<MTLResource> part_list[HEAP_MAX >> PART_SHIFT];
+static int part_n;
+static uint64_t part_used[HEAP_MAX >> PART_SHIFT], part_frame;  // (the last frame that reached it)
+static id<MTLBuffer> part_wrap(uint64_t off, uint64_t size) {
+    if (off + size > HEAP_MAX) size = HEAP_MAX - off;
+    id<MTLBuffer> b = [dev newBufferWithBytesNoCopy:(void *)(uintptr_t)(HEAP_BASE + off) length:size
+                                            options:MTLResourceStorageModeShared deallocator:nil];
+    if (!b) { static int n; if (n++ < 8) LOG("[metal] game memory at +%llu MB: no buffer for it\n", off >> 20); }
+    return b;
+}
+// The parts under [addr, addr + size) wrapped.
+void backend_parts_touch(uint64_t addr, uint64_t size) {
+    if (addr < HEAP_BASE || addr - HEAP_BASE >= HEAP_MAX) return;
+    int k = (int)((addr - HEAP_BASE) >> PART_SHIFT), last = (int)((addr - HEAP_BASE + (size ? size - 1 : 0)) >> PART_SHIFT);
+    for (; k <= last && k < PART_N; k++) {
+        part_used[k] = part_frame;
+        if (part_buf[k] || !(part_buf[k] = part_wrap((uint64_t)k << PART_SHIFT, PART_SIZE))) continue;
+        part_list[part_n++] = part_buf[k];
+        part_table = nil;
+    }
+}
+// The buffer (and the offset in it) that holds [addr, addr + size), which lies inside the window.
+id<MTLBuffer> backend_guest_range(uint64_t addr, uint64_t size, uint64_t *off) {
+    uint64_t o = addr - HEAP_BASE;
+    if (!backend_window_part_shift()) { *off = o; return g_guest_buffer; }
+    backend_parts_touch(addr, size);
+    int k = (int)(o >> PART_SHIFT), last = (int)((o + (size ? size - 1 : 0)) >> PART_SHIFT);
+    *off = o & (PART_SIZE - 1);
+    if (k == last) return part_buf[k];
+    if (last > k + 1) return part_wrap((uint64_t)k << PART_SHIFT, (uint64_t)(last - k + 1) << PART_SHIFT);
+    if (!part_pair[k]) part_pair[k] = part_wrap((uint64_t)k << PART_SHIFT, 2 * PART_SIZE);
+    return part_pair[k];
+}
+// What a shader that reads game memory by address gets bound: the window, or the parts' table.
+id<MTLBuffer> backend_guest_table(void) {
+    if (!backend_window_part_shift()) return g_guest_buffer;
+    if (!part_table) {
+        part_table = [dev newBufferWithLength:(NSUInteger)PART_N * 8 options:MTLResourceStorageModeShared];
+        uint64_t *t = part_table.contents;
+        if (@available(macOS 13.0, iOS 16.0, *))
+            for (int k = 0; k < PART_N; k++) t[k] = part_buf[k] ? part_buf[k].gpuAddress : 0;
+    }
+    return part_table;
+}
+// Every part wrapped so far, for the encoder's useResources (the GPU reaches them through the table only).
+int backend_parts(__unsafe_unretained id<MTLResource> **list) { *list = part_list; return part_n; }
+// Once a frame, its work all submitted. What goes is kept until an empty command buffer behind that work is done.
+static void parts_tick(void) {
+    if (!backend_window_part_shift()) return;
+    static int peak;
+    if (part_n > peak + 15) { peak = part_n; LOG("[metal] game memory parts: %d in use, %llu MB\n", part_n, (uint64_t)part_n << (PART_SHIFT - 20)); }
+    if (++part_frame % 60) return;
+    NSMutableArray *gone = nil;
+    int n = 0;
+    for (int k = 0; k < PART_N; k++) {
+        if (!part_buf[k]) continue;
+        if (part_frame - part_used[k] <= PART_IDLE) { part_list[n++] = part_buf[k]; continue; }
+        if (!gone) gone = [NSMutableArray new];
+        [gone addObject:part_buf[k]];
+        if (part_pair[k]) [gone addObject:part_pair[k]];
+        part_buf[k] = part_pair[k] = nil;
+    }
+    if (!gone) return;
+    part_n = n;
+    part_table = nil;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { (void)done; [gone removeAllObjects]; }];
+    [cb commit];
+}
+static void window_wrap(void) {
+    if (backend_window_part_shift()) return;
+    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:backend_window_max()
+                                           options:MTLResourceStorageModeShared deallocator:nil];
+    if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer (max %llu)\n", (uint64_t)dev.maxBufferLength);
+}
+static void window_unwrap(void) {
+    g_guest_buffer = nil;
+    for (int k = 0; k < PART_N; k++) part_buf[k] = part_pair[k] = nil;
+    part_table = nil;
+    part_n = 0;
 }
 
 void backend_init(void) {
@@ -903,9 +1001,7 @@ void backend_init(void) {
     present_sampler = [dev newSamplerStateWithDescriptor:sd];
     // Wrap the guest heap: memory pools live there, and GPU addresses are guest addresses.
     g_guest_buffer_base = HEAP_BASE;
-    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:backend_window_max()
-                                           options:MTLResourceStorageModeShared deallocator:nil];
-    if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer (max %llu)\n", (uint64_t)dev.maxBufferLength);
+    window_wrap();
     renderer_init(dev);
     if (getenv("LARECOMP_ASPECT_TEST") && g_ga) {  // (g_ga: a game version selected - not on the start screen)  // experiment: widen the game's 16:9 aspect constant
         float *k = (float *)(uintptr_t)GA(ASPECT_LITERAL);
@@ -913,7 +1009,7 @@ void backend_init(void) {
         LOG("[aspect] constant %f -> %f\n", *k, (float)atof(getenv("LARECOMP_ASPECT_TEST")));
         *k = (float)atof(getenv("LARECOMP_ASPECT_TEST"));
     }
-    LOG("[metal] %s, heap buffer %llu MB\n", dev.name.UTF8String, backend_window_max() >> 20);
+    LOG("[metal] %s, heap window %llu MB\n", dev.name.UTF8String, backend_window_max() >> 20);
 }
 
 id<MTLCommandQueue> renderer_queue(void) { return queue; }
@@ -935,15 +1031,13 @@ void backend_reset(void) {
     while (g_reg_n > 0) backend_texture_destroyed(g_reg[g_reg_n - 1]);
     renderer_reset();
     g_last_presented = NULL;
-    g_guest_buffer = nil;
+    window_unwrap();
     LOG("[metal] reboot: %d textures released (%d left alive, %.0f MB)\n", n, g_tex_live, g_tex_live_bytes / 1048576.0);
 }
 
 void backend_guest_memory_reset(void) {
     if (!queue) return;
-    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:backend_window_max()
-                                           options:MTLResourceStorageModeShared deallocator:nil];
-    if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer\n");
+    window_wrap();
 }
 
 // The window goes black while the game is down (instead of holding its last frame).
@@ -2365,6 +2459,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     extern void renderer_texture_will_read(NvnTexture *t);
     renderer_texture_will_read(t);  // (a recorded clear of the image becomes its pass first)
     renderer_submit();  // same queue: the present pass runs after the frame's work
+    parts_tick();
     TexBackend *b = t->backend;
     if (b) b->presented = true;
     static long menu_at = -1;  // test hook: open the menu at this frame (LARECOMP_MENU_AT)
