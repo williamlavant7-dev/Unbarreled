@@ -55,8 +55,8 @@ extern "C" bool cheats_draw(float scale, bool in_game);  // cheats.mm
 #ifndef __APPLE__
 extern "C" int vk_hdr_status(void);  // nvn/vulkan/device.c (the Video tab's HDR rows)
 extern "C" void vk_hdr_display_levels(int *paper, int *peak);
-extern "C" bool renderer_program_store(void);  // nvn/shader_prep.h
 #endif
+extern "C" bool renderer_program_store(void);  // nvn/shader_prep.h
 void touch_tab_draw(float scale);     // controls_ui.mm (touch screens)
 bool controls_ui_took_back(void);
 #include "../input_bind.h"
