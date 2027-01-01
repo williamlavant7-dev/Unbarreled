@@ -26,6 +26,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "i18n.h"
+#include "folder_url.h"
 #include "option_rows.h"
 #include "osk.h"
 #include "pad_nav.h"
@@ -1520,16 +1521,7 @@ static void reveal_folder(const std::string &dir) {
     std::string path = dir;
     bool abs = !path.empty() && (path[0] == '/' || path[0] == '\\' || (path.size() > 1 && path[1] == ':'));
     if (!abs) path = std::string(rt_data_root()) + "/" + path;
-    std::string url = "file://";
-    if (path[0] != '/') url += "/";  // (Windows: file:///C:/...)
-    for (char ch : path) {
-        if (ch == '\\') ch = '/';
-        if (ch == ' ') url += "%20";
-        else if (ch == '%') url += "%25";
-        else if (ch == '#') url += "%23";
-        else url += ch;
-    }
-    SDL_OpenURL(url.c_str());
+    SDL_OpenURL(folder_url(path).c_str());
 }
 #endif
 

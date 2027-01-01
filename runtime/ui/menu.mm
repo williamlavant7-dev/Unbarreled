@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "i18n.h"
 #include "live_preview.h"
+#include "folder_url.h"
 #include "option_rows.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
@@ -1092,6 +1093,11 @@ static void SDLCALL rec_folder_picked(void *, const char *const *files, int) {
     settings_save();
 }
 
+// (on the main thread: this menu is drawn on the GPU thread, and macOS ends the game when a file window is made there)
+static void SDLCALL rec_folder_ask(void *) {
+    SDL_ShowOpenFolderDialog(rec_folder_picked, NULL, SDL_GetKeyboardFocus(), g_settings.rec_dir[0] ? g_settings.rec_dir : NULL, false);
+}
+
 static void tab_recording(void) {
     opt_begin("##recording", ImGui::GetFontSize() / 34);
     RecStats st;
@@ -1281,7 +1287,7 @@ static void tab_recording(void) {
     if (on) opt_disable_next();
     opt_button_next();
     if (opt_action("Choose folder", "", "Pick any folder for your videos."))
-        SDL_ShowOpenFolderDialog(rec_folder_picked, NULL, SDL_GetKeyboardFocus(), g_settings.rec_dir[0] ? g_settings.rec_dir : NULL, false);
+        SDL_RunOnMainThread(rec_folder_ask, NULL, false);
     if (g_settings.rec_dir[0]) {
         if (on) opt_disable_next();
         opt_button_next();
@@ -1295,12 +1301,10 @@ static void tab_recording(void) {
     }
     opt_button_next();
     if (opt_action("Open folder", "", "Shows your videos in the file browser.")) {
-        char dir[1100], url[1200];
+        char dir[1100];
         rec_folder(dir, sizeof dir);
         SDL_CreateDirectory(dir);
-        snprintf(url, sizeof url, "file:///%s", dir);
-        for (char *p = url; *p; p++) if (*p == '\\') *p = '/';
-        SDL_OpenURL(url);
+        SDL_OpenURL(folder_url(dir).c_str());
     }
 
     opt_section("Length");
@@ -1412,12 +1416,10 @@ static void tab_mods(bool in_game) {
     opt_section("Folder");
     opt_button_next();
     if (opt_action("Open mods folder", "", "Shows the mods folder in the file browser.")) {
-        char dir[1200], url[1300];
+        char dir[1200];
         snprintf(dir, sizeof dir, "%s/mods", rt_data_root());
         SDL_CreateDirectory(dir);
-        snprintf(url, sizeof url, "file:///%s", dir);
-        for (char *p = url; *p; p++) if (*p == '\\') *p = '/';
-        SDL_OpenURL(url);
+        SDL_OpenURL(folder_url(dir).c_str());
     }
     opt_end();
 }

@@ -86,6 +86,9 @@ static void picked(void *, const char *const *list, int) {
     pthread_detach(th);
 }
 
+// (on the main thread: the in-game menu is drawn on the GPU thread, and macOS ends the game when a file window is made there)
+static void SDLCALL ask(void *win) { SDL_ShowOpenFolderDialog(picked, NULL, (SDL_Window *)win, NULL, false); }
+
 static void pick(SDL_Window *win) {
     int s = g_state;
     if (s == ADD_UPDATE_PICKING || s == ADD_UPDATE_COPYING) return;
@@ -96,7 +99,7 @@ static void pick(SDL_Window *win) {
         picked(NULL, list, 0);
         return;
     }
-    SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
+    SDL_RunOnMainThread(ask, win, false);
 }
 void add_update_pick(SDL_Window *win) { g_first = false; pick(win); }
 void add_game_pick(SDL_Window *win) { g_first = true; pick(win); }
