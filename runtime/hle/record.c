@@ -11,6 +11,7 @@
 //   LARECOMP_REC_DIR=<dir>  where recordings go (default: the recordings folder next to the exe)
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -85,6 +86,32 @@ void rec_toggle(void) {
     atomic_store(&want, on);
     LOG("[rec] %s\n", on ? "start asked" : "stop asked");
 }
+//   LARECOMP_REC_AT=<start>,<stop>  (tests) toggle the recording at those game frames, as F12 does
+//   LARECOMP_REC_PAUSE_AT=<a>,<b>   (tests) pause and resume it at those game frames, as Shift+F12 does
+void rec_test_frame(void) {
+    static long at[2] = {-1, -1}, pause_at[2];
+    static uint64_t frame;
+    if (at[0] < 0) {
+        const char *e = getenv("LARECOMP_REC_AT");
+        at[0] = at[1] = 0;
+        if (e) sscanf(e, "%ld,%ld", &at[0], &at[1]);
+        if ((e = getenv("LARECOMP_REC_PAUSE_AT"))) sscanf(e, "%ld,%ld", &pause_at[0], &pause_at[1]);
+    }
+    frame++;
+    if ((at[0] && (long)frame == at[0]) || (at[1] && (long)frame == at[1])) rec_toggle();
+    if ((pause_at[0] && (long)frame == pause_at[0]) || (pause_at[1] && (long)frame == pause_at[1])) rec_pause_toggle();
+}
+// The height chosen in Settings > Recording (Window: the picture's size as it is), within 4K (8K with that chosen) and even
+bool rec_picture_size(double pw, double ph, uint32_t *w, uint32_t *h) {
+    static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160, 4320};
+    int rs = g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : REC_SIZE_WINDOW;
+    double s = heights[rs] > 0 && ph > 0 ? heights[rs] / ph : 1, most = rs == REC_SIZE_4320 ? 2 : 1;
+    pw *= s, ph *= s, s = 1;
+    if (pw > 3840 * most) s = 3840 * most / pw;
+    if (ph * s > 2160 * most) s = 2160 * most / ph;
+    *w = (uint32_t)(pw * s) & ~1u, *h = (uint32_t)(ph * s) & ~1u;
+    return *w >= 16 && *h >= 16;
+}
 // Before a frame is captured: the sound the frames before it go with has come in. The game's sound plays to the sound
 // device's clock and its frames to the vsync timer's, and those drift apart (a test run without a device, timed by
 // sleeps, fell 250 ms behind every 5 s): so the frames wait for the sound too, and it never has to be padded. Not
@@ -114,7 +141,7 @@ uint64_t rec_next_frame(void) {
 }
 
 // (lock held) false: no room. A repeat leaves REC_QFRAMES places: frames captured before it can still be on their way
-// (runtime/nvn/vulkan/capture.c CAP_SLOTS), and the encoder takes them in order. With the list filled by repeats in a
+// (capture.c / capture.m CAP_SLOTS), and the encoder takes them in order. With the list filled by repeats in a
 // long stall, the frame it was waiting for had no place, and the game and the encoder waited for each other for good.
 static bool item_add(uint64_t idx, uint8_t *data) {
     int left = data ? 0 : REC_QFRAMES;
@@ -202,8 +229,8 @@ void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate) {
 
 // ------------------------------------------------------------------ the encoder (FFmpeg)
 // The video goes to the GPU's encoder: NVIDIA's NVENC or AMD's AMF directly (their own rate controls and presets), or
-// Windows' Media Foundation (any GPU's, Intel's too). Auto takes the first of those that opens for the codec. The
-// frames are converted to NV12 (BT.709, limited range) here, the sound from the game's 48 kHz s16 to what the sound
+// Windows' Media Foundation (any GPU's, Intel's too). Auto takes the first of those that opens for the codec. A Mac has
+// one, Apple's VideoToolbox. The frames are converted to NV12 (BT.709, limited range) here, the sound from the game's 48 kHz s16 to what the sound
 // encoder takes.
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -213,7 +240,6 @@ void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate) {
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
-#include <stdio.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -252,16 +278,28 @@ static const char *const fmt_ext[N_REC_FMTS] = {"mp4", "mkv", "mov", "png"};
 static const enum AVCodecID vcodec_ids[N_REC_CODECS] = {AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1};
 static const enum AVCodecID acodec_ids[N_REC_ACODECS] = {AV_CODEC_ID_AAC, AV_CODEC_ID_OPUS, AV_CODEC_ID_FLAC, AV_CODEC_ID_PCM_S16LE};
 static const char *const acodec_names[N_REC_ACODECS] = {"aac", "opus", "flac", "pcm_s16le"};
+#ifdef __APPLE__
+#define N_VENC 1
+#define THIS_PC "this Mac"
+static const char *const venc_names[N_REC_CODECS][N_VENC] = {{"h264_videotoolbox"}, {"hevc_videotoolbox"}, {""}};
+static const char *const venc_titles[N_VENC] = {"Apple VideoToolbox"};
+#else
+#define N_VENC 3
+#define THIS_PC "this PC"
 // [codec][NVENC, AMF, Media Foundation]
-static const char *const venc_names[N_REC_CODECS][3] = {{"h264_nvenc", "h264_amf", "h264_mf"},
+static const char *const venc_names[N_REC_CODECS][N_VENC] = {{"h264_nvenc", "h264_amf", "h264_mf"},
                                                         {"hevc_nvenc", "hevc_amf", "hevc_mf"},
                                                         {"av1_nvenc", "av1_amf", "av1_mf"}};
-static const char *const venc_titles[3] = {"NVIDIA NVENC", "AMD AMF", "Media Foundation"};
+static const char *const venc_titles[N_VENC] = {"NVIDIA NVENC", "AMD AMF", "Media Foundation"};
+#endif
 static const char *const codec_titles[N_REC_CODECS] = {"H.264", "HEVC", "AV1"};
 // The codec the video gets: the chosen one, but no GPU's H.264 encoder goes past 4096 pixels a side.
 static bool big(void) { return vw > 4096 || vh > 4096; }
 static int rec_codec_used(void) {
     int c = g_settings.rec_codec < 0 || g_settings.rec_codec >= N_REC_CODECS ? 0 : g_settings.rec_codec;
+#ifdef __APPLE__
+    if (c == REC_CODEC_AV1) c = REC_CODEC_HEVC;  // (no Mac encodes AV1: a settings file from elsewhere)
+#endif
     return c == REC_CODEC_H264 && big() ? REC_CODEC_HEVC : c;
 }
 static const char *const acodec_titles[N_REC_ACODECS] = {"AAC", "Opus", "FLAC", "PCM"};
@@ -302,6 +340,16 @@ static bool open_video(int which, int codec) {
     AVDictionary *o = NULL;
     char v[16];
     if (hdr_nits[0] && codec == REC_CODEC_HEVC) av_dict_set(&o, "profile", "main10", 0);
+#ifdef __APPLE__
+    (void)v, (void)preset;
+    if (rc == REC_RC_CQ) {  // VideoToolbox's quality goes 0..100, higher better (CQ 1 -> 100, 51 -> 1), Apple chips only
+        vc->flags |= AV_CODEC_FLAG_QSCALE;
+        vc->global_quality = clampi(100 - (cq - 1) * 2, 1, 100) * FF_QP2LAMBDA;
+    } else if (rc == REC_RC_CBR) {
+        av_dict_set(&o, "constant_bit_rate", "1", 0);
+        vc->rc_max_rate = 0, vc->rc_buffer_size = 0;  // (a limit of its own: not both)
+    }
+#else
     if (which == 0) {  // NVENC: presets p1 (fastest) .. p7 (best); CQ is its VBR with a target quality and no bitrate
         static const char *const p[N_REC_PRESETS] = {"p1", "p3", "p4", "p6", "p7"};
         av_dict_set(&o, "preset", p[preset], 0);
@@ -333,6 +381,7 @@ static bool open_video(int which, int codec) {
             av_dict_set(&o, "quality", v, 0);
         }
     }
+#endif
     int r = avcodec_open2(vc, c, &o);
     av_dict_free(&o);
     if (r < 0) {
@@ -426,14 +475,18 @@ static bool rec_open(void) {
         snprintf(enc_used, sizeof enc_used, "PNG pictures");
     }
     if ((!seq || with_audio) && (avformat_alloc_output_context2(&oc, NULL, fmt_names[format], rec_path) < 0 || !oc)) return false;
+#ifdef __APPLE__
+    int enc = REC_ENC_AUTO;  // (only one)
+#else
     int enc = clampi(g_settings.rec_encoder, 0, N_REC_ENCS - 1);
+#endif
     bool ok = seq;
-    for (int i = 0; i < (hdr_nits[0] ? 2 : 3) && !ok; i++)  // (HDR: FFmpeg's Media Foundation encoders take no 10-bit)
+    for (int i = 0; i < (hdr_nits[0] && N_VENC > 2 ? 2 : N_VENC) && !ok; i++)  // (HDR: FFmpeg's Media Foundation encoders take no 10-bit)
         if (enc == REC_ENC_AUTO || enc == i + 1) ok = open_video(i, codec);
     if (!ok) {
         if (hdr_nits[0] && enc == REC_ENC_MF) snprintf(last_error, sizeof last_error, "HDR needs the NVIDIA or AMD encoder");
-        else if (big()) snprintf(last_error, sizeof last_error, "This graphics card can't record %s%s at 8K", codec_titles[codec], hdr_nits[0] ? " HDR" : "");
-        else snprintf(last_error, sizeof last_error, "No %s%s encoder works on this PC%s", codec_titles[codec], hdr_nits[0] ? " HDR" : "",
+        else if (big()) snprintf(last_error, sizeof last_error, N_VENC == 1 ? "This Mac can't record %s%s at 8K" : "This graphics card can't record %s%s at 8K", codec_titles[codec], hdr_nits[0] ? " HDR" : "");
+        else snprintf(last_error, sizeof last_error, "No %s%s encoder works on " THIS_PC "%s", codec_titles[codec], hdr_nits[0] ? " HDR" : "",
                       enc == REC_ENC_AUTO ? "" : " with that encoder");
         return false;
     }
@@ -442,6 +495,10 @@ static bool rec_open(void) {
         avcodec_parameters_from_context(vst->codecpar, vc);
         vst->time_base = vc->time_base;
         vst->avg_frame_rate = vc->framerate;
+#ifdef __APPLE__
+        // (QuickTime and the Finder play HEVC only under this tag; FFmpeg writes hev1)
+        if (codec == REC_CODEC_HEVC && format != REC_FMT_MKV) vst->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+#endif
         if (hdr_nits[0]) {  // the display the video was made for (BT.2020, D65, the peak) and its light levels: players
             // and YouTube read them from the file
             size_t sz;
@@ -768,6 +825,11 @@ void rec_folder(char *dir, size_t cap) {
     if (slash) slash[1] = 0;
     if (!slash || !WideCharToMultiByte(CP_UTF8, 0, w, -1, dir, (int)cap - 16, NULL, NULL)) { snprintf(dir, cap, "recordings"); return; }
     strcat(dir, "recordings");
+#elif defined(__APPLE__)
+    // (the data folder is one the Finder hides: videos go where a Mac's do)
+    const char *home = getenv("HOME");
+    if (home && *home) snprintf(dir, cap, "%s/Movies/Unbarreled", home);
+    else snprintf(dir, cap, "recordings");
 #else
     snprintf(dir, cap, "recordings");
 #endif

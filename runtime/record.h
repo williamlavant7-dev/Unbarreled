@@ -1,5 +1,6 @@
 // Video recording (F12): every frame the game draws and all of its sound, into an MP4 in the recordings folder
-// (runtime/hle/record.c; the frames from runtime/nvn/vulkan/capture.c, the sound from runtime/services/audio.c).
+// (runtime/hle/record.c; the frames from runtime/nvn/vulkan/capture.c or runtime/nvn/capture.m, the sound from
+// runtime/services/audio.c).
 //
 // Nothing is dropped: the recording runs on the game's own clock, one video frame per game frame. When the PC can't
 // keep up (encoding, a slow GPU) the game slows down while recording instead - DKCR steps its world a fixed amount per
@@ -11,15 +12,18 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-
-// What recording does on this system: nothing on Metal (no capture of its frames), pictures only where FFmpeg has no video
-// encoder built in (tools/linux/build_deps.sh). The menu and F12 offer only that.
 #ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
+// What recording does on this system: nothing on iOS, pictures only where FFmpeg has no video encoder built in
+// (tools/linux/build_deps.sh). The menu and F12 offer only that.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
 #define REC_AVAILABLE 0
 #else
 #define REC_AVAILABLE 1
 #endif
-#ifdef _WIN32
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
 #define REC_VIDEO 1
 #else
 #define REC_VIDEO 0
@@ -48,7 +52,10 @@ bool rec_wanted(void);
 bool rec_running(void);    // (the overlay's REC mark)
 double rec_seconds(void);  // the recording's length so far
 
-// render thread (capture.c)
+// render thread (capture.c, capture.m)
+void rec_test_frame(void);  // each game frame: the tests' switches
+// A new recording's size: the picture's shape (pw x ph in the window) at the height chosen. false: too small
+bool rec_picture_size(double pw, double ph, uint32_t *w, uint32_t *h);
 // hdr: {white, peak} nits - frames come as RGBA16 PQ BT.2020 (else BGRA8)
 bool rec_start(uint32_t w, uint32_t h, int hz, const float *hdr);  // false: couldn't (logged; the toggle is off again)
 void rec_stop(void);                             // after the last frame: the file is finished on the encoder's thread

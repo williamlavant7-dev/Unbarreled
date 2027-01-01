@@ -32,6 +32,7 @@
 #include "tex_hash.h"
 #include "screen_filter.h"
 #include "interp.h"
+#include "../record.h"
 
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
@@ -1576,6 +1577,42 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
     [enc endEncoding];
 }
 
+#if REC_AVAILABLE
+// A recorded frame (capture.m): the game image alone over all of dst, as compose shows it in the window. MetalFX only
+// where the recording is as big as the picture in the window: its scaler is made for one size, and a second one would
+// have it made anew twice a frame.
+void metal_capture_draw(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst) {
+    TexBackend *b = t ? t->backend : NULL;
+    id<MTLTexture> src = b && b->tex ? raw_view(b->tex) : nil;
+    float fx = 1, fy = 1, crop[4] = {0, 0, 1, 1};
+    if (src) {
+        extern void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy);
+        renderer_texture_fraction(t, &fx, &fy);
+        if (g_settings.antialias == AA_SMAA) src = smaa_encode(cb, src, fx, fy);
+        bool same = fabs(pl_vw - (double)dst.width) <= 2 && fabs(pl_vh - (double)dst.height) <= 2;
+        if (same && metalfx_upscale(cb, src, fx, fy, pl_vw, pl_vh)) src = metalfx_encode(cb, src, fx, fy), fx = fy = 1;
+        crop[2] = fx, crop[3] = fy;
+    }
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = dst;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    if (src) {
+        float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]}, pf[4];
+        screen_filter_params(pf);
+        [enc setRenderPipelineState:present_pipe];
+        [enc setVertexBytes:pv length:sizeof pv atIndex:0];
+        [enc setFragmentBytes:pf length:sizeof pf atIndex:0];
+        [enc setFragmentTexture:src atIndex:0];
+        [enc setFragmentSamplerState:present_sampler atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+    [enc endEncoding];
+}
+#endif
+
 static void display_sync_apply(void);
 
 // The game at 120 on a display that shows fewer images a second (Video tab "Frame rate"; an M3 MacBook's screen: 60): the
@@ -2556,6 +2593,13 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     if (menu_at < 0) menu_at = getenv("LARECOMP_MENU_AT") ? atol(getenv("LARECOMP_MENU_AT")) : 0;
     if (menu_at && (long)frame + 1 == menu_at) { extern void menu_test_open(void); menu_test_open(); }
     bool repeat = rq_on() ? rq_present_is_repeat() : direct_repeat;
+#if REC_AVAILABLE
+    if (!repeat) {  // (F12: before the window's image, which a frame the display can't show doesn't get)
+        extern void metal_capture_frame(NvnTexture *t, double pw, double ph);
+        CGSize win = layer.drawableSize;
+        metal_capture_frame(t, pl_vw > 0 ? pl_vw : win.width, pl_vh > 0 ? pl_vh : win.height);
+    }
+#endif
     int want = interp_wanted();
     if (want == INTERP_ON && ip_present(t, frame, repeat)) return;
     if (want != INTERP_ON) ip_stop();

@@ -60,7 +60,7 @@ Known issues:
   them all before the game starts (Windows and Linux).
 - At 32:9, a few levels' backgrounds still end before the edge for a moment, mostly in opening shots.
 - Linux: F12 recordings are PNG pictures only.
-- Mac: no video recording, HDR or Prepare all shaders yet.
+- Mac: no HDR or Prepare all shaders yet. Videos go to Movies > Unbarreled, as H.264 or H.265.
 - The Android and iOS code is still here but untested.
 
 ## System requirements

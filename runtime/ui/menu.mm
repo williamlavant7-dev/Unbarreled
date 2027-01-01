@@ -1100,8 +1100,13 @@ static void tab_recording(void) {
     opt_section("Recording");
     opt_button_next();
     if (opt_action(on ? "Stop recording" : "Start recording", "",
+#ifdef __APPLE__
+                   "Records every frame the game draws, with its sound and without the menu. F12 starts and stops it at "
+                   "any time (fn+F12 on most Mac keyboards).")) {
+#else
                    "Records every frame the game draws, with its sound and without the menu. F12 starts and stops it at "
                    "any time.")) {
+#endif
         rec_toggle();
         if (!on) set_open(false);  // (back to the game: the recording starts there)
     }
@@ -1168,6 +1173,11 @@ static void tab_recording(void) {
 #if REC_VIDEO
     static const char *codecs[] = {"H.264", "H.265 (HEVC)", "AV1"};
     if (on || pics) opt_disable_next();
+#ifdef __APPLE__  // (Apple's own encoder, VideoToolbox: no AV1, nothing to choose between, no presets)
+    int codec = g_settings.rec_codec == REC_CODEC_H264 ? 0 : 1;
+    if (opt_choice("Codec", &codec, codecs, 2, REC_CODEC_H264, "H.264 plays everywhere. H.265 makes smaller files at the same quality."))
+        g_settings.rec_codec = codec;
+#else
     opt_choice("Codec", &g_settings.rec_codec, codecs, N_REC_CODECS, REC_CODEC_H264,
                "H.264 plays everywhere. H.265 and AV1 make smaller files at the same quality. AV1 needs a newer "
                "graphics card (NVIDIA RTX 40, AMD RX 7000, Intel Arc).");
@@ -1176,6 +1186,7 @@ static void tab_recording(void) {
     opt_choice("Encoder", &g_settings.rec_encoder, encs, N_REC_ENCS, REC_ENC_AUTO,
                "What compresses the video, on your graphics card. Auto picks the first that works. Media Foundation is "
                "Windows' own and works with any graphics card, Intel's too.");
+#endif
     static const char *rcs[] = {LN("Constant quality"), LN("Variable bitrate"), LN("Constant bitrate")};
     if (on || pics) opt_disable_next();
     opt_choice("Rate control", &g_settings.rec_rc, rcs, N_REC_RCS, REC_RC_CQ,
@@ -1189,6 +1200,7 @@ static void tab_recording(void) {
     opt_int("Bitrate", &g_settings.rec_mbps, 0, 300, 5, 0, "%d Mbit/s",
             "Variable and constant bitrate: the video's data rate. Auto is about 30 Mbit/s at 1080p 60 fps.", LN("Auto"));
     opt_child_end();
+#ifndef __APPLE__
     static const char *presets[] = {LN("Fastest"), LN("Fast"), LN("Balanced"), LN("Quality"), LN("Best")};
     if (on || pics) opt_disable_next();
     opt_choice("Preset", &g_settings.rec_preset, presets, N_REC_PRESETS, REC_PRESET_BALANCED,
@@ -1212,6 +1224,7 @@ static void tab_recording(void) {
         opt_shown_next();
         opt_toggle(L("HDR"), &g_settings.rec_hdr, false, d);
     }
+#endif
 #endif
 
     opt_section("Audio");
@@ -1272,7 +1285,12 @@ static void tab_recording(void) {
     if (g_settings.rec_dir[0]) {
         if (on) opt_disable_next();
         opt_button_next();
-        if (opt_action("Use the default folder", "", "Saves videos in the recordings folder next to the game again."))
+#ifdef __APPLE__
+        static const char *back = "Saves videos in Movies > Unbarreled again.";
+#else
+        static const char *back = "Saves videos in the recordings folder next to the game again.";
+#endif
+        if (opt_action("Use the default folder", "", back))
             g_settings.rec_dir[0] = 0, settings_save();
     }
     opt_button_next();

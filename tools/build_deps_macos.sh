@@ -3,7 +3,8 @@
 # minimum macOS (MACOS_MIN, default 15.0) into build/deps. Homebrew's bottles target the macOS they were built on, so
 # they can't ship. Plain `make` (dev builds) keeps using Homebrew.
 #   SDL3; FFmpeg (LGPL only, no GPL parts: just what the game's movies need - WebM: VP9 video + Vorbis audio, plus
-#   VP8 / Opus / H.264 / AAC in WebM or MP4 - swscale, and swresample, file types and sound / PNG encoders for the recorder);
+#   VP8 / Opus / H.264 / AAC in WebM or MP4 - swscale, and swresample, file types, sound / PNG encoders and Apple's
+#   VideoToolbox (H.264, HEVC) for the recorder);
 #   a relocatable CPython 3.12 (python-build-standalone, built for macOS 11+) that `make gen-helper` freezes.
 # Needs: Xcode command line tools, cmake. Each step is skipped when its output exists (delete build/deps/<x> to redo).
 # No path of this machine may end up in the shipped libraries: FFmpeg stores its configure line (with --prefix) in
@@ -41,7 +42,9 @@ if [ ! -f "$P/lib/libSDL3.0.dylib" ]; then
     cmake --build "$S/sdl/build" -j"$JOBS" && cmake --install "$S/sdl/build"
 fi
 
-if [ ! -f "$P/lib/libavcodec.dylib" ]; then
+# (built again when it has no video encoder: a build/deps from before the recorder's)
+if [ ! -f "$P/lib/libavcodec.dylib" ] || ! grep -qa hevc_videotoolbox "$P/lib/libavcodec.dylib"; then
+    rm -f "$P"/lib/lib{avformat,avcodec,avutil,swscale,swresample}.*
     unpack ffmpeg-9.0.2.tar.xz ffmpeg
     (cd "$S/ffmpeg" && ./configure --prefix="$NEUTRAL" --cc=clang --arch=arm64 --enable-shared --disable-static \
         --extra-cflags="-mmacosx-version-min=$MIN" --extra-ldflags="-mmacosx-version-min=$MIN" \
@@ -49,7 +52,7 @@ if [ ! -f "$P/lib/libavcodec.dylib" ]; then
         --disable-everything --enable-swresample \
         --enable-protocol=file --enable-demuxer=matroska,mov --enable-muxer=mp4,mov,matroska,wav \
         --enable-decoder=vp9,vp8,vorbis,opus,h264,aac --enable-parser=vp9,vp8,vorbis,opus,h264,aac \
-        --enable-encoder=aac,opus,flac,pcm_s16le,png --enable-zlib \
+        --enable-encoder=aac,opus,flac,pcm_s16le,png,h264_videotoolbox,hevc_videotoolbox --enable-zlib --enable-videotoolbox \
         --install-name-dir='@rpath' && make -j"$JOBS" && rm -rf "$S/ffmpeg-root" && make install DESTDIR="$S/ffmpeg-root")
     cp -R "$S/ffmpeg-root$NEUTRAL"/. "$P"/
     sed -i '' "s|$NEUTRAL|$P|g" "$P"/lib/pkgconfig/lib{avformat,avcodec,avutil,swscale,swresample}.pc  # (pkg-config: the real place)
