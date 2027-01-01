@@ -13,6 +13,7 @@
 #include "../hle.h"
 #include "../nvn/nvn.h"
 #include "../nvn/renderer.h"
+#include "../record.h"
 #include "../settings.h"
 #include "../input_bind.h"
 #include "../rumble.h"
@@ -549,8 +550,7 @@ void input_handle_event(const SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
-        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) {
-            extern void rec_toggle(void), rec_pause_toggle(void);  // (video recording: runtime/record.h)
+        if (REC_AVAILABLE && e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) {
             if (e->key.mod & SDL_KMOD_SHIFT) rec_pause_toggle();
             else rec_toggle();
         }

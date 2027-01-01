@@ -12,7 +12,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-bool rec_available(void);  // (this platform has an encoder)
+// What recording does on this system: nothing on Metal (no capture of its frames), pictures only where FFmpeg has no video
+// encoder built in (tools/linux/build_deps.sh). The menu and F12 offer only that.
+#ifdef __APPLE__
+#define REC_AVAILABLE 0
+#else
+#define REC_AVAILABLE 1
+#endif
+#ifdef _WIN32
+#define REC_VIDEO 1
+#else
+#define REC_VIDEO 0
+#endif
 const char *rec_encoder_used(void);  // the video encoder of the recording running or the last one ("NVIDIA NVENC, H.264")
 const char *rec_last_error(void);    // why the last recording couldn't start or finish ("" when it did)
 void rec_fail(const char *why);      // it couldn't start: why, shown as the last error

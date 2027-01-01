@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "record.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +57,7 @@ Settings g_settings = {
     .fullscreen = false,
     .vsync = true,
     .frame_rate = 60,
-    .rec_cq = 20, .rec_preset = REC_PRESET_BALANCED, .rec_audio = true, .rec_akbps = 192, .rec_arate = 48000,
+    .rec_cq = 20, .rec_preset = REC_PRESET_BALANCED, .rec_format = REC_VIDEO ? REC_FMT_MP4 : REC_FMT_PNG, .rec_audio = true, .rec_akbps = 192, .rec_arate = 48000,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
@@ -376,7 +377,7 @@ void settings_load(void) {
             else if (!strcmp(k, "cq") && v >= 1 && v <= 51) g_settings.rec_cq = v;
             else if (!strcmp(k, "mbps") && v >= 0 && v <= 300) g_settings.rec_mbps = v;
             else if (!strcmp(k, "preset") && v >= 0 && v < N_REC_PRESETS) g_settings.rec_preset = v;
-            else if (!strcmp(k, "format") && v >= 0 && v < N_REC_FMTS) g_settings.rec_format = v;
+            else if (!strcmp(k, "format") && v >= 0 && v < N_REC_FMTS && REC_VIDEO) g_settings.rec_format = v;
             else if (!strcmp(k, "audio")) g_settings.rec_audio = v != 0;
             else if (!strcmp(k, "hdr")) g_settings.rec_hdr = v != 0;
             else if (!strcmp(k, "audio_codec") && v >= 0 && v < N_REC_ACODECS) g_settings.rec_acodec = v;

@@ -880,8 +880,10 @@ static void tab_display(void) {
             g_settings.input_corner = FPS_TOP_LEFT + ci;
             if (on) g_settings.input_display = g_settings.input_corner;
         }
+#if REC_AVAILABLE
         if (!on) opt_disable_next(), opt_needs_next("Input display");
         opt_toggle("Show in recordings", &g_settings.input_display_rec, true, "Videos recorded with F12 show it too.");
+#endif
         opt_child_end();
     }
 #ifdef __APPLE__
@@ -1162,6 +1164,7 @@ static void tab_recording(void) {
                "The video's size. Window records the picture at the size it has in the window. The others keep the "
                "window's shape at that height. 8K is only sharper than 4K with the game's own resolution at 8K (Settings > Video). It is saved as "
                "H.265 when H.264 is chosen, and can slow the game down while it records.");
+#if REC_VIDEO
     static const char *codecs[] = {"H.264", "H.265 (HEVC)", "AV1"};
     if (on || pics) opt_disable_next();
     opt_choice("Codec", &g_settings.rec_codec, codecs, N_REC_CODECS, REC_CODEC_H264,
@@ -1190,7 +1193,6 @@ static void tab_recording(void) {
     opt_choice("Preset", &g_settings.rec_preset, presets, N_REC_PRESETS, REC_PRESET_BALANCED,
                "How hard the encoder works. Best looks better at the same size and is slower. Media Foundation has "
                "no presets.");
-#ifndef __APPLE__  // (no HDR output on Metal)
     {  // HDR video: the game's own HDR picture (Settings > Video > HDR), 10-bit BT.2020 PQ (record.c)
         int hs = vk_hdr_status();
         bool game_hdr = hs == 1 || hs == 2;
@@ -1238,6 +1240,7 @@ static void tab_recording(void) {
     opt_child_end();
 
     opt_section("Files");
+#if REC_VIDEO
     static const char *fmts[] = {"MP4", "MKV", "MOV", LN("PNG pictures")};
     bool fits = rec_combo_ok(g_settings.rec_format, g_settings.rec_codec, g_settings.rec_acodec, g_settings.rec_audio);
     if (!fits) opt_warn_next();
@@ -1247,6 +1250,10 @@ static void tab_recording(void) {
                       "editing on a Mac. PNG pictures saves every frame as a picture in a folder, with the sound as a "
                       "WAV: the most exact, and very big."
                     : "This file type can't hold the codecs chosen above. Choose another file type or codec.");
+#else  // (pictures only: nothing to choose)
+    opt_value_shown_next();
+    opt_action("File type", L("PNG pictures"), "Saves every frame as a picture in a folder, with the sound as a WAV.");
+#endif
     if (on) opt_disable_next();
     opt_text("File name", g_settings.rec_name, sizeof g_settings.rec_name, "Unbarreled {date} {time}",
              "The videos' names. {date}, {time}, {res}, {fps} and {codec} are filled in.");
@@ -2052,7 +2059,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     int keep_tab = g_tab;  // (one page alone: the Settings window's tab stays as it was)
     if (only != -1000) tabs[ntabs++] = {names[only], only, true}, g_tab = only;
     else
-        for (int i : order) tabs[ntabs++] = {names[i], i, (in_game || (i != 5 && i != 14)) && !(i == 5 && net_menu_locked())};
+        for (int i : order) if (i != 12 || REC_AVAILABLE) tabs[ntabs++] = {names[i], i, (in_game || (i != 5 && i != 14)) && !(i == 5 && net_menu_locked())};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
     if (!tabs[cur].on) cur = 0;

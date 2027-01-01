@@ -80,7 +80,7 @@ void rec_stats(RecStats *st) {
     st->mbps = st->running ? (sec > 1 ? (double)st->bytes * 8 / sec / 1e6 : 0) : last_mbps;
 }
 void rec_toggle(void) {
-    if (!rec_available()) { LOG("[rec] video recording isn't available on this platform\n"); return; }
+    if (!REC_AVAILABLE) { LOG("[rec] video recording isn't available on this platform\n"); return; }
     bool on = !atomic_load(&want);
     atomic_store(&want, on);
     LOG("[rec] %s\n", on ? "start asked" : "stop asked");
@@ -219,8 +219,6 @@ void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate) {
 #else
 #include <sys/stat.h>
 #endif
-
-bool rec_available(void) { return true; }
 
 static char rec_path[1024];
 static int open_result;  // 0 opening, 1 open, -1 failed
