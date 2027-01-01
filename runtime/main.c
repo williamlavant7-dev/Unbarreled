@@ -609,9 +609,9 @@ int main(int argc, char **argv) {
         return r;
     }
     root = game_dir_for_version(root);
-#if defined(__linux__) && !defined(__ANDROID__)
-    // Linux: the data folder is a hidden one, not next to the program, so the player picks the folder with their game
-    // files and it is copied there (runtime/ui/add_update.mm). (macOS needs the same once its build has a window.)
+#if (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+    // Linux, macOS: the data folder is a hidden one, not next to the program, so the player picks the folder with their
+    // game files and it is copied there (runtime/ui/add_update.mm).
     if (!game_version_of(root) && !skip_launcher && !getenv("LARECOMP_FORCE_LAUNCHER") && gamebuild_available() &&
         !getenv("RECOMPLAUNCHER_DATA")) {
         extern int launcher_first_start_build(const char *root, char *why, size_t why_size);

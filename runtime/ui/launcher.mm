@@ -3177,14 +3177,18 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
     g_build_frac = 0, g_prep_frac = -1, g_fs_result = -2;
     set_job(LN("Starting..."));
 #ifdef __APPLE__
-    // (untested platform: the build with no window of its own)
-    int cores = SDL_GetNumLogicalCPUCores();
-    GameBuildOpts o = {build_progress, cores, build_cancelled};
-    bool built = gamebuild_run(root, &o, why, why_size);
-    g_start_screen = 0;
-    return built ? 1 : -1;
-#else
+    // (an hour behind another window: App Nap would slow the build down, and an idle Mac would go to sleep)
+    id<NSObject> activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated
+                                                                          reason:@"Preparing the game"];
+#endif
     ui_window_init();
+#ifdef __APPLE__
+    CAMetalLayer *layer = (__bridge CAMetalLayer *)ui_metal_layer();
+    id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
+    id<MTLCommandQueue> queue = [dev newCommandQueue];
+#else
+    GpuDevice dev = NULL;
+#endif
     IMGUI_CHECKVERSION();
     ImGuiContext *prev_ctx = ImGui::GetCurrentContext();
     ImGuiContext *ctx = ImGui::CreateContext();
@@ -3192,14 +3196,22 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = NULL;
     load_fonts();
+#ifdef __APPLE__
+    ImGui_ImplSDL3_InitForMetal(ui_window());
+    ImGui_ImplMetal_Init(dev);
+#else
     ImGui_ImplSDL3_InitForVulkan(ui_window());
     vk_imgui_backend_init();
+#endif
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);  // (controllers: launcher_pad_event)
     launcher_pad_open_all();
-    load_background(NULL, "Data/StreamingAssets/movies/attract02.mp4", 18.0);  // (a jungle sunset)
+    load_background(dev, "Data/StreamingAssets/movies/attract02.mp4", 18.0);  // (a jungle sunset)
 
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     const char *shot_path = getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png";
+#ifdef __APPLE__
+    if (shot_at) layer.framebufferOnly = NO;
+#endif
     bool shot_ask = shot_at && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":update");
     // (not when resuming a build that was stopped: that was asked already)
     const bool no_game = !game_version_of(root);  // (runtime/main.c: a first start without game files)
@@ -3230,6 +3242,23 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
             }
         }
         if (g_fs_result != -2) break;
+#ifdef __APPLE__
+        @autoreleasepool {
+        int dw, dh;
+        SDL_GetWindowSizeInPixels(ui_window(), &dw, &dh);
+        layer.drawableSize = CGSizeMake(dw, dh);
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (!drawable) { SDL_Delay(16); continue; }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = drawable.texture;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0.04, 0.05, 0.06, 1);
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        ImGui_ImplMetal_NewFrame(rp);
+#else
+        {
         // one frame per refresh of the display (the swapchain doesn't wait: launcher_run)
         const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(ui_window()));
         uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();
@@ -3239,6 +3268,7 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
         static const float clear_col[4] = {0.04f, 0.05f, 0.06f, 1};
         if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
         ImGui_ImplVulkan_NewFrame();
+#endif
         ImGui_ImplSDL3_NewFrame();
         test_keys(io);
         if (SDL_HasGamepad()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
@@ -3269,26 +3299,57 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
             draw_busy_overlay(ds, job, false);
         }
         ImGui::Render();
+        static const float no_uv[4] = {0, 0, 1, 1};
+        bool shot = shot_at && ++frame == shot_at;
+#ifdef __APPLE__
+        plastic_frame_begin(dev, cb, drawable.texture, nil, no_uv, io.MousePos, ds.y / 1080.0f);
+        plastic_set_encoder(enc);
+        ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);
+        plastic_set_encoder(nil);
+        [enc endEncoding];
+        id<MTLTexture> shot_tex = nil;
+        if (shot) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:drawable.texture.pixelFormat
+                                         width:drawable.texture.width height:drawable.texture.height mipmapped:NO];
+            td.storageMode = MTLStorageModeShared;
+            shot_tex = [dev newTextureWithDescriptor:td];
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            [bl copyFromTexture:drawable.texture toTexture:shot_tex];
+            [bl endEncoding];
+        }
+        [cb presentDrawable:drawable];
+        [cb commit];
+        if (shot) {
+            [cb waitUntilCompleted];
+            save_png(shot_tex, shot_path);
+        }
+#else
         int pw, ph;
         SDL_GetWindowSizeInPixels(ui_window(), &pw, &ph);
-        static const float no_uv[4] = {0, 0, 1, 1};
         plastic_frame_begin_vk(NULL, no_uv, (float)pw, (float)ph, io.MousePos, ds.y / 1080.0f);
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
-        bool shot = shot_at && ++frame == shot_at;
         vk_frame_end(shot ? shot_path : NULL);
+#endif
         if (shot) {
             g_cancel_build = true;
             if (!building) g_fs_result = 0;
         }
+        }
     }
     if (building) pthread_join(th, NULL);
     snprintf(why, why_size, "%s", g_fs_why);
+#ifdef __APPLE__
+    ImGui_ImplMetal_Shutdown();
+#else
     vk_imgui_backend_shutdown();
+#endif
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev_ctx);
     g_bg = 0;
     g_start_screen = 0;
-    return g_fs_result;
+#ifdef __APPLE__
+    [NSProcessInfo.processInfo endActivity:activity];
 #endif
+    return g_fs_result;
 }
