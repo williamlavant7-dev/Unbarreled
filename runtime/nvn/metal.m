@@ -1578,14 +1578,86 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
 
 static void display_sync_apply(void);
 
+// The game at 120 on a display that shows fewer images a second (Video tab "Frame rate"; an M3 MacBook's screen: 60): the
+// window's three images are soon all waiting for the display, and nextDrawable then held the game to the display's rate.
+// The game moves a fixed 1/120 s a frame, so it ran slow: at half speed with VSync on, 85 to 110 fps with it off. So at
+// 120 a thread of its own waits for the window's next image, and a frame that finds none ready isn't put on the window:
+// the game goes on, and a later frame is.
+static pthread_mutex_t nd_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t nd_cv = PTHREAD_COND_INITIALIZER;
+static id<CAMetalDrawable> nd_ready;
+static bool nd_asked;  // the thread is to get one, or is waiting for it
+static _Atomic bool outruns_display;  // the game runs faster than the window's display (display_sync_apply)
+// Images presented and not reported shown yet: with this many, a frame isn't put on the window either. Without the limit
+// an image was on the display a refresh later (65 ms after the game's present, not 49); with 2, 1-1 at 1080p showed 40
+// uneven images a second, with 1 the map showed 30.
+#define QUEUED_MAX 3
+static _Atomic int shown_queued;
+static uint64_t shown_last_ns;  // (the presenting thread) the last present
+static void *nd_thread(void *arg) {
+    (void)arg;
+    pthread_setname_np("window image");
+    pthread_mutex_lock(&nd_mx);
+    for (;;) {
+        while (!nd_asked) pthread_cond_wait(&nd_cv, &nd_mx);
+        pthread_mutex_unlock(&nd_mx);
+        @autoreleasepool {
+            id<CAMetalDrawable> d = [layer nextDrawable];  // (nil after a second without one)
+            pthread_mutex_lock(&nd_mx);
+            nd_ready = d;
+        }
+        nd_asked = false;
+        pthread_cond_broadcast(&nd_cv);
+    }
+    return NULL;
+}
+static void nd_ask(void) {  // (nd_mx held)
+    static bool started;
+    if (!started) {
+        started = true;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INTERACTIVE, 0);
+        pthread_t t;
+        pthread_create(&t, &a, nd_thread, NULL);
+        pthread_attr_destroy(&a);
+    }
+    nd_asked = true;
+    pthread_cond_broadcast(&nd_cv);
+}
+// The window's next image. must: waits for it; else *skip is set when none is ready.
+static id<CAMetalDrawable> next_drawable(bool must, bool *skip) {
+    bool ahead = atomic_load(&outruns_display);  // (else the wait for the window's image is part of the pacing, as ever)
+    // (a covered window's images may never be reported shown: tried again after 50 ms)
+    if (ahead && !must && atomic_load(&shown_queued) >= QUEUED_MAX && plat_now_ns() - shown_last_ns < 50000000ull) { *skip = true; return nil; }
+    pthread_mutex_lock(&nd_mx);
+    if (!ahead && !nd_asked && !nd_ready) { pthread_mutex_unlock(&nd_mx); return [layer nextDrawable]; }
+    CGSize size = layer.drawableSize;
+    if (nd_ready && (nd_ready.texture.width != (NSUInteger)size.width || nd_ready.texture.height != (NSUInteger)size.height))
+        nd_ready = nil;  // (the window was resized since)
+    if (!nd_ready && !nd_asked) nd_ask();
+    if (!ahead || must) while (nd_asked) pthread_cond_wait(&nd_cv, &nd_mx);
+    id<CAMetalDrawable> d = nd_ready;
+    nd_ready = nil;
+    *skip = !d && nd_asked;
+    if (d && ahead) nd_ask();
+    pthread_mutex_unlock(&nd_mx);
+    return d;
+}
+
 // Without frame interpolation: the window's next image, the game image and the overlay. False: no window image.
 static bool present_direct(NvnTexture *t, uint64_t frame) {
     TexBackend *b = t ? t->backend : NULL;
+    static long keep = -1;  // (the frame a test's shot is of is always put on the window)
+    if (keep < 0) keep = getenv("LARECOMP_WINDOW_SHOT") || getenv("LARECOMP_ASYNC_SHOTS");
+    extern char g_window_shot_request[256];  // test hooks (runtime/hle/hookshot.c): save the next frame here
     @autoreleasepool {
         uint64_t nd0 = SDL_GetTicksNS();
         rq_watch("nextDrawable", frame);
-        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        bool skip = false;
+        id<CAMetalDrawable> drawable = next_drawable(keep || g_window_shot_request[0], &skip);
         rq_watch(NULL, 0);
+        if (skip) return true;
         uint64_t nd = SDL_GetTicksNS() - nd0;
         extern __thread uint64_t g_blocked_ns;  // (kernel.c: waiting, not work - for the frame pacer, as Vulkan's acquire)
         g_blocked_ns += nd;
@@ -1606,7 +1678,6 @@ static bool present_direct(NvnTexture *t, uint64_t frame) {
         static long win_shot = -1;  // LARECOMP_WINDOW_SHOT=<frame>: save the final window image (game + menu)
         if (win_shot < 0) win_shot = getenv("LARECOMP_WINDOW_SHOT") ? atol(getenv("LARECOMP_WINDOW_SHOT")) : 0;
         id<MTLTexture> shot_tex = nil;
-        extern char g_window_shot_request[256];  // test hooks (runtime/hle/hookshot.c): save the next frame here
         if ((win_shot && (long)frame + 1 == win_shot) || g_window_shot_request[0]) {
             MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:drawable.texture.pixelFormat
                                          width:drawable.texture.width height:drawable.texture.height mipmapped:NO];
@@ -1617,6 +1688,15 @@ static bool present_direct(NvnTexture *t, uint64_t frame) {
             [bl endEncoding];
         }
 #if !TARGET_OS_SIMULATOR  // (the simulator SDK's MTLDrawable has no presented handler)
+        if (atomic_load(&outruns_display)) {
+            if (plat_now_ns() - shown_last_ns >= 50000000ull) atomic_store(&shown_queued, 0);  // (next_drawable gave up on them)
+            shown_last_ns = plat_now_ns();
+            atomic_fetch_add(&shown_queued, 1);
+            [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+                (void)d;
+                if (atomic_fetch_sub(&shown_queued, 1) <= 0) atomic_store(&shown_queued, 0);
+            }];
+        }
         if (!direct_repeat && !rq_present_is_repeat()) {
             static int lat = -1;
             if (lat < 0) lat = getenv("LARECOMP_LOG_LATENCY") != NULL;
@@ -1697,7 +1777,7 @@ static bool present_direct(NvnTexture *t, uint64_t frame) {
         }
         [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { (void)done; __atomic_sub_fetch(&g_presents_inflight, 1, __ATOMIC_RELAXED); }];
         // (VSync off: at once, or the deadline would hold the image back that long)
-        if (deadline && layer.displaySyncEnabled) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
+        if (deadline && layer.displaySyncEnabled && !atomic_load(&outruns_display)) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
         else [cb presentDrawable:drawable];
         [cb commit];
         if (shot_tex) {
@@ -2575,12 +2655,29 @@ void ui_window_init(void) {
 // VSync (Video tab), at start and from the event loop (main thread). On: no tearing. Off: images show as soon as they're
 // done, which can tear full screen (seen on a 5120x1440 display), but sooner: from the game's tick to the screen 8 to 19 ms
 // instead of 33 to 53 (M3, its 60 Hz screen, full screen), where they queue. Frame interpolation times its images
-// to the display's vsyncs: always on with it. LARECOMP_DISPLAY_SYNC=0 / 1: whatever the setting (tests).
+// to the display's vsyncs: always on with it. On as well while the game runs faster than the display (120 on a 60 Hz
+// screen): off, the GPU waited for the display before it drew into the window's image, all the game's work behind it (85
+// to 113 fps, with 1.5 ms of GPU work a frame). next_drawable keeps the game from waiting then.
+// LARECOMP_DISPLAY_SYNC=0 / 1: whatever the setting (tests).
+#if !TARGET_OS_IPHONE
+static void outruns_display_check(void) {  // (main thread: AppKit)
+    extern int rt_frame_hz_booted(void);
+    static int n;
+    if (n++ % 30) return;
+    NSWindow *w = (__bridge NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+    long hz = w.screen ? (long)w.screen.maximumFramesPerSecond : 0;
+    bool is = hz > 0 && rt_frame_hz_booted() > hz + 1;
+    if (is != atomic_load(&outruns_display)) LOG("[metal] the game's %d fps, the display's %ld Hz: %s\n", rt_frame_hz_booted(), hz,
+                                                is ? "frames it can't show are left out" : "every frame is shown");
+    atomic_store(&outruns_display, is);
+}
+#endif
 static void display_sync_apply(void) {
 #if !TARGET_OS_IPHONE  // (iOS: always synced to the display)
     static int forced = -2;
     if (forced == -2) forced = getenv("LARECOMP_DISPLAY_SYNC") ? atoi(getenv("LARECOMP_DISPLAY_SYNC")) != 0 : -1;
-    BOOL want = forced >= 0 ? forced : g_settings.vsync || interp_wanted() == INTERP_ON;
+    outruns_display_check();
+    BOOL want = forced >= 0 ? forced : g_settings.vsync || interp_wanted() == INTERP_ON || atomic_load(&outruns_display);
     if (layer.displaySyncEnabled != want) {
         layer.displaySyncEnabled = want;
         LOG("[metal] display sync %s\n", want ? "on" : "off");

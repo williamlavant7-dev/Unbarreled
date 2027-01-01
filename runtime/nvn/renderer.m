@@ -1319,6 +1319,39 @@ static id<MTLBuffer> ring;
 static uint64_t ring_off;
 #define RING_SIZE (64u << 20)
 
+// Buffer copies done by the GPU, in command order (copy_buffer): until one has run, what the CPU reads of its destination
+// while it translates (ring_alloc's copies, rebuilt indices) comes from `data`, a copy of its source.
+#define BUFCOPY_MAX 64
+#define BUFCOPY_BYTES (1u << 20)
+static struct { uint64_t dst, size; uint8_t *data; id<MTLCommandBuffer> cb; } bufcopy[BUFCOPY_MAX];  // (oldest first)
+static int nbufcopy;
+static void bufcopy_expire(void) {
+    int n = 0;
+    while (n < nbufcopy && bufcopy[n].cb.status >= MTLCommandBufferStatusCompleted) { free(bufcopy[n].data); bufcopy[n++].cb = nil; }
+    if (!n) return;
+    for (int i = n; i < nbufcopy; i++) bufcopy[i - n] = bufcopy[i];
+    nbufcopy -= n;
+    for (int i = nbufcopy; i < nbufcopy + n; i++) bufcopy[i].cb = nil, bufcopy[i].data = NULL;
+}
+static bool bufcopy_over(uint64_t addr, uint64_t size) {  // a copy into part of this range hasn't run yet
+    if (nbufcopy) bufcopy_expire();
+    for (int i = 0; i < nbufcopy; i++) if (addr < bufcopy[i].dst + bufcopy[i].size && addr + size > bufcopy[i].dst) return true;
+    return false;
+}
+// Where the CPU reads [p, p + size) from. tmp: for a range only partly in copies, put together there (free it).
+static const void *bufcopy_read(const void *p, uint64_t size, void **tmp) {
+    *tmp = NULL;
+    uint64_t a = (uint64_t)(uintptr_t)p;
+    if (!nbufcopy || a < HEAP_BASE || a - HEAP_BASE >= HEAP_MAX || !bufcopy_over(a, size)) return p;
+    uint8_t *t = malloc(size);
+    memcpy(t, p, size);
+    for (int i = 0; i < nbufcopy; i++) {  // (in order: a later copy over an earlier one)
+        uint64_t lo = MAX(a, bufcopy[i].dst), hi = MIN(a + size, bufcopy[i].dst + bufcopy[i].size);
+        if (lo < hi) memcpy(t + (lo - a), bufcopy[i].data + (lo - bufcopy[i].dst), hi - lo);
+    }
+    return *tmp = t;
+}
+
 static uint64_t ring_alloc(const void *data, uint64_t size) {
     if (!ring) ring = [dev newBufferWithLength:RING_SIZE options:MTLResourceStorageModeShared];
     uint64_t aligned = (ring_off + 255) & ~255ull;
@@ -1327,7 +1360,9 @@ static uint64_t ring_alloc(const void *data, uint64_t size) {
         ring = [dev newBufferWithLength:(size > RING_SIZE ? size : RING_SIZE) options:MTLResourceStorageModeShared];
         aligned = 0;
     }
-    memcpy((uint8_t *)ring.contents + aligned, data, size);
+    void *tmp;
+    memcpy((uint8_t *)ring.contents + aligned, bufcopy_read(data, size, &tmp), size);
+    free(tmp);
     ring_off = aligned + size;
     return aligned;
 }
@@ -4110,12 +4145,17 @@ static void draw_one(CmdRec *r, bool indexed) {
             id<MTLBuffer> ib;
             if (native) {  // 8-bit indices: widen
                 uint32_t *w = malloc(count * 4 + 4);
-                for (uint32_t i = 0; i < count; i++) w[i] = ((const uint8_t *)(uintptr_t)iaddr)[i];
+                void *tmp;
+                const uint8_t *ix = bufcopy_read((const void *)(uintptr_t)iaddr, count, &tmp);
+                for (uint32_t i = 0; i < count; i++) w[i] = ix[i];
+                free(tmp);
                 ib = [dev newBufferWithBytes:w length:count * 4 + 4 options:MTLResourceStorageModeShared];
                 free(w);
                 n = count;
             } else {
-                ib = expand_indices(mode, count, (const void *)(uintptr_t)iaddr, (int)itype, 0, &n);
+                void *tmp;
+                ib = expand_indices(mode, count, bufcopy_read((const void *)(uintptr_t)iaddr, (uint64_t)count << itype, &tmp), (int)itype, 0, &n);
+                free(tmp);
                 pt = MTLPrimitiveTypeTriangle;
             }
             E_drawi(pt, n, MTLIndexTypeUInt32, ib, 0, inst, base_vertex, base_inst);
@@ -4220,6 +4260,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     snap_reason = "buf2tex"; snapshots_invalidate(NULL);
     NvnTexture *t = (NvnTexture *)(uintptr_t)dst->tex;
     if (!t || !src) return;
+    if (nbufcopy && bufcopy_over(src, 1)) renderer_flush();  // (its memory is still to be copied there)
     td_flush(t);  // (a recorded clear happens before the upload)
     end_pass();
     const FormatInfo *fi;
@@ -4318,6 +4359,40 @@ static void draw_copy(id<MTLTexture> s, int sx0, int sy0, int sw, int sh, id<MTL
     };
     copy();
     tape_block(copy);
+}
+
+// CopyBufferToBuffer. DKCR's Unity brings a level's per-frame geometry (particles) to its buffers with two a frame, from
+// memory it wrote for the frame. Each was a memmove once the GPU had finished everything: ~5 ms of a frame (1.3 s of every
+// 2 s in 1-1 at 120 fps). The GPU copies now, in command order with the draws before and after.
+static void copy_buffer(uint64_t src, uint64_t dst, uint64_t size) {
+    if (!size) return;
+    static int on = -1;  // LARECOMP_COPY_FLUSH=1: as before
+    if (on < 0) on = !getenv("LARECOMP_COPY_FLUSH") || !atoi(getenv("LARECOMP_COPY_FLUSH"));
+    uint64_t so, doff;
+    bool in = src >= HEAP_BASE && src + size <= HEAP_BASE + WINDOW_MAX && dst >= HEAP_BASE && dst + size <= HEAP_BASE + WINDOW_MAX;
+    // (whole words only, no overlap. In parts, a range over a border is in a buffer of its own, which Metal doesn't order
+    // with the parts' other uses)
+    uint32_t ps = backend_window_part_shift();
+    if (ps && in) in = (src - HEAP_BASE) >> ps == (src + size - 1 - HEAP_BASE) >> ps && (dst - HEAP_BASE) >> ps == (dst + size - 1 - HEAP_BASE) >> ps;
+    bufcopy_expire();
+    if (!on || !in || ((src | dst | size) & 3) || (src < dst + size && dst < src + size) || size > BUFCOPY_BYTES || nbufcopy == BUFCOPY_MAX) {
+        renderer_flush();
+        memmove((void *)(uintptr_t)dst, (void *)(uintptr_t)src, size);
+        return;
+    }
+    end_pass();
+    id<MTLBuffer> sb = backend_guest_range(src, size, &so), db = backend_guest_range(dst, size, &doff);
+    id<MTLCommandBuffer> c = cb();
+    void *tmp;
+    const void *from = bufcopy_read((const void *)(uintptr_t)src, size, &tmp);
+    uint8_t *data = malloc(size);
+    memcpy(data, from, size);
+    free(tmp);
+    id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+    [b copyFromBuffer:sb sourceOffset:so toBuffer:db destinationOffset:doff size:size];
+    [b endEncoding];
+    int i = nbufcopy++;
+    bufcopy[i].dst = dst, bufcopy[i].size = size, bufcopy[i].data = data, bufcopy[i].cb = c;
 }
 
 static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
@@ -4803,8 +4878,7 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_COPY_BUFFER_TO_BUFFER:
             if (g_interp_replaying) break;
             { static int nlog; if (nlog++ < 40 && ENV("LARECOMP_LOG_BINDS")) LOG("[copybuf] frame %llu %llx -> %llx %llu bytes\n", (unsigned long long)renderer_exec_frame(), r->x[0], r->x[1], r->x[2]); }
-            renderer_flush();
-            memmove((void *)(uintptr_t)r->x[1], (void *)(uintptr_t)r->x[0], r->x[2]);
+            copy_buffer(r->x[0], r->x[1], r->x[2]);
             break;
         default: break;
         }
