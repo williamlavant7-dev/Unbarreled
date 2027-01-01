@@ -1156,12 +1156,14 @@ static id<MTLLibrary> clear_lib(int index) {
     return libs[index];
 }
 
+static bool depth_attached(uint32_t format) { return format && renderer_format_is_depth(format) && format != 0x31; }
+
 static void attachment_formats(MTLRenderPipelineDescriptor *pd) {
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i]) pd.colorAttachments[i].pixelFormat = view_texture(st.rt.color[i], &st.rt.cview[i], st.rt.has_cview[i], true, nil).pixelFormat;
     if (st.rt.depth) {
         MTLPixelFormat pf = renderer_pixel_format(st.rt.depth->format);
-        if (renderer_format_is_depth(st.rt.depth->format) && st.rt.depth->format != 0x31) pd.depthAttachmentPixelFormat = pf;
+        if (depth_attached(st.rt.depth->format)) pd.depthAttachmentPixelFormat = pf;
         if (renderer_format_has_stencil(st.rt.depth->format)) pd.stencilAttachmentPixelFormat = pf;
     }
     for (int i = 0; i < st.rt.ncolor; i++)
@@ -1191,7 +1193,7 @@ static void attachment_formats_rec(MTLRenderPipelineDescriptor *pd, const Shader
         if (r->color[i]) { pd.colorAttachments[i].pixelFormat = renderer_pixel_format(r->cview[i] ? r->cview[i] : r->color[i]); any = true; }
     if (r->depth) {
         MTLPixelFormat pf = renderer_pixel_format(r->depth);
-        if (renderer_format_is_depth(r->depth) && r->depth != 0x31) pd.depthAttachmentPixelFormat = pf;
+        if (depth_attached(r->depth)) pd.depthAttachmentPixelFormat = pf;
         if (renderer_format_has_stencil(r->depth)) pd.stencilAttachmentPixelFormat = pf;
     }
     if (any && r->samples > 1) pd.rasterSampleCount = r->samples;
@@ -3546,6 +3548,11 @@ static void draw_one(CmdRec *r, bool indexed) {
     vkey.depth_minus_one = nvn_depth_mode() == 0;
     for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
+    // A depth output with no depth target: NVN ignores it, Metal refuses the pipeline and the draw was missing (the
+    // heat haze in World 8, 8-5). (In both keys: get_program keys on vkey.)
+    const uint8_t *fs_code = (const uint8_t *)(uintptr_t)st.program->stages[1].code_addr;
+    if (fs_code && !(st.rt.depth && depth_attached(st.rt.depth->format)) && maxwell_fs_writes_depth(fs_code))
+        vkey.no_depth = fkey.no_depth = true;
     Prog *pr = get_program(st.program, &vkey, &fkey);
     if (!pr || !pr->ready) { stat_skipped++; return; }
     {   // mirror mode (runtime/hle/mirror.c): the scene's composite into the window image is drawn mirrored - the
@@ -4957,6 +4964,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
     vkey.flip_x = fkey.flip_x = (r->flags & SR_FLIP_X) != 0;
     for (int i = 0; i < r->nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(r->attrib[i] & 0xFF);
     for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
+    if (!depth_attached(r->depth) && maxwell_fs_writes_depth(fsb->code)) vkey.no_depth = fkey.no_depth = true;
     uint64_t ck = prog_content_key(r->vs, r->fs, &vkey, &fkey);
     Prog *pr = prep_find_prog(ck);
     if (!pr) {

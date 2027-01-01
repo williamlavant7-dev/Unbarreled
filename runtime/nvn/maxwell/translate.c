@@ -3344,7 +3344,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     if (stage == STAGE_COMPUTE) code = *(const uint32_t *)blob == 0x12345679 && max_size > 0x100 ? blob + 0x100 : blob;
     if (stage == STAGE_FRAGMENT) {
         c->omap_target = *(const uint32_t *)(sph + 0x48);
-        c->omap_depth = (*(const uint32_t *)(sph + 0x4C) >> 1) & 1;
+        c->omap_depth = maxwell_fs_writes_depth(blob) && !(key && key->no_depth);
     }
     // find the end: the last EXIT followed by self-branch padding, or max_size
     size_t n = (max_size - (code - blob)) / 8;

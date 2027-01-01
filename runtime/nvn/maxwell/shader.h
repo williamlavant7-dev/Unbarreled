@@ -43,6 +43,7 @@ typedef struct {
     bool flip_y;            // lower-left window origin
     bool flip_x;            // mirror the image left to right (mirror mode's scene composite). (In the padding
                             // after flip_y: keys without it hash as before - shader caches stay valid.)
+    bool no_depth;          // fragment: no depth output, as there's no depth target (Metal; also in the padding)
     uint32_t vs_out_mask;   // fragment: varyings the vertex shader provides
     uint8_t glsl;           // emit Vulkan GLSL (see the contract above) instead of MSL
 } ShaderKey;
@@ -184,6 +185,9 @@ extern __thread int maxwell_dbg_reg;
 // Debug: the vertex shader at maxwell_dbg_vs writes each vertex's position to buffer 18 (slot iid*8+vid).
 extern const uint8_t *maxwell_dbg_vs;
 #define DBG_VS_BUFFER_INDEX 29
+
+// Whether a fragment program writes depth (its header's output map)
+static inline bool maxwell_fs_writes_depth(const uint8_t *blob) { return (*(const uint32_t *)(blob + 0x30 + 0x4C) >> 1) & 1; }
 
 // code: shader binary (with the 0x50-byte SPH header for graphics stages)
 ShaderInfo *maxwell_translate(const uint8_t *code, size_t max_size, int stage, const ShaderKey *key);
