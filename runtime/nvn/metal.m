@@ -877,6 +877,11 @@ uint64_t backend_window_max(void) {
     dispatch_once(&once, ^{
         uint64_t max = MTLCreateSystemDefaultDevice().maxBufferLength & ~((16ull << 20) - 1);  // (whole 16 MB blocks: kernel.c)
         size = max && max < HEAP_MAX ? max : HEAP_MAX;
+        // LARECOMP_WINDOW_MAX_MB (tests): a smaller one, as on a Mac with less memory. Also for two copies on one Mac:
+        // each one's buffer counts whole against the GPU's memory (16 GB on that M3), and past it Metal swaps them every
+        // frame (0.7 fps).
+        uint64_t mb = getenv("LARECOMP_WINDOW_MAX_MB") ? strtoull(getenv("LARECOMP_WINDOW_MAX_MB"), NULL, 10) & ~15ull : 0;
+        if (mb && mb << 20 < size) size = mb << 20;
         LOG("[metal] game memory window: %llu MB (largest buffer %llu MB)\n", size >> 20, max >> 20);
     });
     return size;
