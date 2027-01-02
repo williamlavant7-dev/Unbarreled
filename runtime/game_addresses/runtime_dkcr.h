@@ -171,6 +171,10 @@ GA_ADDR(CLOUD_SET_CAMERA_AS_OVERLAY,      0x7002d6e5f0)
 GA_ADDR(CLOUD_IS_OVERLAY,                 0x90)
 GA_ADDR(CLOUD_ACTIVE_CAMERA,              0x98)
 GA_ADDR(BEHAVIOUR_IS_ACTIVE_AND_ENABLED,  0x70050335c0)
+// DKCR: Controller Selection's Details page title (runtime/hle/hooks.c): LocalizationTarget's SetLocalizationKey (a text
+// set from the game's texts, called through its vtable) and SetNonTranslationText (one set as it is); TMP_Text.m_text
+GA_ADDR(LOC_SET_KEY,                      0x7002d98ac0)
+GA_ADDR(LOC_SET_PLAIN_TEXT,               0x7002d9afa0)
 // DKCR: the HUD in a level (runtime/hle/hud.c): InGameHudUnityAdapter's InGameHudUpdate, InGameHudOnPause and
 // InGameHudOnUnpause (delegates the game calls each frame in play, and as it pauses and goes on) and its
 // m_gameplayUIController; GameplayUIController's parts - m_offscreenIndicatorControllerGO (the bubble a player off
@@ -214,6 +218,82 @@ GA_ADDR(SCRIPT_OBJECT_MESSAGE,            0x7002bd4fd0)
 GA_ADDR(PLAYER_FORCE_DISMOUNT,            0x70028ca580)
 GA_ADDR(PLAYER_GET_MASTER,                0x700285d0c0)
 GA_ADDR(CONTROLLER_GRAB_HELD,             0x5c)
+// DKCR: Super Kong look (runtime/hle/cheats.c): CSinglePlayerGameMode and CMapGameMode IGM_UseAlternatePlayerSkin
+// (the levels' and the world map's answer; the Super Guide's game mode says yes)
+GA_ADDR(LEVEL_ALT_SKIN,                   0x7002bb37c0)
+GA_ADDR(MAP_ALT_SKIN,                     0x7002b77fa0)
+// ... the HUD's Super Kong head: CSinglePlayerGameMode.IGM_GetGameType4CC, asked by
+// CharacterHealthPanel.ChangeToActiveHeadDisplay and CharacterTypeSetter.SetForSecondaryCharacter .. SetForCranky
+// (the partner's Super Guide icon; 1.1.0 only), each [start, end)
+GA_ADDR(LEVEL_GAME_TYPE,                  0x7002bb3990)
+GA_ADDR(HUD_HEAD_FN,                      0x7002c12300)
+GA_ADDR(HUD_HEAD_FN_END,                  0x7002c125c0)
+GA_ADDR(HUD_PARTNER_FN,                   0x7002db4410)
+GA_ADDR(HUD_PARTNER_FN_END,               0x7002db4cb0)
+GA_ADDR(HUD_PARTNER_DIXIE_FN,             0x7002db4880)  // (SetForDixie, after SetForDiddy)
+// ... and the hint pig's bubbles: KongTextPane.Awake, KongHeadSetActive
+GA_ADDR(HINT_HEAD_FN,                     0x7002da6f00)
+GA_ADDR(HINT_HEAD_FN_END,                 0x7002da7160)
+// a scene's load, its coroutine (runtime/hle/load_ahead.c): SceneLoader.LoadSceneWithTieWipeTransition's MoveNext
+GA_ADDR(LOAD_SCENE_MOVE_NEXT,             0x700238cce0)
+// the DK tie wipe's first frame (runtime/hle/hooks.c): UnityEngine.Time.get_deltaTime, Animancer
+// AnimancerState.set_TimeD
+GA_ADDR(TIME_DELTA,                       0x700504e0e0)
+// Unity's clock while recording (runtime/hle/hooks.c clock_update): its TimeManager's update (once a frame, called
+// through its vtable), in the TimeManager the unscaled time so far and the origin it's counted from (RationalTimes: int64 count, uint32
+// denominator and numerator of a tick),
+// and the engine's own UnityEngine.Time::set_captureDeltaTime
+GA_ADDR(TIME_UPDATE,                      0x7000a30130)
+GA_ADDR(TIME_UNSCALED,                    0xa8)
+GA_ADDR(TIME_ORIGIN,                      0x190)
+GA_ADDR(TIME_RATIONAL,                    1)
+GA_ADDR(TIME_SET_CAPTURE_DELTA,           0x7001aa61e0)
+GA_ADDR(ANIMANCER_SET_TIME,               0x70020eef00)
+// ... its path on a wide picture: Animancer AnimancerComponent.Evaluate, UnityEngine Component.get_transform,
+// Transform.get_position and set_position
+GA_ADDR(ANIMANCER_EVALUATE,               0x70020dc690)
+GA_ADDR(COMPONENT_GET_TRANSFORM,          0x7005034570)
+GA_ADDR(TRANSFORM_GET_POSITION,           0x7005053a80)
+GA_ADDR(TRANSFORM_SET_POSITION,           0x7005053bc0)
+// ... and the rest that reaches the sides of a wide picture (runtime/hle/wide_picture.c): UnityEngine.UI
+// Image.OnPopulateMesh (called through its vtable), Transform.get_/set_localPosition and localScale
+GA_ADDR(IMAGE_POPULATE_MESH,              0x70051f2440)
+GA_ADDR(RAW_IMAGE_POPULATE_MESH,          0x7005510590)
+GA_ADDR(TRANSFORM_GET_LOCAL_POSITION,     0x7005053cf0)
+GA_ADDR(TRANSFORM_SET_LOCAL_POSITION,     0x7005053e30)
+GA_ADDR(TRANSFORM_GET_LOCAL_SCALE,        0x7005054e60)
+GA_ADDR(TRANSFORM_SET_LOCAL_SCALE,        0x7005054fa0)
+// ... the world map's sea: where its points are in the player's sharedassets3.assets (a place in the file)
+GA_ADDR(SEA_POINTS,                       0x12a318)
+GA_ADDR(GLOBALS_SPHERE_TESTER,            0xdb0)  // Globals.g_sphere_tester
+GA_ADDR(CREATURE_SCREEN_DISTANCES,        0x700249d490)  // Creature.GetDespawnFrustumDistances(out, out)
+GA_ADDR(MODEL_PRE_DRAW,                   0x7002b26370)  // ModelComponent.PreDraw(dt, sphere tester, camera)
+GA_ADDR(ANIMATION_PRE_DRAW,               0x7002b1b3b0)  // AnimationComponent.PreDraw(the same)
+GA_ADDR(DRAWABLES_PRE_DRAW,               0x7002b23850)  // DrawableSystem.ISPD_PreDraw(dt)
+GA_ADDR(OBJECT_INSTANTIATE,               0x7005046200)  // Object.Instantiate(original)
+GA_ADDR(TRANSFORM_SET_PARENT,             0x7005055750)  // SetParent(parent, worldPositionStays)
+GA_ADDR(TRANSFORM_SET_LOCAL_ROTATION,     0x70050546d0)
+GA_ADDR(TRANSFORM_GET_CHILD,              0x7005057d40)
+GA_ADDR(TRANSFORM_CHILD_COUNT,            0x70050570d0)
+GA_ADDR(RENDERER_GET_BOUNDS,              0x7004fed680)
+GA_ADDR(RENDERER_GET_ENABLED,             0x7004fee910)
+GA_ADDR(RENDERER_GET_MATERIAL,            0x7004ff0920)  // get_sharedMaterial
+GA_ADDR(RENDERER_GET_MATERIALS,           0x7004ff0ba0)  // get_sharedMaterials
+GA_ADDR(RENDERER_SET_MATERIALS,           0x7004ff0c50)  // set_sharedMaterials
+GA_ADDR(RENDERER_IN_STATIC_BATCH,         0x7004fefcf0)  // Renderer.get_isPartOfStaticBatch
+GA_ADDR(GAME_OBJECT_GET_TRANSFORM,        0x700503c2a0)
+GA_ADDR(GAME_OBJECT_SET_ACTIVE,           0x700503c700)
+// ... the loading screen's Kongs: Globals.spWorldTransManager -> m_UnityCWorldTransManagerAdapter (+0x10), its
+// m_kongModel and the partners after it (Diddy, Dixie), mrModelObject.SetModelSkin and m_CurrentSkin
+GA_ADDR(GLOBALS_WORLD_TRANS,              0xb10)
+GA_ADDR(LOADING_MODELS,                   0x68)
+GA_ADDR(LOADING_MODEL_COUNT,              3)
+GA_ADDR(MODEL_SET_SKIN,                   0x7002cc6b10)
+GA_ADDR(MODEL_CURRENT_SKIN,               0x22a)
+// ... the death screen's Kongs: TikiDeathTransitionTextureManager's class slot (Instance, its first static),
+// m_modelsController (+0x58) and DeathTransitionModelsController.m_kongModel and the partners after it
+GA_ADDR(DEATH_SCREEN_CLASS_SLOT,          0x700695f600)
+GA_ADDR(DEATH_SCREEN_MODELS,              0x48)
 // DKCR: the levels' LevelMain in their scene files (runtime/hle/rambi_levels.c): where its ScriptObjectDataFile's
 // layer list starts (after m_WorldID, five PPtrs, m_IsWorldMap and static_model; 1.0.0's LevelMain has four PPtrs)
 GA_ADDR(LEVEL_MAIN_LAYERS,                108)

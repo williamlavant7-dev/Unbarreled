@@ -15,6 +15,7 @@
 
 Settings g_settings = {.res_mode = RES_MATCH, .dyn_res = true, .dyn_min = 540};  // (Minimum resolution: each case sets it, run())
 bool g_gpu_integrated = true;
+double fsr_mode_share(int mode) { (void)mode; return 0; }  // (AMD FSR 1 off: runtime/settings.c)
 void pace_hitch(const char *why) { (void)why; }  // (output_scale.c's render scale changes: nvn/pace.c)
 void pace_settings_changed(const char *what) { (void)what; }  // (output_scale.c's setting watch: nvn/pace.c)
 static int g_t30;  // (the case's FPS target is 30: g_settings.fps_target, set with it - set_t30)

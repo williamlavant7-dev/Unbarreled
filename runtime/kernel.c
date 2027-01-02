@@ -20,6 +20,7 @@
 #define R_INVALID_HANDLE 0xE401
 #define R_INVALID_STATE 0xFA01
 #define R_INVALID_ADDRESS 0xCC01
+#define R_INVALID_CURRENT_MEMORY 0xD401
 #define R_NOT_FOUND 0xF201
 #define R_INVALID_ENUM 0xF001
 #define R_OUT_OF_RESOURCE 0xD001
@@ -299,6 +300,12 @@ static void region_remove(uint64_t addr) {
     }
 }
 
+static const Region *region_in(uint64_t addr, uint64_t size) {
+    for (int i = 0; i < nregions; i++)
+        if (regions[i].addr < addr + size && regions[i].addr + regions[i].size > addr) return &regions[i];
+    return NULL;
+}
+
 static void query_memory(uint64_t addr, uint64_t out) {
     uint64_t prev_end = 0;
     uint64_t info[5] = {0};  // addr, size, type|attr<<32, perm|ipc<<32, device|pad<<32
@@ -347,19 +354,42 @@ static KThread *g_threads;  // every thread of this boot (g_klock)
 static KCond g_suspend_cond = KCOND_INIT;  // (g_klock) a thread parked or was resumed
 static int g_suspend_reqs;  // threads asked to pause, for a cheap check at every safe point (__atomic)
 
+// Whether the thread that paused t waits for a mutex t holds, or for one held by a thread that waits for t's, and so on.
+// Such a thread runs on until it lets the mutex go (its unlock is an svc: it parks on the way out). Unity's garbage
+// collector allocates while the world is stopped (its mark stack, through the game's malloc); with a thread paused inside
+// malloc both waited forever (seen leaving 1-1). On the Switch the game's threads share a core, so one is rarely caught
+// in there; here they really run at the same time. The thread touches nothing the collector scans before its unlock.
+// g_klock held.
+static bool holds_up_pauser(const KThread *t, const KThread *pauser, int depth) {
+    if (!pauser || depth > 8) return false;
+    for (const KThread *w = g_waitlist; w; w = w->wnext) {
+        if (w->wait_kind != WAIT_MUTEX) continue;
+        uint32_t v = __atomic_load_n((const uint32_t *)(uintptr_t)w->wait_addr, __ATOMIC_SEQ_CST);
+        if ((v & ~WAITERS_BIT) == t->handle && (w == pauser || holds_up_pauser(w, pauser, depth + 1))) return true;
+    }
+    return false;
+}
+// A thread starts waiting for a mutex: a paused one may hold it up (above). g_klock held.
+static void mutex_wait_begins(void) {
+    if (__atomic_load_n(&g_suspend_reqs, __ATOMIC_SEQ_CST)) kc_broadcast(&g_suspend_cond);
+}
+
 static void suspend_point(KThread *t) {
     if (!__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST)) return;
     klock_lock();
     t->parked = true;
     kc_broadcast(&g_suspend_cond);
-    while (__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST) && !g_rt_unwind) kc_wait(&g_suspend_cond);
+    while (__atomic_load_n(&t->suspend_req, __ATOMIC_SEQ_CST) && !g_rt_unwind && !holds_up_pauser(t, t->paused_by, 0))
+        kc_wait(&g_suspend_cond);
     t->parked = false;
     klock_unlock();
 }
 
 void rt_unwind_point(void) {
     if (__builtin_expect(g_rt_unwind, 0) && t_cur) longjmp(t_cur->unwind, 1);
-    if (__builtin_expect(__atomic_load_n(&g_suspend_reqs, __ATOMIC_RELAXED), 0) && t_cur) {
+    // (seq_cst, as rt_svc's in_svc = false before it: relaxed, ARM may read this first, miss the request of a thread that
+    // still saw in_svc set, and run on while it counts as stopped. A plain load on x86 either way.)
+    if (__builtin_expect(__atomic_load_n(&g_suspend_reqs, __ATOMIC_SEQ_CST), 0) && t_cur) {
         suspend_point(t_cur);
         if (g_rt_unwind) longjmp(t_cur->unwind, 1);
     }
@@ -377,6 +407,7 @@ static uint32_t set_thread_activity(KThread *t, uint64_t activity) {
     klock_lock();
     bool was = t->suspend_req;
     if (activity == 1 && !was) {
+        t->paused_by = t_cur;
         __atomic_store_n(&t->suspend_req, true, __ATOMIC_SEQ_CST);
         __atomic_add_fetch(&g_suspend_reqs, 1, __ATOMIC_SEQ_CST);
     } else if (activity == 0 && was) {
@@ -498,9 +529,11 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
 
 static void thread_start(KThread *t) {
 #ifdef _WIN32
+    // (started first: the new thread may run before this one goes on, and a thread not started counts as stopped - the
+    // garbage collector would scan memory while it runs)
+    __atomic_store_n(&t->started, true, __ATOMIC_SEQ_CST);
     t->host = guest_thread_create(thread_main, t, (unsigned)GUEST_HOST_STACK);
     if (!t->host) FATAL("Could not create a game thread.\n");
-    t->started = true;
 #else
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -704,6 +737,7 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) 
     t->wait_kind = WAIT_MUTEX;
     t->wait_addr = addr;
     t->wait_tag = tag;
+    mutex_wait_begins();
     uint32_t r = block_current(-1);
     kt(KT_LOCK_END, addr, 0, rdw(addr), 0, 0, r);
     klock_unlock();
@@ -769,6 +803,7 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
         } else {
             best->wait_kind = WAIT_MUTEX;
             best->wait_addr = m;
+            mutex_wait_begins();
         }
     }
     for (KThread *t = g_waitlist; t; t = t->wnext)
@@ -980,7 +1015,18 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     }
     case 0x02: case 0x03: x[0] = R_OK; break;  // SetMemoryPermission / SetMemoryAttribute
     case 0x04:  // MapMemory(dst, src, size): src is inaccessible while mapped, so copying is equivalent
+        // nn::os maps each thread's stack at a random address: it looks for a free one (QueryMemory), maps it, and tries
+        // another when the kernel refuses. Two threads made at once can both find the same place free, so a taken one
+        // must be refused, as Horizon does: mapped over, the new stack was copied onto a running thread's.
         pthread_mutex_lock(&mem_lock);
+        const Region *taken = region_in(x[0], x[2]);
+        if (taken) {
+            LOG("[kernel] MapMemory %llx size %llx refused: %llx size %llx is mapped there\n", x[0], x[2],
+                (unsigned long long)taken->addr, (unsigned long long)taken->size);
+            pthread_mutex_unlock(&mem_lock);
+            x[0] = R_INVALID_CURRENT_MEMORY;
+            break;
+        }
         window_mapped(x[0], x[2]);
         memcpy((void *)x[0], (void *)x[1], x[2]);
         region_add(x[0], x[2], 0xB, 3);
@@ -1006,7 +1052,12 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x08: {  // CreateThread(_, entry, arg, stack_top, prio, core)
         KThread *t = thread_new(x[1], x[2], x[3], (int)x[4], (int)(int32_t)x[5]);
         t->handle = kernel_new_handle(&t->obj);
-        LOG("[kernel] CreateThread entry=%llx stack=%llx prio=%d -> %x\n", x[1], x[3], (int)x[4], t->handle);
+        pthread_mutex_lock(&mem_lock);
+        const Region *st = region_in(x[3] - 16, 16);
+        uint64_t st_size = st ? st->size : 0;
+        pthread_mutex_unlock(&mem_lock);
+        LOG("[kernel] CreateThread entry=%llx stack=%llx (%llx) prio=%d -> %x\n", x[1], x[3], (unsigned long long)st_size,
+            (int)x[4], t->handle);
         x[0] = R_OK;
         x[1] = t->handle;
         break;
@@ -1161,7 +1212,11 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 0: v = 0xF; break;
         case 1: v = 0xFFFFFFFFFFFFFFFFull; break;
         case 2: v = ALIAS_BASE; break;
-        case 3: v = ALIAS_SIZE; break;
+        case 3: {
+            extern uint64_t backend_window_max(void);  // (what of the window the GPU can reach: nvn/metal.m)
+            v = backend_window_max();
+            break;
+        }
         case 4: v = SETHEAP_BASE; break;
         case 5: v = SETHEAP_SIZE; break;
         case 6: case 21: v = 0xCD500000ull; break;  // application memory (3.2 GB, as on hardware)

@@ -12,6 +12,8 @@ enum { ADD_UPDATE_IDLE, ADD_UPDATE_PICKING, ADD_UPDATE_COPYING, ADD_UPDATE_DONE,
 bool add_update_wanted(void);
 // The folder window, then (a folder picked) the check and the copy. Done: the update becomes the version to play.
 void add_update_pick(SDL_Window *win);
+// The same for the game files themselves (a first start with none, either release): copied into the data folder
+void add_game_pick(SDL_Window *win);
 int add_update_state(void);
 float add_update_progress(void);  // the copy, 0..1
 const char *add_update_error(void);  // ADD_UPDATE_FAILED: why (English)

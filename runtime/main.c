@@ -351,7 +351,7 @@ static const char *first_start_build(const char *root) {
     if (r < 0) {
         LOG("[main] first start: the game code couldn't be built: %s\n", why);
         char msg[700];
-        SDL_snprintf(msg, sizeof msg, "The game code couldn't be built:\n%s\n\nDetails are in unbarreled.log next to the program.", why);
+        SDL_snprintf(msg, sizeof msg, "The game code couldn't be built:\n%s\n\nDetails are in unbarreled.log in the data folder:\n%s", why, rt_data_root());
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Unbarreled", msg, NULL);
         exit(1);
     }
@@ -609,6 +609,18 @@ int main(int argc, char **argv) {
         return r;
     }
     root = game_dir_for_version(root);
+#if (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+    // Linux, macOS: the data folder is a hidden one, not next to the program, so the player picks the folder with their
+    // game files and it is copied there (runtime/ui/add_update.mm).
+    if (!game_version_of(root) && !skip_launcher && !getenv("LARECOMP_FORCE_LAUNCHER") && gamebuild_available() &&
+        !getenv("RECOMPLAUNCHER_DATA")) {
+        extern int launcher_first_start_build(const char *root, char *why, size_t why_size);
+        char why[512];
+        LOG("[main] first start: no game files yet, asking for them\n");
+        if (launcher_first_start_build(root, why, sizeof why) != 2) return 0;  // (closed)
+        root = game_dir_for_version(".");
+    }
+#endif
     if (!game_version_of(root) && !skip_launcher && !getenv("LARECOMP_FORCE_LAUNCHER") && gamebuild_available()) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Unbarreled", getenv("RECOMPLAUNCHER_DATA")
                                  ? "Set Unbarreled up in RecompLauncher first: choose your own Donkey Kong Country Returns HD "

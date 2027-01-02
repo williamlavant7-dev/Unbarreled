@@ -13,6 +13,7 @@
 #include "../hle.h"
 #include "../nvn/nvn.h"
 #include "../nvn/renderer.h"
+#include "../record.h"
 #include "../settings.h"
 #include "../input_bind.h"
 #include "../rumble.h"
@@ -497,6 +498,32 @@ static void use_pad2(SDL_JoystickID id) {
 }
 static bool is_pad2(SDL_JoystickID id) { return pad2 && id == SDL_GetGamepadID(pad2); }
 
+// What player 1 last played on, for Controller Selection's pictures (runtime/nvn/texpatch.c): a press of a bound key
+// makes it the keyboard; a button, or a stick pushed well past drift, on the game's controller makes it the controller.
+static _Atomic bool keyboard_last;
+static void note_keyboard(bool k) {
+    if (k != keyboard_last) LOG("[input] player 1 on the %s\n", k ? "keyboard" : "controller");
+    keyboard_last = k;
+}
+// The picture Controller Selection shows for a player (0 or 1): 0 the game's own (a Nintendo controller, or none we
+// know of), 1 Xbox 360, 2 Xbox (and the pads labelled like one), 3 PlayStation, 4 keyboard and mouse.
+// LARECOMP_PAD_PICTURES=<p1>,<p2> (tests): those numbers.
+int input_pad_picture(int player) {
+    const char *e = getenv("LARECOMP_PAD_PICTURES");
+    if (e) {
+        int a = 0, b = 0;
+        sscanf(e, "%d,%d", &a, &b);
+        return player ? b : a;
+    }
+    SDL_Gamepad *g = player ? pad2 : pad;
+    if (!player && (keyboard_last || !g)) return 4;
+    if (!g) return 0;
+    SDL_GamepadType t = SDL_GetGamepadType(g);
+    if (t == SDL_GAMEPAD_TYPE_XBOX360) return 1;
+    int f = input_family_of_type(t);
+    return f == 1 ? 2 : f == 2 ? 3 : 0;
+}
+
 // touch screens: the on-screen controls (runtime/ui/mobile/touch_controls.mm)
 #if PLAT_TOUCH
 bool touch_handle_event(const SDL_Event *e);
@@ -523,13 +550,15 @@ void input_handle_event(const SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
         if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F9 && !e->key.repeat) g_debug_frame_request = 1;
-        if (e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) {
-            extern void rec_toggle(void), rec_pause_toggle(void);  // (video recording: runtime/record.h)
+        if (REC_AVAILABLE && e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F12 && !e->key.repeat) {
             if (e->key.mod & SDL_KMOD_SHIFT) rec_pause_toggle();
             else rec_toggle();
         }
         if (e->type == SDL_EVENT_KEY_DOWN && (e->key.scancode == SDL_SCANCODE_F10 || e->key.scancode == SDL_SCANCODE_BACKSLASH) && !e->key.repeat) g_interp_ring_request = 1;
         if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
+        if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat)
+            for (int i = 0; i < BIND_KEY_COUNT; i++)
+                if (g_bind_key[i] == (int)e->key.scancode) { note_keyboard(true); break; }
         uint64_t before = key_buttons;
         recompute_keyboard();
         uint64_t now = key_buttons;
@@ -590,6 +619,7 @@ void input_handle_event(const SDL_Event *e) {
         if (e->gbutton.down && e->gbutton.which != TEST_DEVICE && !host_test) pad_used = true;
         if (pad && e->gbutton.which != TEST_DEVICE && e->gbutton.which != SDL_GetGamepadID(pad)) break;  // (another pad)
         if (e->gbutton.down && !host_test) touch_pad_used();  // (the touch controls hide)
+        if (e->gbutton.down) note_keyboard(false);
         if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
             uint64_t b = pad_bits(e->gbutton.button);
             note_press(e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
@@ -619,6 +649,7 @@ void input_handle_event(const SDL_Event *e) {
             )
             use_pad(e->gaxis.which, " (switched)");
         if (pad && e->gaxis.which != SDL_GetGamepadID(pad)) break;  // (another pad's stick: not the game's)
+        if (abs(e->gaxis.value) > 24000) note_keyboard(false);
         if ((e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) &&
             !host_test) {  // (the triggers as buttons: past half way)
             static bool trig[2];

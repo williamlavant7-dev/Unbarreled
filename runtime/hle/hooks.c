@@ -20,12 +20,18 @@
 
 #include "../cpu.h"
 #include "../hle.h"
+#include "../record.h"
 #include "../rt.h"
 
 void cheats_frame(Cpu *c);  // runtime/hle/cheats.c
 bool cheats_barrel_grab(Cpu *c, uint64_t player);
+void cheats_init(void);
+void load_ahead_init(void);
+void wide_picture_init(void);
 void hud_init(void);         // runtime/hle/hud.c
+int rt_frame_hz(void);       // runtime/hle/vi.c
 bool rt_dkcr_aspect_stale(float aspect);  // runtime/nvn/output_scale.c
+float rt_dkcr_aspect(float aspect);
 
 static Cpu *main_cpu;  // the game's main thread (dk3ds.Main.Update runs there)
 
@@ -189,9 +195,193 @@ static void root_motion_step(Cpu *c) {
 }
 
 // (runtime/main.c boot, after dispatch_init: the addresses are the running version's)
+// Controller Selection's Details page shows player 1's controller with our pictures (runtime/nvn/texpatch.c); its title
+// names the Switch controller the game thinks it is. The game sets it from its texts by key, through
+// LocalizationTarget's vtable (dispatch.c hle_override catches that); for ours it's then set again as plain text. The game
+// has no texts for them, so our strings are built here as the game's own (System.String: its class from the text the game
+// just set, the length, UTF-16), outside its heap (the collector leaves what isn't its own alone).
+enum { KEY_PRO_CONTROLLER_TITLE = 1187736880 };  // ("Nintendo Switch Pro Controller", both versions)
+typedef struct { uint64_t klass, monitor; int32_t len; uint16_t c[40]; } GuestString;
+static void loc_set_key(Cpu *c) {
+    uint64_t self = c->x[0];
+    uint32_t key = (uint32_t)c->x[1];
+    GuestFn orig = dispatch_lookup(GA(LOC_SET_KEY));
+    if (!orig) FATAL("no function at LocalizationTarget.SetLocalizationKey\n");
+    orig(c);
+    if (key != KEY_PRO_CONTROLLER_TITLE || !self) return;
+    extern int input_pad_picture(int player);  // runtime/hle/input.c
+    static const char *const names[] = {"Xbox 360 Controller", "Xbox Controller", "DualSense Wireless Controller"};
+    int pic = input_pad_picture(0);
+    if (pic < 1 || pic > 3) return;
+    // m_textsToLocalize (a List<TMP_Text>): its first text's m_text, the string just set
+    uint64_t list = *(volatile uint64_t *)(uintptr_t)(self + 0x20);
+    uint64_t items = list && *(volatile int32_t *)(uintptr_t)(list + 0x18) > 0 ? *(volatile uint64_t *)(uintptr_t)(list + 0x10) : 0;
+    uint64_t text = items ? *(volatile uint64_t *)(uintptr_t)(items + 0x20) : 0;
+    uint64_t str = text ? *(volatile uint64_t *)(uintptr_t)(text + 0xd8) : 0;
+    if (!str) return;
+    static GuestString ours[3];
+    GuestString *g = &ours[pic - 1];
+    g->klass = *(volatile uint64_t *)(uintptr_t)str, g->monitor = 0;
+    const char *n = names[pic - 1];
+    for (g->len = 0; n[g->len]; g->len++) g->c[g->len] = (uint16_t)n[g->len];
+    g->c[g->len] = 0;
+    uint64_t x[32], sp = c->sp, nzcv = c->nzcv;
+    __uint128_t v[32];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    c->x[0] = self, c->x[1] = (uint64_t)(uintptr_t)g;
+    guest_call(c, GA(LOC_SET_PLAIN_TEXT));
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+    c->sp = sp;
+    c->nzcv = nzcv;
+}
+
+// A recording's file has one frame per game frame, however long the PC took to draw it (runtime/record.h). The world
+// moves a fixed step a frame, but what goes by Unity's clock took each frame's real time: recorded in 8K at 24 fps, the
+// loading screen's running Kongs went 2.5 times too fast in the video. While a recording runs, each frame is one video
+// frame long for Unity too: its scaled time by its own setting for this (captureDeltaTime; 0: real time), and its
+// unscaled time, which that leaves real and which the Kongs' animators, cannons' cooldowns and the panels go by, by
+// moving the origin it's counted from on by what the frame took beyond that (it goes on from there afterwards).
+// The engine's update takes the TimeManager and the time now, in seconds; the animators take their step right after it.
+static void clock_update(Cpu *c) {
+    static bool on;
+    bool want = rec_running() && !rec_paused();
+    GuestFn update = dispatch_lookup(GA(TIME_UPDATE));
+    if (!update) FATAL("no function at the TimeManager's update\n");
+    if (want != on) {
+        uint64_t x[32], sp = c->sp, nzcv = c->nzcv;
+        __uint128_t v[32];
+        memcpy(x, c->x, sizeof x);
+        memcpy(v, c->v, sizeof v);
+        float dt = want ? 1.0f / (float)rt_frame_hz() : 0.0f;
+        c->v[0] = 0;
+        memcpy(&c->v[0], &dt, sizeof dt);
+        guest_call(c, GA(TIME_SET_CAPTURE_DELTA));
+        memcpy(c->x, x, sizeof x);
+        memcpy(c->v, v, sizeof v);
+        c->sp = sp;
+        c->nzcv = nzcv;
+        on = want;
+        LOG("[rec] the game's clock goes by %s\n", on ? "the frames recorded" : "real time");
+    }
+    if (on) {
+        uint8_t *origin = (uint8_t *)(uintptr_t)(c->x[0] + GA(TIME_ORIGIN)), *time = (uint8_t *)(uintptr_t)(c->x[0] + GA(TIME_UNSCALED));
+        double now, step = 1.0 / rt_frame_hz();
+        memcpy(&now, &c->v[0], sizeof now);
+        if (GA(TIME_RATIONAL)) {
+            uint32_t tick[2];  // denominator, numerator (1/141120000 s, the same in both)
+            int64_t t, o;
+            memcpy(&t, time, sizeof t);
+            memcpy(tick, time + 8, sizeof tick);
+            if (tick[1]) {
+                o = (int64_t)((now - step) * tick[0] / tick[1]) - t;
+                memcpy(origin, &o, sizeof o);
+            }
+        } else {
+            double t, o;
+            memcpy(&t, time, sizeof t);
+            o = now - step - t;
+            memcpy(origin, &o, sizeof o);
+        }
+    }
+    update(c);
+}
+
 void hooks_init(void) {
+    hle_override(GA(LOC_SET_KEY), loc_set_key, "LocalizationTarget.SetLocalizationKey");
     hle_override(GA(CLOUD_LATE_UPDATE), cloud_late_update, "UnityCloudTransitionAdapter.LateUpdate");
+    hle_override(GA(TIME_UPDATE), clock_update, "TimeManager.Update");
+    cheats_init();
+    load_ahead_init();
+    wide_picture_init();
     hud_init();
+}
+
+// The DK tie's wipe on a picture wider than 16:9: its clip swings it between two places just past the sides of a 16:9
+// picture, and the game covers the picture up to where the tie is. A wider picture shows those places: the tie stood
+// in it while a level loaded, with nothing past it. Its path is spread from the camera's middle by as much as the
+// picture is wider (its model moved, not the animated bone), so it starts and ends past the sides again.
+enum { TIE_CAMERA = 0x30, TIE_BONE = 0x38, TIE_ANIMANCER = 0x40 };  // UnityCDKTieWipeAdapter (both versions)
+
+static uint64_t tie_call(Cpu *c, uint64_t fn, uint64_t self) {
+    c->x[0] = self, c->x[1] = 0;
+    guest_call(c, fn);
+    return c->x[0];
+}
+
+static void tie_place(Cpu *c, uint64_t transform, float p[3]) {
+    tie_call(c, GA(TRANSFORM_GET_POSITION), transform);
+    for (int i = 0; i < 3; i++) memcpy(&p[i], &c->v[i], 4);
+}
+
+static void tie_wipe_spread(Cpu *c, uint64_t adapter) {
+    static uint64_t model;       // the tie's model, how far it was moved and where that put it
+    static float moved, x_then;  // (another model, or one put back since: not moved)
+    float wider = rt_dkcr_aspect(16.0f / 9.0f) / (16.0f / 9.0f), at[3], bone[3], cam[3];
+    uint64_t m = tie_call(c, GA(COMPONENT_GET_TRANSFORM), *(uint64_t *)(uintptr_t)(adapter + TIE_ANIMANCER));
+    uint64_t cm = tie_call(c, GA(COMPONENT_GET_TRANSFORM), *(uint64_t *)(uintptr_t)(adapter + TIE_CAMERA));
+    if (!m || !cm) return;
+    tie_place(c, m, at);
+    if (m != model || at[0] != x_then) moved = 0;
+    if (wider <= 1.001f && !moved) return;
+    tie_place(c, *(uint64_t *)(uintptr_t)(adapter + TIE_BONE), bone);
+    tie_place(c, cm, cam);
+    float move = (wider - 1) * (bone[0] - moved - cam[0]);
+    at[0] += move - moved;
+    for (int i = 0; i < 3; i++) {
+        c->v[i] = 0;
+        memcpy(&c->v[i], &at[i], 4);
+    }
+    tie_call(c, GA(TRANSFORM_SET_POSITION), m);
+    tie_place(c, m, at);
+    model = m, moved = move, x_then = at[0];
+}
+
+// (UpdateTransition reads the tie's place next, all its registers as they were)
+static void tie_wipe_place(Cpu *c) {
+    uint64_t x[32], sp = c->sp, nzcv = c->nzcv;
+    __uint128_t v[32];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    tie_wipe_spread(c, x[19]);
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+    c->sp = sp;
+    c->nzcv = nzcv;
+}
+
+// The DK tie that wipes to and from the loading screen: UpdateTransition sets its animation's time each frame, from 0
+// the frame after it started, but on the frame it starts Unity's own update moves it by that frame's deltaTime. After
+// a long frame (a level just loaded) the tie was drawn far into the picture for one frame, then came in from the edge.
+// It starts that much before its first frame instead. On a wide picture it is posed at its start here already, for its
+// place (tie_wipe_spread): the last wipe may have left it at the other side.
+static void tie_wipe_start(Cpu *c) {
+    uint64_t x[32], sp = c->sp, nzcv = c->nzcv, state = c->x[0];
+    if (!state) return;
+    __uint128_t v[32];
+    memcpy(x, c->x, sizeof x);
+    memcpy(v, c->v, sizeof v);
+    if (rt_dkcr_aspect(16.0f / 9.0f) > 16.0f / 9.0f + 0.002f) {
+        c->v[0] = 0;
+        c->x[0] = state, c->x[1] = 0;
+        guest_call(c, GA(ANIMANCER_SET_TIME));
+        tie_call(c, GA(ANIMANCER_EVALUATE), *(uint64_t *)(uintptr_t)(x[19] + TIE_ANIMANCER));
+    }
+    tie_wipe_spread(c, x[19]);
+    c->x[0] = 0;  // (its MethodInfo)
+    guest_call(c, GA(TIME_DELTA));
+    float dt;
+    memcpy(&dt, &c->v[0], 4);
+    double t = -(double)dt;
+    c->v[0] = 0;
+    memcpy(&c->v[0], &t, 8);
+    c->x[0] = state, c->x[1] = 0;
+    guest_call(c, GA(ANIMANCER_SET_TIME));
+    memcpy(c->x, x, sizeof x);
+    memcpy(c->v, v, sizeof v);
+    c->sp = sp;
+    c->nzcv = nzcv;
 }
 
 int rt_hook(Cpu *c, uint64_t site) {
@@ -211,6 +401,19 @@ int rt_hook(Cpu *c, uint64_t site) {
     if (site == GA(BARREL_GRAB_SITE)) return cheats_barrel_grab(c, c->x[1]);  // (1: the grab is skipped)
     if (site == GA(CAMERA_PROJECTION_SITE)) {  // Camera::GetProjectionMatrix
         camera_aspect(c);
+        return 0;
+    }
+    if (site == GA(TIE_WIPE_START_SITE)) {
+        tie_wipe_start(c);
+        return 0;
+    }
+    if (site == GA(CREATURE_APPEAR_SITE)) {
+        extern void wide_creature_appear(Cpu *c);
+        wide_creature_appear(c);
+        return 0;
+    }
+    if (site == GA(TIE_WIPE_PLACE_SITE)) {
+        tie_wipe_place(c);
         return 0;
     }
     if (site == GA(START_SOUND_SITE)) {  // the sound a level starts with, just started

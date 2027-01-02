@@ -41,6 +41,7 @@ window at that frame to `build/window.png` and exits.
 | `LARECOMP_BIND_TEST` | `frame:pad\|key:<input>:<host>,...` | Start a rebind capture of `<input>` (a `bind_*` name such as `a`, `zl`) at that frame and press `<host>` 90 frames later (`esc` cancels, `wait` times out). `frame:reset:pad\|key` resets to defaults. |
 | `LARECOMP_KBD_AUTO` | text | Answer the game's keyboard dialog (name entry) with this text at once. |
 | `LARECOMP_PAD_TYPE` | `xbox`, `playstation` (or `ps`), other = Nintendo | Pretend the controller is of this family (button labels and confirm/back layout). |
+| `LARECOMP_PAD_PICTURES` | `<p1>,<p2>` | Controller Selection's picture for each player (and player 1's on its Details page): 0 the game's own, 1 Xbox 360, 2 Xbox, 3 PlayStation, 4 keyboard and mouse (runtime/hle/input.c `input_pad_picture`). |
 | `LARECOMP_REC_AT` | `start,stop` | Video recording (runtime/hle/record.c) started and stopped at those game frames, as F12 does. |
 | `LARECOMP_REC_PAUSE_AT` | `pause,resume` | The recording paused and resumed at those game frames, as Shift+F12 does. |
 | `LARECOMP_REC_SPLIT` | frames | The recording starts a new file every so many frames, as Split every does. |
@@ -116,7 +117,8 @@ Comma-separated entries, each starting with a frame:
 | `LARECOMP_MENU_ROW` | row | Draw the menu page's nth row (from 0) as selected (screenshots of the selection's look). |
 | `LARECOMP_MENU_PRESS` | `label,label,...` | Press those menu rows (their English labels) in turn, each once it's drawn, a second apart. A new process the game starts doesn't press them again. |
 | `LARECOMP_PROMPTS_UNTIL` | frame | `LARECOMP_PROMPTS` only until that frame, then the setting (tests a live change). |
-| `LARECOMP_CHEATS` | `invincible`, `lives`, `coins`, `items`, `crashguard`, `diddy`, `rambi`, `extras`, `levels`, `mirror`, `orbs`, `speed<percent>`, comma-separated | Turn those cheats on for this run (not saved); `mirror` gives the Mirror Mode award and `orbs` the 8 Rare Orbs once a save is loaded. |
+| `LARECOMP_TEX_DUMP` | `1` or a size | Save each new texture up to 512x512 (or up to that size) once, as `build/texdump/<w>x<h>_<format>_<hash>.png`; the hash is the one `runtime/nvn/texpatch.c` matches on. |
+| `LARECOMP_CHEATS` | `invincible`, `lives`, `coins`, `items`, `crashguard`, `diddy`, `rambi`, `super`, `extras`, `levels`, `mirror`, `orbs`, `speed<percent>`, comma-separated | Turn those cheats on for this run (not saved); `mirror` gives the Mirror Mode award and `orbs` the 8 Rare Orbs once a save is loaded. |
 | `LARECOMP_CHEATS_LOG` | 1 | Log the player's item counts and their most whenever they change, as `item:count/most` by `NPlayerState.EItemType` (1 banana coins, 11 lives, 18-28 Cranky's items, 29-36 the Rare Orbs, 54 the Mirror Mode award). |
 | `LARECOMP_TEXPATCH_ANY` | 1 | Redraw the game's button sheets even when their data hash isn't one we know (a new game release: the log prints each candidate's hash for `runtime/nvn/texpatch.c`). |
 | `LARECOMP_MENU_AT` | frame | Open the overlay menu at that frame. |
@@ -151,6 +153,8 @@ All of these write to the log (`unbarreled.log` in the Unbarreled folder, or the
 | `LARECOMP_DEBUG_DRAWS` | pass number | With `LARECOMP_DEBUG_FRAME` (Vulkan): save the render target after each draw of that pass (`build/draw_NNN.png`), and each pass's target as it starts (`pass_NNN_begin.png`). The debug frame's draw log also lists vertex attribute formats, index / vertex buffer addresses and (with `LARECOMP_DEBUG_DATA`) vertex constant buffers. |
 | `LARECOMP_DBG_FS` | `<fs code addr hex>:<pc hex>:<reg>` | That fragment shader outputs the register's value after that instruction as grey (`+1000` / `+2000`: its low / high f16; pc `ffffffff`: white). Vulkan needs `LARECOMP_VK_NO_SPIRV_CACHE=1` too. |
 | `LARECOMP_LOG_FSHASH` | 1 | In the debug frame: log each fragment shader's hash (for `LARECOMP_SKIP_FSHASH`). |
+| `LARECOMP_SHADER_ALL` | 0 / 1 | Settings > Prepare all shaders, for a test run. A run closed early goes on from there at the next start. |
+| `LARECOMP_STATUS_SHOT` | file path | Save the "Preparing shaders" window there, about 2 seconds in. |
 | `LARECOMP_SKIP_FSHASH` | `hash,hash,...` (hex) | Drop draws that use these fragment shaders, to find which draw makes what. |
 | `LARECOMP_DUMP_SHADERS` | 1 | Write each program's game shader code to `build/shaders/` (Metal). |
 | `LARECOMP_SAVE_MSL` | 1 | Write translated shaders to `build/msl/` (Metal) or `build/glsl/` (Vulkan), with the source pc as comments. |
@@ -163,11 +167,11 @@ These work on both Metal and Vulkan unless noted.
 | Variable | Values | What it does |
 |---|---|---|
 | `LARECOMP_RENDER_THREAD` | 0 | Translate and submit the game's command lists on the game's GPU thread instead of a separate render thread. |
-| `LARECOMP_GPU_OVERLAP` | 0 / 1 | Let the CPU run a frame ahead of the GPU (on by default where supported). |
+| `LARECOMP_GPU_OVERLAP` | 0 / 1 | Let the CPU run a frame ahead of the GPU (Vulkan: on by default where supported; Metal: off, the game reuses its vertex memory at once). |
 | `LARECOMP_OVERLAP_WATCH` | 0 | Turn off the page-write tracking that GPU overlap uses to catch the game rewriting memory the GPU still reads. |
 | `LARECOMP_CHUNK_PASSES` | number | Submit a command buffer every N render passes (default 8; 0 = one per frame). |
 | `LARECOMP_SYNC_SHADERS` | 1 | Compile shaders on first use and wait for them, instead of in the background (repeatable tests). |
-| `LARECOMP_SHADER_PREP` | 0 / 1 | 1: run the shader preparation at boot, before the game's first frame. 0: don't run it. Unset: before the first frame on a first start (no `cache/shader_prep.tag` for this list, build, GPU and driver), else in the background while the game boots. |
+| `LARECOMP_SHADER_PREP` | 0 / 1 | 1: run the shader preparation at boot, before the game's first frame. 0: don't run it. Unset: before the first frame on a first start (no `cache/shader_prep_<version>.tag` for this list, build, GPU and driver), else in the background while the game boots. |
 | `LARECOMP_STATUS_SHOT` | file.png | Save the "Preparing shaders" screen of a first start (about 2 s in) to this file. |
 | `LARECOMP_INTEGRATED` | 0 / 1 | Treat the GPU as dedicated (0) or integrated (1) when picking default video settings. |
 | `LARECOMP_DYN_TEST` | number | Pin Dynamic resolution at this render height (units of 1080 lines). |
@@ -188,7 +192,9 @@ These work on both Metal and Vulkan unless noted.
 |---|---|---|
 | `LARECOMP_METAL_ARCHIVE` | 0 / 1 | Use a Metal binary archive for pipelines (off by default; off removes the archive). |
 | `LARECOMP_SHADER_SALT` | text | Tag shader sources so Metal's disk cache misses, to measure cold compiles. |
-| `LARECOMP_DISPLAY_SYNC` | 0 | Turn the layer's display sync off. |
+| `LARECOMP_DISPLAY_SYNC` | 0 / 1 | The layer's display sync off / on, whatever the VSync setting. |
+| `LARECOMP_WINDOW_MAX_MB` | MB | (Mac) As if the largest Metal buffer were this small (12288 on an M3 with 24 GB; less on smaller Macs), for trying how the game memory window is shared with the GPU. |
+| `LARECOMP_WINDOW_PARTS` | `1` / `0` | (Mac) The game memory window in 16 MB parts, wrapped as draws reach them (the default where one buffer can't span its 16 GB), or as one buffer: the game then gets only as many addresses as that spans, and with 4096 MB it crashes on the way to the world map. |
 | `LARECOMP_PRESENT_DEADLINE` | 0 | Present without the one-frame deadline. |
 | `LARECOMP_MTL_COUNTER` | `cpu` | Give the game's GPU timing counters the host clock only. |
 | `LARECOMP_SYNC_SUBMIT` | 1 | Wait for the GPU after each command list submit (old behaviour). |

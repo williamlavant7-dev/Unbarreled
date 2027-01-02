@@ -46,6 +46,8 @@ typedef struct {
     uint8_t topo;            // primitive class: 0 points, 1 lines, 2 triangles
     uint8_t poly_fill;       // filled polygons (0: lines)
     uint32_t local[3];       // compute: local size
+    uint32_t group;          // not 0: built into the store on disk, with others of this number, and let go (Settings >
+                             // Prepare all shaders)
 } ShaderRec;
 
 // The record's text form (one line, no newline) and back
@@ -58,9 +60,9 @@ struct NvnShaderStage;
 uint64_t shader_stage_hash(const struct NvnShaderStage *s);  // its code up to the end of its constants; 0: unknown
 uint8_t shader_topo_class(uint32_t mode);                     // NVN draw mode -> ShaderRec.topo
 
-// Stale-program detector. The in-process program and compute lookups are keyed by guest code address (Vulkan: and the
+// Stale-program detector. The in-process program and compute lookups are keyed by guest code address and the
 // code's hash taken at nvnProgramSetShaders, NvnShaderStage.hash - shaders the game loads at an address it used before
-// get programs of their own; Metal: the address alone). Code rewritten in place without a new nvnProgramSetShaders
+// get programs of their own. Code rewritten in place without a new nvnProgramSetShaders
 // still hits the old program: each program keeps a fingerprint of the code it was built from (its full hash, taken
 // once, plus its length and a few sampled words); every bind compares only the length and the sampled words. A
 // mismatch logs "[shader] stale program: ..." (16 lines at most) and stops checking that fingerprint. Detection only:
@@ -126,9 +128,19 @@ void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cac
 // A later start's preparation is running beside the game (shader_prep_boot), from indexing the game files to its last
 // build: the Vulkan backend's draws wait longer for their builds then (vulkan/exec.c build_wait)
 bool shader_prep_in_background(void);
+// A first start's preparation is running before the game's first frame (the hang watchdog waits: rqueue.c)
+bool shader_prep_before_first(void);
 void renderer_cache_tag(char *out, size_t n);  // its shader caches' tag (shader_cache_tag), once the GPU device is made
 // A window frame of black and the overlay only (menu_status): the game's thread, before the game's first present
 void renderer_status_frame(void);
+// Blending set per draw, not baked into each pipeline (Vulkan: vk.h dynb)
+bool renderer_dynamic_blend(void);
+bool shader_prep_all(void);  // Settings > Prepare all shaders (or LARECOMP_SHADER_ALL)
+// Programs can be built into a store on disk (ShaderRec.group; Vulkan: progstore.c)
+bool renderer_program_store(void);
+// The store has every program of a game version (shader_prep.c version_id), kept in the store: gone when it is emptied
+bool renderer_programs_whole(uint64_t version);
+void renderer_programs_set_whole(uint64_t version);
 
 // Prepares every record of the shipped list (LARECOMP_SHADER_LIST=<file>: that list instead) from the game files in
 // romfs (the extracted romfs folder), then the player's own list (shader_seen_*). progress(done, total) is called now
@@ -138,8 +150,8 @@ void renderer_status_frame(void);
 // when it couldn't start (no list, no GPU device).
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
 // At game start (runtime/nvn/objects.c, the GPU device made), when no preparation ran in this process (the start
-// screen runs it for LAS; DKCR's files start the game without it): on a first start - no cache/shader_prep.tag for
-// this shipped list, build, GPU and driver - before the game's first frame, the window showing the progress
+// screen runs it for LAS; DKCR's files start the game without it): on a first start - no cache/shader_prep_<version>.tag
+// for this shipped list, build, GPU and driver, or programs still to build with Prepare all shaders - before the game's first frame, the window showing the progress
 // (renderer_status_frame), so no draw of the first session waits on a build; on later starts in the background while
 // the game boots, where builds the game asks for go first (vulkan/exec.c). LARECOMP_SHADER_PREP=1 (tests): always
 // before the first frame; =0: none.

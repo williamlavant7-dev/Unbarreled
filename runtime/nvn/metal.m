@@ -25,7 +25,6 @@
 #include "nvn.h"
 #include "rqueue.h"
 #include "../game_addresses.h"
-#include "../rando.h"
 #include "renderer.h"
 #include "pace.h"
 #include "texpatch.h"
@@ -33,6 +32,7 @@
 #include "tex_hash.h"
 #include "screen_filter.h"
 #include "interp.h"
+#include "../record.h"
 
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
@@ -41,7 +41,7 @@ static SDL_Window *window;
 static atomic_bool ui_ready;
 static id<MTLRenderPipelineState> present_pipe;
 static id<MTLSamplerState> present_sampler;
-id<MTLBuffer> g_guest_buffer;  // wraps the guest heap so GPU addresses map to buffer offsets
+id<MTLBuffer> g_guest_buffer;  // wraps the guest heap so GPU addresses map to buffer offsets (nil: in parts, backend_guest_range)
 uint64_t g_guest_buffer_base;
 
 // ================================================================== formats
@@ -868,6 +868,124 @@ static const char *present_src =
     SCREEN_FILTER_SRC("float3")  // (the screen filter: screen_filter.h)
     "  return float4(c, 1.0); }\n";
 
+// The guest window reaches the GPU as one Metal buffer where a device takes one that big, else in parts. DKCR's window is
+// 16 GB of addresses (rt.h HEAP_MAX) and the largest buffer is smaller on most Macs (maxBufferLength: 12 GB on an M3 with
+// 24 GB of memory). The game was first told of only as much of the window as one buffer spans, but it spreads its
+// mappings thin: with 4 GB it ran out of addresses with 2.1 GB mapped, got no texture and crashed on the way to the
+// world map. One buffer also counts whole against the memory the GPU may use (16 GB on that M3), so two copies of the
+// game at once ran at 0.7 fps, with Metal swapping them every frame.
+// Parts: PART_SIZE each, wrapped when a draw or dispatch first reaches them and let go once none has for PART_IDLE frames
+// (each level's memory is mapped at new addresses: kept, they added up to 2.9 GB by the first level). The shaders find a part by
+// its GPU address in a table (maxwell_gmem_part_shift, maxwell/shader.h).
+// LARECOMP_WINDOW_PARTS=1 / 0 (tests) overrides the choice; LARECOMP_WINDOW_MAX_MB: as if the largest buffer were smaller.
+#define PART_SHIFT 24
+#define PART_IDLE 300  // frames
+#define PART_SIZE (1ull << PART_SHIFT)
+#define PART_N (int)((HEAP_MAX + PART_SIZE - 1) >> PART_SHIFT)
+static uint64_t window_size;
+static bool window_parts;
+static void window_decide(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        uint64_t max = MTLCreateSystemDefaultDevice().maxBufferLength & ~((16ull << 20) - 1);  // (whole 16 MB blocks: kernel.c)
+        uint64_t mb = getenv("LARECOMP_WINDOW_MAX_MB") ? strtoull(getenv("LARECOMP_WINDOW_MAX_MB"), NULL, 10) & ~15ull : 0;
+        if (mb && mb << 20 < max) max = mb << 20;
+        const char *e = getenv("LARECOMP_WINDOW_PARTS");
+        window_parts = e ? atoi(e) != 0 : max && max < HEAP_MAX;
+        if (@available(macOS 13.0, iOS 16.0, *)) {} else window_parts = false;  // (MTLBuffer.gpuAddress)
+        window_size = window_parts || !max || max >= HEAP_MAX ? HEAP_MAX : max;
+        LOG("[metal] game memory window: %llu MB, %s (largest buffer %llu MB)\n", window_size >> 20,
+            window_parts ? "in parts" : "one buffer", max >> 20);
+    });
+}
+uint64_t backend_window_max(void) { window_decide(); return window_size; }
+uint32_t backend_window_part_shift(void) { window_decide(); return window_parts ? PART_SHIFT : 0; }
+
+static id<MTLBuffer> part_buf[HEAP_MAX >> PART_SHIFT];   // (render thread, as all below)
+static id<MTLBuffer> part_pair[HEAP_MAX >> PART_SHIFT];  // parts k and k + 1 in one, for a range across their border
+static id<MTLBuffer> part_table;  // each part's GPU address, 0: not wrapped. (A new one per change: the GPU may be reading the last)
+static __unsafe_unretained id<MTLResource> part_list[HEAP_MAX >> PART_SHIFT];
+static int part_n;
+static uint64_t part_used[HEAP_MAX >> PART_SHIFT], part_frame;  // (the last frame that reached it)
+static id<MTLBuffer> part_wrap(uint64_t off, uint64_t size) {
+    if (off + size > HEAP_MAX) size = HEAP_MAX - off;
+    id<MTLBuffer> b = [dev newBufferWithBytesNoCopy:(void *)(uintptr_t)(HEAP_BASE + off) length:size
+                                            options:MTLResourceStorageModeShared deallocator:nil];
+    if (!b) { static int n; if (n++ < 8) LOG("[metal] game memory at +%llu MB: no buffer for it\n", off >> 20); }
+    return b;
+}
+// The parts under [addr, addr + size) wrapped.
+void backend_parts_touch(uint64_t addr, uint64_t size) {
+    if (addr < HEAP_BASE || addr - HEAP_BASE >= HEAP_MAX) return;
+    int k = (int)((addr - HEAP_BASE) >> PART_SHIFT), last = (int)((addr - HEAP_BASE + (size ? size - 1 : 0)) >> PART_SHIFT);
+    for (; k <= last && k < PART_N; k++) {
+        part_used[k] = part_frame;
+        if (part_buf[k] || !(part_buf[k] = part_wrap((uint64_t)k << PART_SHIFT, PART_SIZE))) continue;
+        part_list[part_n++] = part_buf[k];
+        part_table = nil;
+    }
+}
+// The buffer (and the offset in it) that holds [addr, addr + size), which lies inside the window.
+id<MTLBuffer> backend_guest_range(uint64_t addr, uint64_t size, uint64_t *off) {
+    uint64_t o = addr - HEAP_BASE;
+    if (!backend_window_part_shift()) { *off = o; return g_guest_buffer; }
+    backend_parts_touch(addr, size);
+    int k = (int)(o >> PART_SHIFT), last = (int)((o + (size ? size - 1 : 0)) >> PART_SHIFT);
+    *off = o & (PART_SIZE - 1);
+    if (k == last) return part_buf[k];
+    if (last > k + 1) return part_wrap((uint64_t)k << PART_SHIFT, (uint64_t)(last - k + 1) << PART_SHIFT);
+    if (!part_pair[k]) part_pair[k] = part_wrap((uint64_t)k << PART_SHIFT, 2 * PART_SIZE);
+    return part_pair[k];
+}
+// What a shader that reads game memory by address gets bound: the window, or the parts' table.
+id<MTLBuffer> backend_guest_table(void) {
+    if (!backend_window_part_shift()) return g_guest_buffer;
+    if (!part_table) {
+        part_table = [dev newBufferWithLength:(NSUInteger)PART_N * 8 options:MTLResourceStorageModeShared];
+        uint64_t *t = part_table.contents;
+        if (@available(macOS 13.0, iOS 16.0, *))
+            for (int k = 0; k < PART_N; k++) t[k] = part_buf[k] ? part_buf[k].gpuAddress : 0;
+    }
+    return part_table;
+}
+// Every part wrapped so far, for the encoder's useResources (the GPU reaches them through the table only).
+int backend_parts(__unsafe_unretained id<MTLResource> **list) { *list = part_list; return part_n; }
+// Once a frame, its work all submitted. What goes is kept until an empty command buffer behind that work is done.
+static void parts_tick(void) {
+    if (!backend_window_part_shift()) return;
+    static int peak;
+    if (part_n > peak + 15) { peak = part_n; LOG("[metal] game memory parts: %d in use, %llu MB\n", part_n, (uint64_t)part_n << (PART_SHIFT - 20)); }
+    if (++part_frame % 60) return;
+    NSMutableArray *gone = nil;
+    int n = 0;
+    for (int k = 0; k < PART_N; k++) {
+        if (!part_buf[k]) continue;
+        if (part_frame - part_used[k] <= PART_IDLE) { part_list[n++] = part_buf[k]; continue; }
+        if (!gone) gone = [NSMutableArray new];
+        [gone addObject:part_buf[k]];
+        if (part_pair[k]) [gone addObject:part_pair[k]];
+        part_buf[k] = part_pair[k] = nil;
+    }
+    if (!gone) return;
+    part_n = n;
+    part_table = nil;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { (void)done; [gone removeAllObjects]; }];
+    [cb commit];
+}
+static void window_wrap(void) {
+    if (backend_window_part_shift()) return;
+    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:backend_window_max()
+                                           options:MTLResourceStorageModeShared deallocator:nil];
+    if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer (max %llu)\n", (uint64_t)dev.maxBufferLength);
+}
+static void window_unwrap(void) {
+    g_guest_buffer = nil;
+    for (int k = 0; k < PART_N; k++) part_buf[k] = part_pair[k] = nil;
+    part_table = nil;
+    part_n = 0;
+}
+
 void backend_init(void) {
     while (!atomic_load(&ui_ready)) usleep(1000);
     queue = [dev newCommandQueue];
@@ -884,9 +1002,7 @@ void backend_init(void) {
     present_sampler = [dev newSamplerStateWithDescriptor:sd];
     // Wrap the guest heap: memory pools live there, and GPU addresses are guest addresses.
     g_guest_buffer_base = HEAP_BASE;
-    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:HEAP_MAX
-                                           options:MTLResourceStorageModeShared deallocator:nil];
-    if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer (max %llu)\n", (uint64_t)dev.maxBufferLength);
+    window_wrap();
     renderer_init(dev);
     if (getenv("LARECOMP_ASPECT_TEST") && g_ga) {  // (g_ga: a game version selected - not on the start screen)  // experiment: widen the game's 16:9 aspect constant
         float *k = (float *)(uintptr_t)GA(ASPECT_LITERAL);
@@ -894,7 +1010,7 @@ void backend_init(void) {
         LOG("[aspect] constant %f -> %f\n", *k, (float)atof(getenv("LARECOMP_ASPECT_TEST")));
         *k = (float)atof(getenv("LARECOMP_ASPECT_TEST"));
     }
-    LOG("[metal] %s, heap buffer %llu MB\n", dev.name.UTF8String, (uint64_t)HEAP_MAX >> 20);
+    LOG("[metal] %s, heap window %llu MB\n", dev.name.UTF8String, backend_window_max() >> 20);
 }
 
 id<MTLCommandQueue> renderer_queue(void) { return queue; }
@@ -916,15 +1032,13 @@ void backend_reset(void) {
     while (g_reg_n > 0) backend_texture_destroyed(g_reg[g_reg_n - 1]);
     renderer_reset();
     g_last_presented = NULL;
-    g_guest_buffer = nil;
+    window_unwrap();
     LOG("[metal] reboot: %d textures released (%d left alive, %.0f MB)\n", n, g_tex_live, g_tex_live_bytes / 1048576.0);
 }
 
 void backend_guest_memory_reset(void) {
     if (!queue) return;
-    g_guest_buffer = [dev newBufferWithBytesNoCopy:(void *)HEAP_BASE length:HEAP_MAX
-                                           options:MTLResourceStorageModeShared deallocator:nil];
-    if (!g_guest_buffer) FATAL("cannot wrap guest heap in a Metal buffer\n");
+    window_wrap();
 }
 
 // The window goes black while the game is down (instead of holding its last frame).
@@ -1378,10 +1492,6 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
     }];
     if (update) {
         // Next frame's render resolution follows the window: the 1920x1080 image scaled to fit.
-        extern void widescreen_frame_end(uint64_t frame);
-        widescreen_frame_end(frame);
-        extern void widescreen_set_factor(float f);
-        extern bool widescreen_allowed(void);
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Resolution")
         // GPU busy time since the last frame (renderer.m renderer_gpu_busy: the union of the command buffers' spans): the
         // game's command buffers and the window image's (LARECOMP_DYNRES_COUNT_PRESENT=0: the game's only, as before).
@@ -1398,13 +1508,12 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
         if (gpu_prev) output_scale_note_sum((sum_now - sum_prev) / 1e6);  // (the [dynres] line: the spans' plain sum too)
         gpu_prev = gpu_now, win_prev = win_now, sum_prev = sum_now;
         OutScale os;
-        output_scale(dw, dh, widescreen_allowed(), SDL_GetTicksNS() / 1e9, game_ms, win_ms, &os);
-        double vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
-        // interiors / dungeons: their 16:9 centre, or the part inside a room wider than one screen
-        extern void widescreen_present_crop(uint64_t, double, float *, double *, double *, double *, double *);
-        float crop[4];  // uv origin and size
-        widescreen_present_crop(frame, shape, crop, &vx, &vy, &vw, &vh);
-        widescreen_set_factor((float)shape);
+        // (wider than 16:9 with Aspect ratio Unlocked, 16:9 online: as vulkan/device.c backend_present_now)
+        extern bool net_session(void);
+        output_scale(dw, dh, g_settings.aspect == ASPECT_UNLOCKED && dw * 9 > dh * 16 && !net_session(), SDL_GetTicksNS() / 1e9,
+                     game_ms, win_ms, &os);
+        double vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh;
+        static const float crop[4] = {0, 0, 1, 1};  // uv origin and size: the whole game image
         output_scale_log((unsigned long long)frame, dw, dh, &os);  // (diagnostics: [scale] on a change)
         extern void renderer_set_alloc_scale(float ax, float ay);
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);
@@ -1468,14 +1577,124 @@ static void compose(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst, 
     [enc endEncoding];
 }
 
+#if REC_AVAILABLE
+// A recorded frame (capture.m): the game image alone over all of dst, as compose shows it in the window. MetalFX only
+// where the recording is as big as the picture in the window: its scaler is made for one size, and a second one would
+// have it made anew twice a frame.
+void metal_capture_draw(id<MTLCommandBuffer> cb, NvnTexture *t, id<MTLTexture> dst) {
+    TexBackend *b = t ? t->backend : NULL;
+    id<MTLTexture> src = b && b->tex ? raw_view(b->tex) : nil;
+    float fx = 1, fy = 1, crop[4] = {0, 0, 1, 1};
+    if (src) {
+        extern void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy);
+        renderer_texture_fraction(t, &fx, &fy);
+        if (g_settings.antialias == AA_SMAA) src = smaa_encode(cb, src, fx, fy);
+        bool same = fabs(pl_vw - (double)dst.width) <= 2 && fabs(pl_vh - (double)dst.height) <= 2;
+        if (same && metalfx_upscale(cb, src, fx, fy, pl_vw, pl_vh)) src = metalfx_encode(cb, src, fx, fy), fx = fy = 1;
+        crop[2] = fx, crop[3] = fy;
+    }
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = dst;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    if (src) {
+        float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]}, pf[4];
+        screen_filter_params(pf);
+        [enc setRenderPipelineState:present_pipe];
+        [enc setVertexBytes:pv length:sizeof pv atIndex:0];
+        [enc setFragmentBytes:pf length:sizeof pf atIndex:0];
+        [enc setFragmentTexture:src atIndex:0];
+        [enc setFragmentSamplerState:present_sampler atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+    [enc endEncoding];
+}
+#endif
+
+static void display_sync_apply(void);
+
+// The game at 120 on a display that shows fewer images a second (Video tab "Frame rate"; an M3 MacBook's screen: 60): the
+// window's three images are soon all waiting for the display, and nextDrawable then held the game to the display's rate.
+// The game moves a fixed 1/120 s a frame, so it ran slow: at half speed with VSync on, 85 to 110 fps with it off. So at
+// 120 a thread of its own waits for the window's next image, and a frame that finds none ready isn't put on the window:
+// the game goes on, and a later frame is.
+static pthread_mutex_t nd_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t nd_cv = PTHREAD_COND_INITIALIZER;
+static id<CAMetalDrawable> nd_ready;
+static bool nd_asked;  // the thread is to get one, or is waiting for it
+static _Atomic bool outruns_display;  // the game runs faster than the window's display (display_sync_apply)
+// Images presented and not reported shown yet: with this many, a frame isn't put on the window either. Without the limit
+// an image was on the display a refresh later (65 ms after the game's present, not 49); with 2, 1-1 at 1080p showed 40
+// uneven images a second, with 1 the map showed 30.
+#define QUEUED_MAX 3
+static _Atomic int shown_queued;
+static uint64_t shown_last_ns;  // (the presenting thread) the last present
+static void *nd_thread(void *arg) {
+    (void)arg;
+    pthread_setname_np("window image");
+    pthread_mutex_lock(&nd_mx);
+    for (;;) {
+        while (!nd_asked) pthread_cond_wait(&nd_cv, &nd_mx);
+        pthread_mutex_unlock(&nd_mx);
+        @autoreleasepool {
+            id<CAMetalDrawable> d = [layer nextDrawable];  // (nil after a second without one)
+            pthread_mutex_lock(&nd_mx);
+            nd_ready = d;
+        }
+        nd_asked = false;
+        pthread_cond_broadcast(&nd_cv);
+    }
+    return NULL;
+}
+static void nd_ask(void) {  // (nd_mx held)
+    static bool started;
+    if (!started) {
+        started = true;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_set_qos_class_np(&a, QOS_CLASS_USER_INTERACTIVE, 0);
+        pthread_t t;
+        pthread_create(&t, &a, nd_thread, NULL);
+        pthread_attr_destroy(&a);
+    }
+    nd_asked = true;
+    pthread_cond_broadcast(&nd_cv);
+}
+// The window's next image. must: waits for it; else *skip is set when none is ready.
+static id<CAMetalDrawable> next_drawable(bool must, bool *skip) {
+    bool ahead = atomic_load(&outruns_display);  // (else the wait for the window's image is part of the pacing, as ever)
+    // (a covered window's images may never be reported shown: tried again after 50 ms)
+    if (ahead && !must && atomic_load(&shown_queued) >= QUEUED_MAX && plat_now_ns() - shown_last_ns < 50000000ull) { *skip = true; return nil; }
+    pthread_mutex_lock(&nd_mx);
+    if (!ahead && !nd_asked && !nd_ready) { pthread_mutex_unlock(&nd_mx); return [layer nextDrawable]; }
+    CGSize size = layer.drawableSize;
+    if (nd_ready && (nd_ready.texture.width != (NSUInteger)size.width || nd_ready.texture.height != (NSUInteger)size.height))
+        nd_ready = nil;  // (the window was resized since)
+    if (!nd_ready && !nd_asked) nd_ask();
+    if (!ahead || must) while (nd_asked) pthread_cond_wait(&nd_cv, &nd_mx);
+    id<CAMetalDrawable> d = nd_ready;
+    nd_ready = nil;
+    *skip = !d && nd_asked;
+    if (d && ahead) nd_ask();
+    pthread_mutex_unlock(&nd_mx);
+    return d;
+}
+
 // Without frame interpolation: the window's next image, the game image and the overlay. False: no window image.
 static bool present_direct(NvnTexture *t, uint64_t frame) {
     TexBackend *b = t ? t->backend : NULL;
+    static long keep = -1;  // (the frame a test's shot is of is always put on the window)
+    if (keep < 0) keep = getenv("LARECOMP_WINDOW_SHOT") || getenv("LARECOMP_ASYNC_SHOTS");
+    extern char g_window_shot_request[256];  // test hooks (runtime/hle/hookshot.c): save the next frame here
     @autoreleasepool {
         uint64_t nd0 = SDL_GetTicksNS();
         rq_watch("nextDrawable", frame);
-        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        bool skip = false;
+        id<CAMetalDrawable> drawable = next_drawable(keep || g_window_shot_request[0], &skip);
         rq_watch(NULL, 0);
+        if (skip) return true;
         uint64_t nd = SDL_GetTicksNS() - nd0;
         extern __thread uint64_t g_blocked_ns;  // (kernel.c: waiting, not work - for the frame pacer, as Vulkan's acquire)
         g_blocked_ns += nd;
@@ -1496,7 +1715,6 @@ static bool present_direct(NvnTexture *t, uint64_t frame) {
         static long win_shot = -1;  // LARECOMP_WINDOW_SHOT=<frame>: save the final window image (game + menu)
         if (win_shot < 0) win_shot = getenv("LARECOMP_WINDOW_SHOT") ? atol(getenv("LARECOMP_WINDOW_SHOT")) : 0;
         id<MTLTexture> shot_tex = nil;
-        extern char g_window_shot_request[256];  // test hooks (runtime/hle/hookshot.c): save the next frame here
         if ((win_shot && (long)frame + 1 == win_shot) || g_window_shot_request[0]) {
             MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:drawable.texture.pixelFormat
                                          width:drawable.texture.width height:drawable.texture.height mipmapped:NO];
@@ -1507,6 +1725,15 @@ static bool present_direct(NvnTexture *t, uint64_t frame) {
             [bl endEncoding];
         }
 #if !TARGET_OS_SIMULATOR  // (the simulator SDK's MTLDrawable has no presented handler)
+        if (atomic_load(&outruns_display)) {
+            if (plat_now_ns() - shown_last_ns >= 50000000ull) atomic_store(&shown_queued, 0);  // (next_drawable gave up on them)
+            shown_last_ns = plat_now_ns();
+            atomic_fetch_add(&shown_queued, 1);
+            [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+                (void)d;
+                if (atomic_fetch_sub(&shown_queued, 1) <= 0) atomic_store(&shown_queued, 0);
+            }];
+        }
         if (!direct_repeat && !rq_present_is_repeat()) {
             static int lat = -1;
             if (lat < 0) lat = getenv("LARECOMP_LOG_LATENCY") != NULL;
@@ -1586,7 +1813,8 @@ static bool present_direct(NvnTexture *t, uint64_t frame) {
             if (n++ < 20) LOG("[metal] present of frame %llu without an image (texture %p backend %p)\n", (unsigned long long)frame, t, b);
         }
         [cb addCompletedHandler:^(id<MTLCommandBuffer> done) { (void)done; __atomic_sub_fetch(&g_presents_inflight, 1, __ATOMIC_RELAXED); }];
-        if (deadline) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
+        // (VSync off: at once, or the deadline would hold the image back that long)
+        if (deadline && layer.displaySyncEnabled && !atomic_load(&outruns_display)) [cb presentDrawable:drawable atTime:CACurrentMediaTime() + 1.0 / 60.0];
         else [cb presentDrawable:drawable];
         [cb commit];
         if (shot_tex) {
@@ -1752,6 +1980,16 @@ static pthread_mutex_t st_mx = PTHREAD_MUTEX_INITIALIZER;
 // would be the display's.
 static _Atomic double ip_fps_val;
 static _Atomic uint64_t ip_fps_when;  // (plat_now_ns of the last window; 0: none)
+// The same while the game outruns the display (next_drawable): the game's frames a second, those left out of the window
+// too - the overlay is only built for the ones shown, and the counter read 60 with the game at 120. -1: it doesn't.
+static _Atomic uint64_t game_frames;
+double ui_game_fps(void) {  // (the thread that builds the overlay, twice a second)
+    static uint64_t n0, t0;
+    uint64_t n = atomic_load(&game_frames), t = plat_now_ns();
+    double f = t0 && t > t0 ? (double)(n - n0) * 1e9 / (double)(t - t0) : -1;
+    n0 = n, t0 = t;
+    return atomic_load(&outruns_display) ? f : -1;
+}
 double ui_interp_fps(void) {
     uint64_t w = atomic_load(&ip_fps_when);
     if (!atomic_load(&ip_on) || !w || plat_now_ns() - w > 1000000000ull) return -1;
@@ -2348,12 +2586,20 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     extern void renderer_texture_will_read(NvnTexture *t);
     renderer_texture_will_read(t);  // (a recorded clear of the image becomes its pass first)
     renderer_submit();  // same queue: the present pass runs after the frame's work
+    parts_tick();
     TexBackend *b = t->backend;
     if (b) b->presented = true;
     static long menu_at = -1;  // test hook: open the menu at this frame (LARECOMP_MENU_AT)
     if (menu_at < 0) menu_at = getenv("LARECOMP_MENU_AT") ? atol(getenv("LARECOMP_MENU_AT")) : 0;
     if (menu_at && (long)frame + 1 == menu_at) { extern void menu_test_open(void); menu_test_open(); }
     bool repeat = rq_on() ? rq_present_is_repeat() : direct_repeat;
+#if REC_AVAILABLE
+    if (!repeat) {  // (F12: before the window's image, which a frame the display can't show doesn't get)
+        extern void metal_capture_frame(NvnTexture *t, double pw, double ph);
+        CGSize win = layer.drawableSize;
+        metal_capture_frame(t, pl_vw > 0 ? pl_vw : win.width, pl_vh > 0 ? pl_vh : win.height);
+    }
+#endif
     int want = interp_wanted();
     if (want == INTERP_ON && ip_present(t, frame, repeat)) return;
     if (want != INTERP_ON) ip_stop();
@@ -2362,6 +2608,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         interp_frame_rotate();
         if (want != INTERP_OFF) interp_log_stats();
     }
+    if (!repeat) atomic_fetch_add(&game_frames, 1);
     if (present_direct(t, frame)) present_tail(t, frame);
 }
 
@@ -2379,12 +2626,10 @@ static void present_hooks(void) {
     if (slow_ms > 0 && total_frames > 2600 && (!slow_until || (long)total_frames < slow_until)) usleep((useconds_t)slow_ms * 1000);
     extern void fnprof_frame(uint64_t frame);
     fnprof_frame(total_frames);
-    extern void warp_frame(uint64_t frame);
-    warp_frame(total_frames);
+    extern void det_frame(uint64_t frame);  // (runtime/hle/det.c: determinism tests)
+    det_frame(total_frames);
     extern void reboot_test_frame(uint64_t frame);  // runtime/main.c (LARECOMP_REBOOT_AT)
     reboot_test_frame(total_frames);
-    extern void save_editor_frame(uint64_t frame);
-    save_editor_frame(total_frames);
     extern bool g_debug_frame;
     static long debug_at = -1;
     if (debug_at < 0) { const char *e = getenv("LARECOMP_DEBUG_FRAME"); debug_at = e ? atol(e) : 0; }
@@ -2458,13 +2703,41 @@ void ui_window_init(void) {
     settings_resolve_defaults(false);  // (Apple GPUs keep MetalFX as the default upscaler)
     layer.device = dev;
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    // The display's vsync stays on: without it frames show as soon as they're done, which tears (seen on a 5120x1440
-    // display), for ~2-3 fps near the limit at most (the game paces itself to vi.c's emulated 60 Hz vsync, and the two
-    // clocks drift). LARECOMP_DISPLAY_SYNC=0: off (tests).
-#if !TARGET_OS_IPHONE
-    layer.displaySyncEnabled = !getenv("LARECOMP_DISPLAY_SYNC") || atoi(getenv("LARECOMP_DISPLAY_SYNC")) != 0;
-#endif  // (iOS: always synced to the display)
+    display_sync_apply();
     layer.framebufferOnly = getenv("LARECOMP_WINDOW_SHOT") ? NO : YES;  // (frame interpolation's shots: their own image)
+}
+
+// VSync (Video tab), at start and from the event loop (main thread). On: no tearing. Off: images show as soon as they're
+// done, which can tear full screen (seen on a 5120x1440 display), but sooner: from the game's tick to the screen 8 to 19 ms
+// instead of 33 to 53 (M3, its 60 Hz screen, full screen), where they queue. Frame interpolation times its images
+// to the display's vsyncs: always on with it. On as well while the game runs faster than the display (120 on a 60 Hz
+// screen): off, the GPU waited for the display before it drew into the window's image, all the game's work behind it (85
+// to 113 fps, with 1.5 ms of GPU work a frame). next_drawable keeps the game from waiting then.
+// LARECOMP_DISPLAY_SYNC=0 / 1: whatever the setting (tests).
+#if !TARGET_OS_IPHONE
+static void outruns_display_check(void) {  // (main thread: AppKit)
+    extern int rt_frame_hz_booted(void);
+    static int n;
+    if (n++ % 30) return;
+    NSWindow *w = (__bridge NSWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+    long hz = w.screen ? (long)w.screen.maximumFramesPerSecond : 0;
+    bool is = hz > 0 && rt_frame_hz_booted() > hz + 1;
+    if (is != atomic_load(&outruns_display)) LOG("[metal] the game's %d fps, the display's %ld Hz: %s\n", rt_frame_hz_booted(), hz,
+                                                is ? "frames it can't show are left out" : "every frame is shown");
+    atomic_store(&outruns_display, is);
+}
+#endif
+static void display_sync_apply(void) {
+#if !TARGET_OS_IPHONE  // (iOS: always synced to the display)
+    static int forced = -2;
+    if (forced == -2) forced = getenv("LARECOMP_DISPLAY_SYNC") ? atoi(getenv("LARECOMP_DISPLAY_SYNC")) != 0 : -1;
+    outruns_display_check();
+    BOOL want = forced >= 0 ? forced : g_settings.vsync || interp_wanted() == INTERP_ON || atomic_load(&outruns_display);
+    if (layer.displaySyncEnabled != want) {
+        layer.displaySyncEnabled = want;
+        LOG("[metal] display sync %s\n", want ? "on" : "off");
+    }
+#endif
 }
 
 // The Metal HUD setting (Video tab): Apple's performance overlay, shown and hidden at once through the layer. The
@@ -2511,24 +2784,6 @@ void backend_quit(void) {
     }
 }
 
-#if TARGET_OS_IPHONE
-// A Home Screen quick action while the game runs: its seed boots in place, as the Randomizer tab's Play (the seed
-// being played: nothing); one deleted since: the start screen
-static void quick_action_in_game(void) {
-    char seed[128];
-    if (!plat_touch_play_request(seed, sizeof seed)) return;
-    if (!strcmp(seed, g_settings.rando_seed)) return;
-    if (seed[0] && !rando_seed_there(seed)) {
-        LOG("[metal] quick action: seed %s is gone\n", seed);
-        rt_request_reboot(RT_REBOOT_TITLE);
-        return;
-    }
-    LOG("[metal] quick action: playing %s\n", seed[0] ? seed : "vanilla");
-    rando_select(seed);
-    rt_request_reboot(RT_REBOOT_GAME);
-}
-#endif
-
 // The device's thermal state (NSProcessInfo): logged at start and at every change, and handed to Dynamic resolution
 // (output_scale_thermal: its step lines, and its heat rules at serious / critical). A phone that warms up throttles its
 // GPU - the same scene costs more minutes in (an iPhone 15 Pro held 1.00 at 60 fps for 78 s, then never again) - and the
@@ -2563,11 +2818,11 @@ int ui_run(void) {
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
-#if TARGET_OS_IPHONE
-        quick_action_in_game();
-#endif
+        // The events there are now, then the polls below: a DualSense's motion sensor sends events hundreds of times a
+        // second, and waiting for a quiet moment never ended (vulkan/device.c ui_run: the menu's window changes and
+        // Restart game never came).
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
+        for (bool got = SDL_WaitEventTimeout(&e, 16); got; got = SDL_PollEvent(&e)) {
             input_rumble_poll();
             if (e.type == SDL_EVENT_QUIT) { input_rumble_stop(); input_led_stop(); LOG("window closed\n"); backend_quit(); exit(0); }
             if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
@@ -2577,11 +2832,12 @@ int ui_run(void) {
         }
         menu_apply_window_requests(window);
         ui_metal_hud_apply();
+        display_sync_apply();
         input_rumble_poll();
         input_led_poll();
         input_pad_poll();
         int w, h;
         SDL_GetWindowSizeInPixels(window, &w, &h);
-        layer.drawableSize = CGSizeMake(w, h);
+        if (layer.drawableSize.width != w || layer.drawableSize.height != h) layer.drawableSize = CGSizeMake(w, h);
     }
 }

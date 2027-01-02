@@ -189,6 +189,11 @@ GA_ADDR(ROOT_MOTION_SITE,                 0x7002b2766c)
 // DKCR: Always Rambi: dk3ds BarrelCannon.CheckForPlayerGrab calling GrabPlayer(x1 the player): a barrel about to take
 // Rambi with DK on him takes DK alone (runtime/hle/cheats.c; tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
 GA_ADDR(BARREL_GRAB_SITE,                 0x70027fa518)
+// DKCR: the DK tie that wipes to and from the loading screen: dk3ds UnityCDKTieWipeAdapter.StartAnimation right after
+// Animancer's Play (adrp x22; x0 the animation's state; tools/patches_dkcr.py HOOKS, runtime/hle/hooks.c)
+GA_ADDR(TIE_WIPE_START_SITE,              0x7002d6b7c8)
+// ... and UpdateTransition about to read where the tie is, for how much of the picture is covered (x19 the adapter)
+GA_ADDR(TIE_WIPE_PLACE_SITE,              0x7002d6bb78)
 // DKCR: the game's frame step, each place it is loaded as a constant (mov + movk; tools/patches_dkcr.py):
 // _0.._13 1/60 s (_4: 1.0.0 only - 1.1.0 divides by 60.0 there instead, FRAME_HZ_SITE), _14 and _15 1/30 s
 // (the game's 30 Hz mode), _16.._26 1.7/60 s (1.1.0's Turbo mode)
@@ -233,3 +238,15 @@ GA_ADDR(FAST_PLATFORM_MAX_SITE,           0x7002b56fcc)
 // DKCR: dk3ds.AnimNodeStream.SetupIntervalTime, where a sequence's next part gets its start time from how far into
 // that part the sequence is (fmul s1, s1, s2: frames in the part times that fraction; tools/patches_dkcr.py)
 GA_ADDR(ANIM_INTERVAL_START_SITE,         0x7002aa6d80)
+// DKCR: dk3ds.PhysicsHelper.Update, where a player's move this frame is worked out from its speed (fmul ... by the
+// frame step: the x and y speeds, then the z speed; tools/patches_dkcr.py)
+GA_ADDR(PHYS_MOVE_XY_SITE,                0x70029c8708)
+GA_ADDR(PHYS_MOVE_Z_SITE,                 0x70029c8700)
+// How wide a view the game measures the way to the screen's edge with (enemies appear and leave by it): the store of
+// its two half angles' tangents (tools/patches_dkcr.py)
+GA_ADDR(SPHERE_TESTER_SITES_0,            0x7002970ed8)
+GA_ADDR(SPHERE_TESTER_SITES_1,            0x7002970fdc)
+GA_ADDR(SPHERE_TESTER_SITES_2,            0x70029712ec)
+GA_ADDR(SPHERE_TESTER_SITES_3,            0x7002c5cb20)
+// Creature.UpdateDespawn, a creature not there yet: how far outside the picture it is has just been measured
+GA_ADDR(CREATURE_APPEAR_SITE,             0x700249f3a0)

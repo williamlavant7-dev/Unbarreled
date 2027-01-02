@@ -21,6 +21,7 @@
 #include "../platform.h"
 #include "../game_addresses.h"
 #include "../hle/rambi_levels.h"
+#include "../hle/wide_picture.h"
 #include "../paths.h"
 #include "../romfs_build.h"
 #include "../settings.h"
@@ -502,22 +503,39 @@ static ssize_t romfs_read(uint8_t *dst, uint64_t size, uint64_t off) {
     return (ssize_t)done;
 }
 
-// Path of the RomFS file containing image offset `off` (NULL if none).
-const char *romfs_file_at(uint64_t off) {
+// The RomFS file containing image offset `off` (NULL if none).
+static const RomFile *rom_file_at(uint64_t off) {
     int lo = 0, hi = rom_nfiles - 1;
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
         if (off < rom_files[mid].off) hi = mid - 1;
         else if (off >= rom_files[mid].off + rom_files[mid].size) lo = mid + 1;
-        else return rom_files[mid].path;
+        else return &rom_files[mid];
     }
     return NULL;
 }
 
-void romfs_file_read_hook(const char *path);
+// Its path.
+const char *romfs_file_at(uint64_t off) {
+    const RomFile *f = rom_file_at(off);
+    return f ? f->path : NULL;
+}
+
+void load_ahead_note(const char *file, uint64_t off, uint64_t size);  // runtime/hle/load_ahead.c
 
 // ------------------------------------------------------------------ IStorage (raw RomFS image)
 typedef struct { uint64_t size; } Storage;
+
+// The world map's sea is made to reach the sides of a wide picture as it is read (runtime/hle/wide_picture.c). A read
+// may end in the middle of it: all of it is changed in a copy, and the part this read covers is taken.
+static void sea_note(const RomFile *f, uint64_t off, uint8_t *dst, uint64_t n) {
+    uint8_t sea[SEA_POINT_COUNT * SEA_POINT_SIZE];
+    uint64_t at = f->off + GA(SEA_POINTS), a = off > at ? off : at, z = off + n < at + sizeof sea ? off + n : at + sizeof sea;
+    if (a >= z || strcmp(f->path, "Data/sharedassets3.assets") || f->size < GA(SEA_POINTS) + sizeof sea) return;
+    if (romfs_read(sea, sizeof sea, at) != (ssize_t)sizeof sea) return;
+    wide_sea(sea);
+    memcpy(dst + (a - off), sea + (a - at), z - a);
+}
 
 static void storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
@@ -530,7 +548,13 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         ssize_t n = romfs_read((uint8_t *)(uintptr_t)b->addr, size, off);
         if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", off, strerror(errno));
         {
-            const char *path = romfs_file_at(off);
+            const RomFile *f = rom_file_at(off);
+            const char *path = f ? f->path : NULL;
+            if (f && n > 0) {
+                uint64_t left = f->off + f->size - off;
+                load_ahead_note(path, off - f->off, (uint64_t)n < left ? (uint64_t)n : left);
+                sea_note(f, off, (uint8_t *)(uintptr_t)b->addr, (uint64_t)n);
+            }
             static const char *last;
             if (path && path != last) {
                 last = path;

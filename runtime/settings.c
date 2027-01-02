@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "record.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +57,7 @@ Settings g_settings = {
     .fullscreen = false,
     .vsync = true,
     .frame_rate = 60,
-    .rec_cq = 20, .rec_preset = REC_PRESET_BALANCED, .rec_audio = true, .rec_akbps = 192, .rec_arate = 48000,
+    .rec_cq = 20, .rec_preset = REC_PRESET_BALANCED, .rec_format = REC_VIDEO ? REC_FMT_MP4 : REC_FMT_PNG, .rec_audio = true, .rec_akbps = 192, .rec_arate = 48000,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
@@ -259,6 +260,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "fps_advanced")) g_settings.fps_advanced = atoi(val) != 0;
         else if (!strcmp(key, "hide_hud")) g_settings.hide_hud = atoi(val) != 0;
+        else if (!strcmp(key, "blue_letters")) g_settings.blue_letters = atoi(val) != 0;
         else if (!strcmp(key, "input_display") || !strcmp(key, "input_corner")) {
             static const char *const corners[] = {"off", "top_left", "top_right", "bottom_left", "bottom_right"};
             bool display = !strcmp(key, "input_display");
@@ -271,6 +273,7 @@ void settings_load(void) {
             for (int i = 1; i < N_FPS_CORNERS; i++)
                 if (!strcmp(val, corners[i])) g_settings.fps_corner = i;
         }
+        else if (!strcmp(key, "all_shaders")) g_settings.all_shaders = atoi(val) != 0;
         else if (!strcmp(key, "frame_interp")) g_settings.frame_interp = atoi(val) != 0;
         else if (!strcmp(key, "metal_hud")) g_settings.metal_hud = atoi(val) != 0;
         else if (!strcmp(key, "resolution")) {  // (auto: never chosen, the GPU's default)
@@ -310,8 +313,7 @@ void settings_load(void) {
             int m = atoi(val);  // (anything else, the old 25 / 50 / 75%: 540)
             g_settings.dyn_min = m == 360 || m == 720 ? m : 540;
         }
-        // ("mixed", LAS Recomp's "30 outdoors, 60 indoors": 60, as it always was in DKCR)
-        else if (!strcmp(key, "fps_target")) g_settings.fps_target = !strcmp(val, "30") ? FPS_TARGET_30 : FPS_TARGET_60;
+        // (fps_target, in older files, is passed over: Dynamic resolution aims for 60 always, menu.mm)
         else if (!strcmp(key, "ambient_occlusion")) g_settings.ao_quality = !strcmp(val, "high") ? AO_HIGH : !strcmp(val, "off") ? AO_OFF : AO_SWITCH;
         else if (!strcmp(key, "touch_controls")) g_settings.touch_mode = !strcmp(val, "always") ? 1 : !strcmp(val, "off") ? 2 : 0;
         else if (!strcmp(key, "touch_opacity")) g_settings.touch_opacity = (float)atof(val);
@@ -344,6 +346,7 @@ void settings_load(void) {
         else if (!strcmp(key, "cheat_extras")) g_settings.cheat_extras = atoi(val) != 0;
         else if (!strcmp(key, "cheat_levels")) g_settings.cheat_levels = atoi(val) != 0;
         else if (!strcmp(key, "cheat_rambi")) g_settings.cheat_rambi = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_super")) g_settings.cheat_super = atoi(val) != 0;
         else if (!strcmp(key, "cheat_speed")) {
             int v = atoi(val);
             if (v >= 25 && v <= 400) g_settings.cheat_speed = v;
@@ -374,7 +377,7 @@ void settings_load(void) {
             else if (!strcmp(k, "cq") && v >= 1 && v <= 51) g_settings.rec_cq = v;
             else if (!strcmp(k, "mbps") && v >= 0 && v <= 300) g_settings.rec_mbps = v;
             else if (!strcmp(k, "preset") && v >= 0 && v < N_REC_PRESETS) g_settings.rec_preset = v;
-            else if (!strcmp(k, "format") && v >= 0 && v < N_REC_FMTS) g_settings.rec_format = v;
+            else if (!strcmp(k, "format") && v >= 0 && v < N_REC_FMTS && REC_VIDEO) g_settings.rec_format = v;
             else if (!strcmp(k, "audio")) g_settings.rec_audio = v != 0;
             else if (!strcmp(k, "hdr")) g_settings.rec_hdr = v != 0;
             else if (!strcmp(k, "audio_codec") && v >= 0 && v < N_REC_ACODECS) g_settings.rec_acodec = v;
@@ -496,6 +499,8 @@ void settings_save(void) {
         fprintf(f, "input_display_rec = %d\n", s.input_display_rec);
     }
     fprintf(f, "hide_hud = %d\n", s.hide_hud);
+    fprintf(f, "blue_letters = %d\n", s.blue_letters);
+    fprintf(f, "all_shaders = %d\n", s.all_shaders);
     fprintf(f, "frame_interp = %d\n", s.frame_interp);
 #ifdef __APPLE__
     fprintf(f, "metal_hud = %d\n", s.metal_hud);
@@ -518,7 +523,6 @@ void settings_save(void) {
     fprintf(f, "resolution = %s\n", s.res_auto ? "auto" : res_name(s.res_mode));
     fprintf(f, "dynamic_resolution = %d\n", s.dyn_res);
     fprintf(f, "dynamic_min = %d\n", s.dyn_min);
-    fprintf(f, "fps_target = %s\n", s.fps_target == FPS_TARGET_30 ? "30" : "60");
     fprintf(f, "touch_controls = %s\n", s.touch_mode == 1 ? "always" : s.touch_mode == 2 ? "off" : "auto");
     fprintf(f, "touch_opacity = %.2f\n", s.touch_opacity);
     fprintf(f, "touch_stick_fixed = %d\ntouch_hide_xy_hud = %d\ntouch_edit_button = %d\n", s.touch_stick_fixed,
@@ -566,9 +570,9 @@ void settings_save(void) {
     fprintf(f, "cheat_invincible = %d\ncheat_lives = %d\ncheat_coins = %d\n", s.cheat_invincible,
             s.cheat_lives, s.cheat_coins);
     fprintf(f, "cheat_items = %d\ncheat_crash_guard = %d\ncheat_diddy = %d\ncheat_extras = %d\ncheat_levels = %d\n"
-               "cheat_rambi = %d\ncheat_speed = %d\n",
+               "cheat_rambi = %d\ncheat_super = %d\ncheat_speed = %d\n",
             s.cheat_items, s.cheat_crash_guard, s.cheat_diddy, s.cheat_extras,
-            s.cheat_levels, s.cheat_rambi, s.cheat_speed);
+            s.cheat_levels, s.cheat_rambi, s.cheat_super, s.cheat_speed);
     bind_settings_save(f);
 #if PLAT_TOUCH
     if (fclose(f) != 0 || rename(tmp, SETTINGS_FILE) != 0) LOG("[settings] cannot write %s\n", SETTINGS_FILE);

@@ -56,6 +56,14 @@ typedef struct {
     // baked into each pipeline - fewer pipelines. Off: no extension / feature, or LARECOMP_VK_DYN_VERTEX=0.
     bool vids;
     PFN_vkCmdSetVertexInputEXT set_vertex_input;
+    // VK_EXT_extended_dynamic_state3 (exec.c): blending and the colour write masks set per draw too - one pipeline for
+    // all the ways a program is blended. Default: NVIDIA (device.c; LARECOMP_VK_DYN_BLEND).
+    bool dynb;
+#ifdef VK_EXT_extended_dynamic_state3
+    PFN_vkCmdSetColorBlendEnableEXT set_blend_enable;
+    PFN_vkCmdSetColorBlendEquationEXT set_blend_equation;
+    PFN_vkCmdSetColorWriteMaskEXT set_write_mask;
+#endif
     // LARECOMP_VK_GPL_PROBE=1 only (exec.c gpl_probe, measurement): VK_EXT_graphics_pipeline_library enabled
     bool gpl_probe;
     bool map_placed, unmap_reserve;  // VK_EXT_map_memory_placed: driver memory mapped at a given address (exec.c guest_heap_dmabuf)

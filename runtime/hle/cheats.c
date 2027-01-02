@@ -43,12 +43,17 @@
 #include "../settings.h"
 #include "rambi_levels.h"
 
+void wide_loading_screen(Cpu *c, uint64_t adapter);  // runtime/hle/wide_picture.c
+
+void texpatch_set_mirror(bool on);  // runtime/nvn/texpatch.c (Blue KONG letters)
+
 enum {  // NPlayerState.EItemType (the same in both versions)
     ITEM_BANANA_COIN = 1,
     ITEM_DK_BARREL_CHARGE = 6,  // PortableDiddyBarrel_Charges
     ITEM_LIFE = 11,
     ITEM_RARE_ORB_1 = 29,       // Trophy_Key_1 (the 8 Rare Orbs, 29-36)
     ITEM_MIRROR_AWARD = 54,     // Award_MirrorMode
+    ITEM_MIRROR_MODE = 23,      // MirrorMode: had while a level is played in Mirror Mode (Globals.CGameStateIsInMirrorMode)
     ITEM_COUNT = 56,            // the item arrays' length in 1.0.0 (1.1.0's add Dixie's and Cranky's items)
 };
 // Cranky's items: Banana Juice (Shield), Squawks, Heart Boost, DK Barrel, Green Balloon, Crash Guard (and each one's
@@ -129,6 +134,8 @@ static uint64_t class_statics(uint64_t slot) {
     if (!klass || (klass & 1) || !*(volatile uint32_t *)(uintptr_t)(klass + GA(CLASS_CCTOR_DONE))) return 0;
     return rd64(klass + GA(CLASS_STATICS));
 }
+
+uint64_t cheats_globals(void) { return class_statics(GA(GLOBALS_CLASS_SLOT)); }  // dk3ds.Globals (wide_picture.c)
 
 static bool is_class(uint64_t obj, const char *name) {  // (Il2CppClass.name at +0x10)
     uint64_t klass = obj ? rd64(obj) : 0, n = klass ? rd64(klass + 0x10) : 0;
@@ -387,6 +394,67 @@ static uint64_t find_dk(uint64_t statics, uint64_t *iso) {
     return 0;
 }
 
+// Super Kong look: the levels and the world map answer the game's "use the alternate player skin" question
+// (IGameMode.IGM_UseAlternatePlayerSkin) as the Super Guide's game mode does. A player asks it as he is made
+// (basePlayer.baseInit, BuildAlternateSkins) and DK, Diddy and Dixie then get the Super Guide's silver skin, fur
+// included; given to a player already there (AddSkinFlag) only his model's own materials changed and the fur, which is
+// most of what shows, stayed brown. So the switch shows from the next level, or the map.
+static void alt_skin(Cpu *c, uint64_t fn) {
+    if (g_settings.cheat_super) {
+        c->x[0] = 1;
+        return;
+    }
+    GuestFn own = dispatch_lookup(fn);
+    if (!own) FATAL("no function at a game mode's IGM_UseAlternatePlayerSkin\n");
+    own(c);
+}
+static void level_alt_skin(Cpu *c) { alt_skin(c, GA(LEVEL_ALT_SKIN)); }
+// The HUD shows Super Kong's head (and on 1.1.0 the partner's Super Guide icon), and the hint pig's bubbles Super
+// Kong, when the game mode's 4CC is the Super Guide's. Only those functions are told so: the levels' own 4CC stays
+// for everything else.
+// CharacterHealthPanel.ChangeToActiveHeadDisplay (x19 = the panel) shows m_superGuideHead for the Super Guide's 4CC on
+// every panel. DK's (m_id 0) and 1.0.0's DK-with-Diddy panel (2) have a Super Kong head; Diddy's (1, player 2's in
+// 2-player) has none and showed a white box.
+// CharacterTypeSetter.SetForDiddy / SetForDixie (x19 = the setter) show DiddySGSprite (+0x68) / DixieSGSprite (+0x60)
+// for it without checking there is one; player 2's panel in 2-player has none (a white box), so it's told only when
+// that sprite is there.
+static bool sprite_there(uint64_t s) { return s && rd64(s + 0x10); }  // (UnityEngine.Object m_CachedPtr: not destroyed)
+static void level_game_type(Cpu *c) {
+    uint64_t lr = c->x[30];
+    bool head = lr >= GA(HUD_HEAD_FN) && lr < GA(HUD_HEAD_FN_END) && rd32(c->x[19] + 0x34) != 1;
+    bool partner = lr >= GA(HUD_PARTNER_FN) && lr < GA(HUD_PARTNER_FN_END) &&
+                   sprite_there(rd64(c->x[19] + (lr < GA(HUD_PARTNER_DIXIE_FN) ? 0x68 : 0x60)));
+    bool hud = head || partner || (lr >= GA(HINT_HEAD_FN) && lr < GA(HINT_HEAD_FN_END));
+    c->x[0] = g_settings.cheat_super && hud ? 0x5347474d /* 'SGMG' */ : 0x534e474c /* 'SNGL', the levels' own */;
+}
+static void map_alt_skin(Cpu *c) { alt_skin(c, GA(MAP_ALT_SKIN)); }
+void cheats_init(void) {
+    hle_override(GA(LEVEL_ALT_SKIN), level_alt_skin, "CSinglePlayerGameMode.IGM_UseAlternatePlayerSkin");
+    hle_override(GA(MAP_ALT_SKIN), map_alt_skin, "CMapGameMode.IGM_UseAlternatePlayerSkin");
+    hle_override(GA(LEVEL_GAME_TYPE), level_game_type, "CSinglePlayerGameMode.IGM_GetGameType4CC");
+}
+
+// The loading screen's Kongs wear the skin the level hands over (UnityCWorldTransManagerAdapter
+// .SetLoadingScreenCharactersModels: 0 normal, 4 the Super Guide's); with Super Kong look on, a normal one is given
+// the Super Guide's skin once the loading screen has set it up
+enum { SKIN_SUPER_GUIDE = 4 };
+static void super_loading_screen(Cpu *c, uint64_t statics) {
+    uint64_t trans = rd64(statics + GA(GLOBALS_WORLD_TRANS)), adapter = trans ? rd64(trans + 0x10) : 0;
+    for (uint64_t k = 0; adapter && k < GA(LOADING_MODEL_COUNT); k++) {
+        uint64_t model = rd64(adapter + GA(LOADING_MODELS) + 8 * k);
+        if (model && rd8(model + GA(MODEL_CURRENT_SKIN)) == 0) call_game_x(c, GA(MODEL_SET_SKIN), model, SKIN_SUPER_GUIDE, 0);
+    }
+    // The death screen's Kongs (the tiki swirl and balloon after a death) have their own models too, given a skin as the
+    // screen begins (DeathTransitionModelsController.SetupFur: 0 normal, or 7); the Super Guide never dies, so they had
+    // no Super Kong. A normal one is given the Super Guide's skin as with the loading screen.
+    uint64_t death = class_statics(GA(DEATH_SCREEN_CLASS_SLOT)), manager = death ? rd64(death) : 0;
+    uint64_t models = manager ? rd64(manager + 0x58) : 0;
+    for (uint64_t k = 0; models && k < GA(LOADING_MODEL_COUNT); k++) {
+        uint64_t model = rd64(models + GA(DEATH_SCREEN_MODELS) + 8 * k);
+        if (model && rd8(model + GA(MODEL_CURRENT_SKIN)) == 0) call_game_x(c, GA(MODEL_SET_SKIN), model, SKIN_SUPER_GUIDE, 0);
+    }
+}
+
 // A barrel cannon about to take Rambi with DK on him (BarrelCannon.CheckForPlayerGrab, runtime/hle/hooks.c) takes DK
 // alone: DK is taken off him (the game's own dismount, as with the grab button) and the grab skipped, and the barrel
 // takes DK and Diddy the next frame. Barrels aim their shots for a Kong: with Rambi in them the shot fell short (1-1's
@@ -522,12 +590,19 @@ void cheats_frame(Cpu *c) {
             g_cheat_give_orbs |= strstr(e, "orbs") != NULL;
             g_settings.cheat_levels |= strstr(e, "levels") != NULL;
             g_settings.cheat_rambi |= strstr(e, "rambi") != NULL;
+            g_settings.cheat_super |= strstr(e, "super") != NULL;
             const char *s = strstr(e, "speed");  // speed<percent>
             if (s) g_settings.cheat_speed = atoi(s + 5);
         }
     }
     uint64_t statics = class_statics(GA(GLOBALS_CLASS_SLOT));  // dk3ds.Globals
     if (!statics) return;
+    if (g_settings.blue_letters) {  // (Blue KONG letters, runtime/nvn/texpatch.c: the game's own Mirror Mode check)
+        uint64_t profile = rd64(statics + GA(GLOBALS_PROFILE));
+        uint64_t player = profile ? rd64(profile + GA(PROFILE_PLAYER_STATE)) : 0;
+        volatile int32_t *count = player ? int_array(rd64(player + GA(PLAYER_INV_COUNT)), ITEM_COUNT) : NULL;
+        texpatch_set_mirror(count && count[ITEM_MIRROR_MODE] > 0);
+    }
     const struct { uint64_t field; bool on; const char *name; } switches[] = {
         {GA(GLOBALS_INVINCIBLE), g_settings.cheat_invincible, "invincible"},
         {GA(GLOBALS_CRASH_GUARD), g_settings.cheat_crash_guard, "infinite crash guard"},
@@ -544,9 +619,12 @@ void cheats_frame(Cpu *c) {
     drop_spent_unlock_scene();  // (whether All levels is on or not: the save keeps the scene seen)
     finish_world_switch(c);     // (the same: the save keeps the levels beaten out of order)
     if (g_settings.cheat_levels) open_map(c);
+    uint64_t trans = rd64(statics + GA(GLOBALS_WORLD_TRANS));
+    wide_loading_screen(c, trans ? rd64(trans + 0x10) : 0);
     static bool rambi_was;
     if (g_settings.cheat_rambi) always_rambi(c, statics, !rambi_was);
     rambi_was = g_settings.cheat_rambi;
+    if (g_settings.cheat_super) super_loading_screen(c, statics);
     static int log_items = -1;  // (debug) LARECOMP_CHEATS_LOG=1: log the item counts when they change
     if (log_items < 0) log_items = ENV("LARECOMP_CHEATS_LOG") != NULL;
     if (!g_settings.cheat_lives && !g_settings.cheat_coins && !g_settings.cheat_items && !g_settings.cheat_diddy &&

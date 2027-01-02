@@ -18,11 +18,18 @@
 #include "pace.h"
 #include "interp.h"
 #include "shader_prep.h"
-#include "recolour.h"
+#include "texpatch.h"
 #include "slowframe.h"
-#include "weather.h"
 #include "output_scale.h"
 #include "../settings.h"
+
+uint64_t backend_window_max(void);  // metal.m (as these: the guest window as one buffer, or in parts)
+uint32_t backend_window_part_shift(void);
+void backend_parts_touch(uint64_t addr, uint64_t size);
+id<MTLBuffer> backend_guest_range(uint64_t addr, uint64_t size, uint64_t *off);
+id<MTLBuffer> backend_guest_table(void);
+int backend_parts(__unsafe_unretained id<MTLResource> **list);
+#define WINDOW_MAX backend_window_max()  // the part of the guest window the GPU reaches
 
 static id<MTLDevice> dev;
 static id<MTLCommandBuffer> cmdbuf;
@@ -159,6 +166,17 @@ static void E_cbuf(int stage, id<MTLBuffer> b, uint64_t off, int idx, int32_t cb
     }
 }
 static void E_buf(int stage, id<MTLBuffer> b, uint64_t off, int idx) { E_cbuf(stage, b, off, idx, -1, 0); }
+// The window in parts (metal.m): a shader reaches them by GPU address, so the encoder is told of them - all those wrapped,
+// again when there are more. Read and write, as the one buffer was bound: Metal then orders the passes around them.
+static int parts_told;  // (of the pass's encoder: 0 at its start)
+static void parts_use(id<MTLRenderCommandEncoder> e, int *told) {
+    __unsafe_unretained id<MTLResource> *list;
+    int n = backend_window_part_shift() ? backend_parts(&list) : 0;
+    if (n <= *told) return;
+    [e useResources:list + *told count:(NSUInteger)(n - *told) usage:MTLResourceUsageRead | MTLResourceUsageWrite
+             stages:MTLRenderStageVertex | MTLRenderStageFragment];
+    *told = n;
+}
 static void E_bytes(int stage, const void *p, uint64_t len, int idx) {
     if (stage == 0) [enc setVertexBytes:p length:len atIndex:idx];
     else [enc setFragmentBytes:p length:len atIndex:idx];
@@ -274,6 +292,20 @@ static struct {
     uint32_t restart_index;
     uint64_t copy_row_stride, copy_image_stride;
 } st;
+// What a stage (5: compute) may read by address, wrapped before its table is bound: its storage buffers and some way past
+// them (the game binds sizes its shaders read past: vulkan/exec.c gc_touch) ...
+static void parts_touch_storage(int stage) {
+    if (!backend_window_part_shift()) return;
+    for (int i = 0; i < 16; i++)
+        if (st.sbuf[stage][i].addr) backend_parts_touch(st.sbuf[stage][i].addr, st.sbuf[stage][i].size + (16ull << 20));
+}
+// ... and where the pointers in its uniform buffers go (light lists, instance tables: gc_scan_pointers there).
+static void parts_touch_pointers(const void *data, uint64_t bytes) {
+    if (!backend_window_part_shift()) return;
+    const uint64_t *w = data;
+    for (uint64_t i = 0; i < bytes / 8; i++)
+        if (w[i] - HEAP_BASE < HEAP_MAX && !(w[i] & 3)) backend_parts_touch(w[i], 1);
+}
 
 extern uint32_t g_window_origin_lower_left_hack;
 uint32_t nvn_window_origin(void);
@@ -369,11 +401,10 @@ static float vp_sx = 1, vp_sy = 1, vp_ox = 0, vp_oy = 0;
 static float tex_sc[2][64][2];          // per bound texture slot: the contents' scale (for shaders' texel math)
 static float tex_fr[2][64][2];          // per bound texture slot: the part of the texture the contents occupy (Dynamic)
 static uint32_t tex_wh[2][64][2];       // per bound texture slot: guest size
-static int draw_bottle;                 // a fragment texture is the bottle's item icon (1) / model map (2): Escape Bottle
 static int draw_heart;                  // ... a HUD / file select heart's: heart colour (Cosmetics tab)
 static bool draw_item_cursor;           // a fragment texture is the Items page's cursor brackets
 static int draw_recolour[2];            // ... Cosmetics recolour textures: their classes (runtime/nvn/recolour.c)
-static char draw_recolour_names[512];   // ... their names (LARECOMP_LOG_RECOLOUR_AT, test)
+
 #define RSCALE_BUFFER_INDEX 18
 
 static int debug_pass_no;
@@ -519,15 +550,19 @@ static id<MTLCommandBuffer> cb_hist[CB_HIST];
 // results the CPU reads (texture-to-buffer and buffer-to-buffer copies) are flushed synchronously at translation,
 // so they don't depend on the fence. The frame timing counters would be read a frame before their GPU time is
 // known: in this mode an end counter reports the latest completed frame's GPU span (counters_resolve keeps it host
-// side and no longer writes the game's memory late - the game may have reused the slot). LARECOMP_GPU_OVERLAP=0:
-// off (the wait on the fence's own submission, as before).
+// side and no longer writes the game's memory late - the game may have reused the slot).
+// Off by default: DKCR's Unity doesn't double-buffer. It rewrites its dynamic vertex data (pool flags 0x22, ~1.7 MB a
+// frame in 1-1) in place as soon as the fence says the GPU is done with it, so with the fence a frame early a GPU
+// running late drew the HUD, the pause menu and the loading screen from vertices already cleared for the next frame:
+// nothing on screen, for whole sessions. Shown with every submission held back 10 ms: gone with the overlap, right
+// without. An M3 keeps 60 fps at 3840x2400 without it. LARECOMP_GPU_OVERLAP=1: on (tests).
 static uint64_t deferred_seq;  // (cb_lock) the fence the game was told is done but whose submission wasn't waited for
 static bool overlap_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = ENV("LARECOMP_GPU_OVERLAP");
-        on = !e || atoi(e) != 0;
-        LOG("[metal] GPU overlap %s (the game's frame fence waited one frame late; LARECOMP_GPU_OVERLAP=0: off)\n", on ? "on" : "off");
+        on = e && atoi(e) != 0;
+        LOG("[metal] GPU overlap %s (the game's frame fence waited one frame late; LARECOMP_GPU_OVERLAP=%d: %s)\n", on ? "on" : "off", !on, on ? "off" : "on");
     }
     return on;
 }
@@ -1053,6 +1088,7 @@ static void begin_pass(void) {
     if (chunk < 0) { const char *e = ENV("LARECOMP_CHUNK_PASSES"); chunk = e ? atoi(e) : 8; }
     if (chunk > 0 && cmdbuf && ++g_passes_in_cb >= chunk) renderer_submit();
     enc = [cb() renderCommandEncoderWithDescriptor:rp];
+    parts_told = 0;
     if (tp_on()) tp_push(TP_PASS)->obj = tp_obj(rp);
     opening_pass = false;
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
@@ -1120,12 +1156,14 @@ static id<MTLLibrary> clear_lib(int index) {
     return libs[index];
 }
 
+static bool depth_attached(uint32_t format) { return format && renderer_format_is_depth(format) && format != 0x31; }
+
 static void attachment_formats(MTLRenderPipelineDescriptor *pd) {
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i]) pd.colorAttachments[i].pixelFormat = view_texture(st.rt.color[i], &st.rt.cview[i], st.rt.has_cview[i], true, nil).pixelFormat;
     if (st.rt.depth) {
         MTLPixelFormat pf = renderer_pixel_format(st.rt.depth->format);
-        if (renderer_format_is_depth(st.rt.depth->format) && st.rt.depth->format != 0x31) pd.depthAttachmentPixelFormat = pf;
+        if (depth_attached(st.rt.depth->format)) pd.depthAttachmentPixelFormat = pf;
         if (renderer_format_has_stencil(st.rt.depth->format)) pd.stencilAttachmentPixelFormat = pf;
     }
     for (int i = 0; i < st.rt.ncolor; i++)
@@ -1155,7 +1193,7 @@ static void attachment_formats_rec(MTLRenderPipelineDescriptor *pd, const Shader
         if (r->color[i]) { pd.colorAttachments[i].pixelFormat = renderer_pixel_format(r->cview[i] ? r->cview[i] : r->color[i]); any = true; }
     if (r->depth) {
         MTLPixelFormat pf = renderer_pixel_format(r->depth);
-        if (renderer_format_is_depth(r->depth) && r->depth != 0x31) pd.depthAttachmentPixelFormat = pf;
+        if (depth_attached(r->depth)) pd.depthAttachmentPixelFormat = pf;
         if (renderer_format_has_stencil(r->depth)) pd.stencilAttachmentPixelFormat = pf;
     }
     if (any && r->samples > 1) pd.rasterSampleCount = r->samples;
@@ -1283,6 +1321,39 @@ static id<MTLBuffer> ring;
 static uint64_t ring_off;
 #define RING_SIZE (64u << 20)
 
+// Buffer copies done by the GPU, in command order (copy_buffer): until one has run, what the CPU reads of its destination
+// while it translates (ring_alloc's copies, rebuilt indices) comes from `data`, a copy of its source.
+#define BUFCOPY_MAX 64
+#define BUFCOPY_BYTES (1u << 20)
+static struct { uint64_t dst, size; uint8_t *data; id<MTLCommandBuffer> cb; } bufcopy[BUFCOPY_MAX];  // (oldest first)
+static int nbufcopy;
+static void bufcopy_expire(void) {
+    int n = 0;
+    while (n < nbufcopy && bufcopy[n].cb.status >= MTLCommandBufferStatusCompleted) { free(bufcopy[n].data); bufcopy[n++].cb = nil; }
+    if (!n) return;
+    for (int i = n; i < nbufcopy; i++) bufcopy[i - n] = bufcopy[i];
+    nbufcopy -= n;
+    for (int i = nbufcopy; i < nbufcopy + n; i++) bufcopy[i].cb = nil, bufcopy[i].data = NULL;
+}
+static bool bufcopy_over(uint64_t addr, uint64_t size) {  // a copy into part of this range hasn't run yet
+    if (nbufcopy) bufcopy_expire();
+    for (int i = 0; i < nbufcopy; i++) if (addr < bufcopy[i].dst + bufcopy[i].size && addr + size > bufcopy[i].dst) return true;
+    return false;
+}
+// Where the CPU reads [p, p + size) from. tmp: for a range only partly in copies, put together there (free it).
+static const void *bufcopy_read(const void *p, uint64_t size, void **tmp) {
+    *tmp = NULL;
+    uint64_t a = (uint64_t)(uintptr_t)p;
+    if (!nbufcopy || a < HEAP_BASE || a - HEAP_BASE >= HEAP_MAX || !bufcopy_over(a, size)) return p;
+    uint8_t *t = malloc(size);
+    memcpy(t, p, size);
+    for (int i = 0; i < nbufcopy; i++) {  // (in order: a later copy over an earlier one)
+        uint64_t lo = MAX(a, bufcopy[i].dst), hi = MIN(a + size, bufcopy[i].dst + bufcopy[i].size);
+        if (lo < hi) memcpy(t + (lo - a), bufcopy[i].data + (lo - bufcopy[i].dst), hi - lo);
+    }
+    return *tmp = t;
+}
+
 static uint64_t ring_alloc(const void *data, uint64_t size) {
     if (!ring) ring = [dev newBufferWithLength:RING_SIZE options:MTLResourceStorageModeShared];
     uint64_t aligned = (ring_off + 255) & ~255ull;
@@ -1291,7 +1362,9 @@ static uint64_t ring_alloc(const void *data, uint64_t size) {
         ring = [dev newBufferWithLength:(size > RING_SIZE ? size : RING_SIZE) options:MTLResourceStorageModeShared];
         aligned = 0;
     }
-    memcpy((uint8_t *)ring.contents + aligned, data, size);
+    void *tmp;
+    memcpy((uint8_t *)ring.contents + aligned, bufcopy_read(data, size, &tmp), size);
+    free(tmp);
     ring_off = aligned + size;
     return aligned;
 }
@@ -1453,7 +1526,7 @@ static void tape_copy_small(uint64_t addr, uint64_t size) {
 }
 
 static void bind_guest(id<MTLRenderCommandEncoder> e, bool vertex_stage, uint64_t addr, uint64_t size, int index) {
-    if (addr >= HEAP_BASE && addr + size <= HEAP_BASE + HEAP_MAX && (addr & 3) == 0) {
+    if (addr >= HEAP_BASE && addr + size <= HEAP_BASE + WINDOW_MAX && (addr & 3) == 0) {
         bind_note(0, addr, size);  // (LARECOMP_LOG_BINDS: the race detector still reports the rewrites; copied, they are harmless)
         snap_note_vertex_bind(addr, size);
         id<MTLBuffer> ivb; uint64_t ivo;
@@ -1464,7 +1537,9 @@ static void bind_guest(id<MTLRenderCommandEncoder> e, bool vertex_stage, uint64_
         if (!dyn_copy(addr, size)) {
             tape_copy_small(addr, size);
             if (!iv_sub_buf) tape_note_inplace(addr, size);
-            E_buf(vertex_stage ? 0 : 1, g_guest_buffer, addr - HEAP_BASE, index);
+            uint64_t off;
+            id<MTLBuffer> b = backend_guest_range(addr, size, &off);
+            E_buf(vertex_stage ? 0 : 1, b, off, index);
             return;
         }
     }
@@ -1654,6 +1729,10 @@ static void archive_tag(char *out, size_t n) {
     shader_cache_tag(out, n, gpu);
 }
 
+bool renderer_program_store(void) { return false; }
+bool renderer_programs_whole(uint64_t version) { (void)version; return false; }
+void renderer_programs_set_whole(uint64_t version) { (void)version; }
+bool renderer_dynamic_blend(void) { return false; }  // (shader_prep.h)
 void renderer_status_frame(void) {}  // (shader_prep.h; the start screen shows the preparation on Metal)
 void renderer_cache_tag(char *out, size_t n) {  // (shader_prep.h)
     if (dev) archive_tag(out, n);
@@ -1852,7 +1931,8 @@ static void compile_program(Prog *pr) {
 static bool translate_program(Prog *pr, const uint8_t *vcode, size_t vmax, const uint8_t *fcode, size_t fmax,
                               ShaderKey *vkey, ShaderKey *fkey, uint64_t vaddr, uint64_t faddr) {
     maxwell_gmem_base = HEAP_BASE;
-    maxwell_gmem_size = HEAP_MAX;
+    maxwell_gmem_size = WINDOW_MAX;
+    maxwell_gmem_part_shift = backend_window_part_shift();
     pr->vi = slow_translate(vcode, vmax, STAGE_VERTEX, vkey);
     if (!pr->vi->msl) {
         LOG("[shader] VS translate failed: %s (code %llx)\n", pr->vi->error, vaddr);
@@ -1908,7 +1988,7 @@ static Prog *prep_find_prog(uint64_t k) {
     return pr;
 }
 
-static void prog_fp_check(Prog *pr, NvnProgram *p) {  // (the lookups below are by code address: shader_prep.h)
+static void prog_fp_check(Prog *pr, NvnProgram *p) {  // (the lookups below are by code address and hash: shader_prep.h)
     shader_fp_check(&pr->fp[0], &p->stages[0], "vs");
     shader_fp_check(&pr->fp[1], &p->stages[1], "fs");
 }
@@ -1917,7 +1997,11 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
     if (!(p->stage_mask & 1) || !(p->stage_mask & 2)) return nil;
     // fast path: hash of the code addresses and keys
     uint64_t h = 0xcbf29ce484222325ull;
-    for (int i = 0; i < 2; i++) { uint64_t a = p->stages[i].code_addr; for (int k = 0; k < 8; k++) { h ^= (a >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; } }
+    // (and the code's hash: the game loads other shaders at addresses it used before, vulkan/exec.c get_program_)
+    for (int i = 0; i < 2; i++) {
+        uint64_t a[2] = {p->stages[i].code_addr, p->stages[i].hash};
+        for (int j = 0; j < 2; j++) for (int k = 0; k < 8; k++) { h ^= (a[j] >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
+    }
     const uint8_t *vb = (const uint8_t *)vkey;
     for (size_t i = 0; i < sizeof *vkey; i++) { h ^= vb[i]; h *= 0x100000001B3ull; }
     for (int i = 0; i < 8; i++) { h ^= fkey->rt_kind[i]; h *= 0x100000001B3ull; }
@@ -1935,7 +2019,8 @@ static Prog *get_program(NvnProgram *p, ShaderKey *vkey, ShaderKey *fkey) {
     char kb[2 * (sizeof *vkey + 8) + 1], *kp = kb;
     for (size_t i = 0; i < sizeof *vkey; i++) kp += snprintf(kp, 3, "%02x", vb[i]);
     for (int i = 0; i < 8; i++) kp += snprintf(kp, 3, "%02x", fkey->rt_kind[i]);
-    NSString *key = [NSString stringWithFormat:@"%llx/%llx/%s", p->stages[0].code_addr, p->stages[1].code_addr, kb];
+    NSString *key = [NSString stringWithFormat:@"%llx:%llx/%llx:%llx/%s", p->stages[0].code_addr, p->stages[0].hash,
+                     p->stages[1].code_addr, p->stages[1].hash, kb];
     Prog *pr = cache[key];
     if (!pr) {  // prepared before the game (the same code and keys)
         uint64_t vh = shader_stage_hash(&p->stages[0]), fh = shader_stage_hash(&p->stages[1]), ck = prog_content_key(vh, fh, vkey, fkey);
@@ -2171,7 +2256,6 @@ static id<MTLTexture> sampled_texture(NvnTexture *t, const NvnTextureView *v, bo
     return tex;
 }
 
-
 // ---- render-target feedback: a draw that samples one of the pass's own attachments (e.g. depth
 // bound for testing while the shader reads it) gets a snapshot copy, as sampling an attachment of the
 // current Metal pass is undefined.
@@ -2331,8 +2415,7 @@ static int sampler_slots(int n, __strong id<MTLSamplerState> *smp, NvnSamplerDes
 
 static void bind_textures(int stage, ShaderInfo *si) {
     if (stage == 1) {
-        draw_bottle = draw_heart = draw_recolour[0] = draw_recolour[1] = 0, draw_item_cursor = false;
-        draw_recolour_names[0] = 0;
+        draw_heart = draw_recolour[0] = draw_recolour[1] = 0, draw_item_cursor = false;
     }
     bool mapped = si->ntex > MSL_MAX_SAMPLERS;  // (fragment only: the translator refuses such vertex shaders)
     __strong id<MTLSamplerState> msmp[64];
@@ -2352,30 +2435,10 @@ static void bind_textures(int stage, ShaderInfo *si) {
             else if (e->dead_format) nvn_dead_slot_sampled(e, tic);
             if (e->tex && stage == 1) {
                 extern int renderer_texpatch_of(NvnTexture *t);
-                extern int texpatch_bottle_kind(int id);
-                extern int texpatch_heart_kind(int id);
-                extern bool texpatch_is_item_cursor(int id);
                 int id = renderer_texpatch_of(e->tex);
-                extern void texpatch_note_draw(int id);
                 texpatch_note_draw(id);
-                if (!draw_bottle) draw_bottle = texpatch_bottle_kind(id);
-                if (texpatch_bottle_kind(id) == 1) {  // the Hint Sheet: the dungeon map's icon in place (hint_sheet.c)
-                    extern bool hint_sheet_icon_draw(const float *ui, uint32_t ui_size);
-                    extern NvnTexture *texpatch_hint_icon(void);
-                    NvnTexture *ht;
-                    if (hint_sheet_icon_draw((const float *)(uintptr_t)st.ubuf[0][0].addr, (uint32_t)st.ubuf[0][0].size) &&
-                        (ht = texpatch_hint_icon())) {
-                        static NvnTextureView none;
-                        tex = sampled_texture(ht, &none, false, st_->type);
-                    }
-                }
                 if (!draw_heart) draw_heart = texpatch_heart_kind(id);
                 recolour_add(draw_recolour, recolour_class_of(id));
-                if (recolour_name(id)) {
-                    size_t n = strlen(draw_recolour_names);
-                    snprintf(draw_recolour_names + n, sizeof draw_recolour_names - n, " t%d=%s(%d)", i, recolour_name(id),
-                             recolour_class_of(id));
-                }
                 draw_item_cursor |= texpatch_is_item_cursor(id);
             }
             if (e->tex && i < 64) {
@@ -2485,7 +2548,7 @@ static void bind_textures(int stage, ShaderInfo *si) {
 // again when the level changes or after 10 s unused. With the write watch below (the default) a compute-only range
 // starts in place and is copied from the first CPU store into it instead - the probe is the fallback.
 // ~100 KB copied and hashed per frame in the field.
-// LARECOMP_OVERLAP_SNAP=0: off (everything in place).
+// LARECOMP_OVERLAP_SNAP=1: on (off by default: everything in place, see snap_on).
 #define SNAP_RING (16u << 20)
 enum { RS_PROBE, RS_COPY, RS_PLACE };
 typedef struct { uint64_t addr, size, copy, pristine, hash, frame; uint32_t gen, level; uint8_t mode; bool cs_bound, draw_bound; } RangeState;
@@ -2494,15 +2557,18 @@ static int nrs;
 static uint64_t snap_ring_base, snap_ring_off;
 static uint32_t snap_gen = 1;  // (bumped when the table starts over)
 static uint32_t rs_level_gen = 1;
+// Off for DKCR, as in vulkan/exec.c: its window is the alias region (rt.h), which it maps sparsely (kernel.c
+// window_mapped), so the ring's place isn't free - copies there would land in memory the game mapped itself.
 static bool snap_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = ENV("LARECOMP_OVERLAP_SNAP");
-        on = (!e || atoi(e) != 0) && overlap_on();
+        on = e && atoi(e) != 0 && overlap_on();
+        if (!on) LOG("[metal] storage snapshots off: the game maps its memory anywhere in the window\n");
         if (on) {
             extern uint64_t kernel_heap_size(void);
-            snap_ring_base = HEAP_BASE + HEAP_MAX - SNAP_RING;
-            if (kernel_heap_size() > HEAP_MAX - SNAP_RING) { on = 0; LOG("[metal] storage snapshots off: the game's heap fills the range\n"); }
+            snap_ring_base = HEAP_BASE + WINDOW_MAX - SNAP_RING;
+            if (kernel_heap_size() > WINDOW_MAX - SNAP_RING) { on = 0; LOG("[metal] storage snapshots off: the game's heap fills the range\n"); }
             else LOG("[metal] storage buffers the CPU rewrites: copies at %llx (%u MB ring)\n", (unsigned long long)snap_ring_base, SNAP_RING >> 20);
         }
     }
@@ -2884,9 +2950,9 @@ static void bind_cbufs(int stage, ShaderInfo *si) {
         }
         uint64_t off = ring_alloc(src, size);  // snapshot, as later CPU writes must not leak in
         E_cbuf(stage, ring, off, k, cbi, size);
+        if (si->uses_gmem) parts_touch_pointers(src, size);
     }
 }
-
 
 // ------------------------------------------------------------------ compute
 // Compute driver constants (c0): 0x200 work group counts, 0x210 + 16*i uniform buffers (compute has
@@ -2932,7 +2998,8 @@ static uint64_t cs_content_key(uint64_t code_hash, const uint32_t local[3]) {
 
 static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max) {
     maxwell_gmem_base = HEAP_BASE;
-    maxwell_gmem_size = HEAP_MAX;
+    maxwell_gmem_size = WINDOW_MAX;
+    maxwell_gmem_part_shift = backend_window_part_shift();
     ShaderKey k = {0};
     cp->si = slow_translate(code, max, STAGE_COMPUTE, &k);
     if (!cp->si->msl) { LOG("[compute] translate failed: %s (code %llx)\n", cp->si->error, cp->code_addr); cp->failed = true; return false; }
@@ -2942,13 +3009,13 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max) {
 static CsProg *compute_program(NvnProgram *p) {
     NvnShaderStage *ss = &p->stages[5];
     if (!ss->code_addr) return NULL;
-    NSValue *key = [NSValue valueWithPointer:(void *)(uintptr_t)ss->code_addr];
+    NSString *key = [NSString stringWithFormat:@"%llx:%llx", ss->code_addr, ss->hash];  // (as get_program: addresses are reused)
     NSMutableDictionary *progs = g_cs_progs;
     if (!progs) progs = g_cs_progs = [NSMutableDictionary new];
     NSValue *v = progs[key];
     if (v) {
         CsProg *cp = v.pointerValue;
-        shader_fp_check(&cp->fp, ss, "cs");  // (keyed by code address: shader_prep.h)
+        shader_fp_check(&cp->fp, ss, "cs");  // (shader_prep.h)
         return cp->failed ? NULL : cp;
     }
     uint32_t local[3];
@@ -3072,6 +3139,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
                 if (size > r.size && r.size) size = r.size;
                 if (size < 16) size = 16;
                 off = ring_alloc((void *)(uintptr_t)r.addr, size);
+                if (si->uses_gmem) parts_touch_pointers((const void *)(uintptr_t)r.addr, size);
             } else {
                 static const uint8_t zeros[0x10000];
                 off = ring_alloc(zeros, size);
@@ -3080,7 +3148,13 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         [ce setBuffer:ring offset:off atIndex:k];
     }
     CST("gmem");
-    if (si->uses_gmem) [ce setBuffer:g_guest_buffer offset:0 atIndex:GMEM_BUFFER_INDEX];
+    if (si->uses_gmem) {
+        parts_touch_storage(5);
+        [ce setBuffer:backend_guest_table() offset:0 atIndex:GMEM_BUFFER_INDEX];
+        __unsafe_unretained id<MTLResource> *list;
+        int n = backend_window_part_shift() ? backend_parts(&list) : 0;
+        if (n) [ce useResources:list count:(NSUInteger)n usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    }
     CST("textures");
     bool cmapped = si->ntex > MSL_MAX_SAMPLERS;
     __strong id<MTLSamplerState> msmp[64];
@@ -3154,7 +3228,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         for (int i = 0; i < 16; i++) {
             Range r = st.sbuf[5][i];
             before[i][0] = r.addr ? range_hash(r.addr, r.size) : 0;
-            before[i][1] = r.addr && r.addr + r.size + 0x10000 <= HEAP_BASE + HEAP_MAX ? range_hash(r.addr + r.size, 0x10000) : 0;
+            before[i][1] = r.addr && r.addr + r.size + 0x10000 <= HEAP_BASE + WINDOW_MAX ? range_hash(r.addr + r.size, 0x10000) : 0;
             if (r.addr) bind_note(3, r.addr, r.size);
         }
     }
@@ -3178,7 +3252,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
                 int pf = nvn_pool_flags_at(r.addr);
                 if (range_hash(r.addr, r.size) != before[i][0]) { written |= 1u << i; seen[k].flags_w |= pf > 0 ? pf : 0x80000000; }
                 else seen[k].flags_in |= pf > 0 ? pf : 0x80000000;
-                if (r.addr + r.size + 0x10000 <= HEAP_BASE + HEAP_MAX && range_hash(r.addr + r.size, 0x10000) != before[i][1]) after |= 1u << i;
+                if (r.addr + r.size + 0x10000 <= HEAP_BASE + WINDOW_MAX && range_hash(r.addr + r.size, 0x10000) != before[i][1]) after |= 1u << i;
             }
             if (written != seen[k].written || after != seen[k].after || read != seen[k].read) {
                 seen[k].written = written; seen[k].after = after; seen[k].read = read;
@@ -3298,7 +3372,6 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
         st.ds[7], st.stencil_ref[0], st.stencil_ref[1], st.stencil_mask[0], st.stencil_vmask[0], st.blend[0][1], st.blend[0][2],
         st.blend[0][3], st.blend[0][4], st.blend[0][5], st.blend[0][6]);
 }
-
 
 // ---- pipeline cache keyed by a hash of the raw state that shapes the pipeline (avoids building a
 // descriptor and a string key per draw)
@@ -3458,814 +3531,8 @@ static id prep_find_pipe(NSString *body) {
     return p;
 }
 
-static bool wx_composite, wx_mirror;  // (draw_one: this draw is the scene composite - the weather goes on right after it)
+static bool wx_composite;  // (draw_one: this draw is the scene composite)
 static bool pause_backdrop;  // (draw_one: the pause screen's blurred scene, runtime/hle/pause_fill.c)
-static NvnTexture *wx_depth;  // the frame's scene depth (the latest scene-camera draw's depth attachment)
-static uint64_t wx_depth_frame = ~0ull;
-static float wx_zn, wx_zf = 1;  // (its depth range: the viewport's)
-static bool wx_dm1;  // (its depth mode: -1..1)
-// ------------------------------------------------------------------ snow on the ground (runtime/nvn/weather.h)
-// The overworld's scene pass draws its opaque things first - the level's model (vertex constant slot 4 of 912 / 928
-// bytes, one instance), the characters (Link, enemies, NPCs, animals: slot 4 of 1056 / 1072 bytes), grass tufts
-// (instanced), and the neighbouring rooms' models after them - then the blended things: blob shadows, water,
-// effects. Its depth comes from a depth-only pre-pass of most of the opaque draws (not Link's), which uses stencil bit
-// 0 (and only that): while there is snow every opaque draw, in the pre-pass and in the colour pass, also writes bit
-// 7 where it passes - clear for the level's model, set for anything else and for the water (part of the level's
-// model, told by its maps); bit 6 marks grass and bushes, both bits a character - so each pixel ends up telling
-// whether what shows there takes snow, and how. The cover goes on in
-// a pass of its own on the scene's colour target right before the first blended draw: from the scene depth, its
-// stencil (bit 7: left alone) and the camera (vertex constant slot 1, 1024 bytes: the view-projection first). One
-// full-screen triangle (reading the colour under it: Apple GPUs' framebuffer fetch); the footprints come from a
-// world-anchored trail map (1024 x 1024 texels over 32 x 32 units, wrapping; each texel the time a print was made
-// there, its height and its 32-unit cell), stamped first (a quad per new print).
-static const char *sc_src =
-    "#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "struct SF { float4 vp[4]; float4 ivp[4]; float4 screen, flags, zr, trail, tone; float shake[8]; float4 lvp[4]; float4 shd, shz, shade; };\n"
-    "struct SP { float4 a; float4 b; };\n"  // (SnowPrint: x y z t, ang side len wid)
-    "static float3 world_at(constant SF &w, float2 uv, float d) {\n"  // the world point of the scene depth d at uv
-    "  float2 m = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);\n"
-    "  if (w.flags.x > 0.5) m.y = -m.y;\n"
-    "  float z = (d - w.zr.x) / w.zr.y;\n"
-    "  if (w.flags.y > 0.5) z = z * 2.0 - 1.0;\n"
-    "  float4 q = float4(m, z, 1.0);\n"
-    "  float4 wp = float4(dot(w.ivp[0], q), dot(w.ivp[1], q), dot(w.ivp[2], q), dot(w.ivp[3], q));\n"
-    "  return wp.xyz / wp.w;\n"
-    "}\n"
-    "static float hash2(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }\n"
-    "static float vnoise(float2 p) {\n"
-    "  float2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);\n"
-    "  return mix(mix(hash2(i), hash2(i + float2(1.0, 0.0)), u.x), mix(hash2(i + float2(0.0, 1.0)), hash2(i + float2(1.0, 1.0)), u.x), u.y);\n"
-    "}\n"
-    // a new footprint into the trail map: 4 copies of its quad (the map wraps: a print over its edge goes on at the
-    // far side too); its shape a sole and a heel
-    "struct TO { float4 pos [[position]]; float2 u; float3 wp; float t; };\n"
-    "vertex TO sc_stamp_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant SF &w [[buffer(0)]],\n"
-    "                      constant SP *pr [[buffer(1)]]) {\n"
-    "  SP s = pr[iid >> 2u];\n"
-    "  uint c = iid & 3u;\n"
-    "  float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0) * 1.2;\n"
-    "  float2 fwd = float2(sin(s.b.x), cos(s.b.x)), rt = float2(fwd.y, -fwd.x);\n"
-    "  float2 wxz = s.a.xz + corner.x * rt * s.b.w * 0.5 + corner.y * fwd * s.b.z * 0.5;\n"
-    "  float N = w.zr.w, P = w.zr.z;\n"
-    "  float2 ctr = (s.a.xz / P - floor(s.a.xz / P)) * N;\n"
-    "  float2 sh = float2((c & 1u) ? (ctr.x > 0.5 * N ? -N : N) : 0.0, (c & 2u) ? (ctr.y > 0.5 * N ? -N : N) : 0.0);\n"
-    "  float2 tx = (wxz / P - floor(s.a.xz / P)) * N + sh;\n"
-    "  TO o;\n"
-    "  o.pos = float4(tx.x / N * 2.0 - 1.0, 1.0 - tx.y / N * 2.0, 0.0, 1.0);\n"
-    "  o.u = corner; o.wp = float3(wxz.x, s.a.y, wxz.y); o.t = s.a.w;\n"
-    "  return o;\n"
-    "}\n"
-    "fragment float4 sc_stamp_fs(TO in [[stage_in]], constant SF &w [[buffer(0)]]) {\n"
-    "  float2 a = (in.u - float2(0.0, 0.3)) / float2(0.95, 0.7), b = (in.u - float2(0.0, -0.6)) / float2(0.75, 0.42);\n"
-    "  if (dot(a, a) > 1.0 && dot(b, b) > 1.0) discard_fragment();\n"
-    "  return float4(in.t, in.wp.y, floor(in.wp.xz / w.zr.z));\n"
-    "}\n"
-    "struct VO { float4 pos [[position]]; };\n"
-    "vertex VO sc_vs(uint vid [[vertex_id]]) {\n"
-    "  VO o; o.pos = float4(vid == 1u ? 3.0 : -1.0, vid == 2u ? 3.0 : -1.0, 0.0, 1.0); return o;\n"
-    "}\n"
-    // how fresh a footprint is at world point p (1 just made .. 0 filled in again / none): the trail map's 4 texels
-    // around it (bilinear), each counted only if made at that height in p's own cell
-    "static float sc_print(constant SF &w, texture2d<float> tr, float3 p) {\n"
-    "  float N = w.zr.w, P = w.zr.z;\n"
-    "  float2 a = p.xz / P * N - 0.5, i0 = floor(a), f = a - i0;\n"
-    "  float s = 0.0;\n"
-    "  for (int k = 0; k < 4; k++) {\n"
-    "    float2 A = i0 + float2(float(k & 1), float(k >> 1));\n"
-    "    float2 cell = floor(A / N), t = A - cell * N;\n"
-    "    float4 v = tr.read(uint2(t));\n"
-    "    float wt = ((k & 1) ? f.x : 1.0 - f.x) * ((k >> 1) ? f.y : 1.0 - f.y);\n"
-    "    if (v.x > 0.0 && all(v.zw == cell) && abs(v.y - p.y) < 0.6) s += wt * exp(-max(w.flags.w - v.x, 0.0) / w.trail.x);\n"
-    "  }\n"
-    "  return s;\n"
-    "}\n"
-    // the height of the wide flat ground `step` pixels at a time along the screen's y from q (1e9: none) - the first
-    // two samples at the same height, then the same height again two and four times as far on (sc_fs: drifts)
-    // the analysis' far samples (sc_flat, the rings in sc_half_fs) from the prep pass: per cell, its world point and
-    // what it is (w: 0 the level's model, 1 a character / grass, 2 sky) - the cell nearest the depth pixel qq
-    "static float4 sc_at(constant SF &w, texture2d<float> pp, int2 qq) {\n"
-    "  int2 g = int2(round(float2(qq) * w.screen.xy / w.screen.zw / w.trail.z));\n"
-    "  return pp.read(uint2(clamp(g, int2(0), int2(pp.get_width(), pp.get_height()) - 1)));\n"
-    "}\n"
-    "static float sc_flat(constant SF &w, texture2d<float> pp, int2 q, int2 mx, int step) {\n"
-    "  float yl = 1e9, yp = 1e9;\n"
-    "  int jl = 0;\n"
-    "  for (int j = 1; j <= 4 && yl > 1e8; j++) {\n"
-    "    float4 a = sc_at(w, pp, clamp(q + int2(0, step * j), int2(0), mx));\n"
-    "    float y = a.w < 0.5 ? a.y : 1e9;\n"
-    "    if (y < 1e8 && abs(y - yp) < 0.03) yl = min(y, yp), jl = j;\n"
-    "    yp = y;\n"
-    "  }\n"
-    "  if (yl > 1e8) return 1e9;\n"
-    "  for (int j = 2; j <= 4; j += 2) {\n"
-    "    float4 a = sc_at(w, pp, clamp(q + int2(0, step * jl * j), int2(0), mx));\n"
-    "    float y = a.w < 1.5 ? a.y : 1e9;\n"
-    "    if (abs(y - yl) > 0.07) return 1e9;\n"
-    "  }\n"
-    "  return yl;\n"
-    "}\n"
-    "static float sc_eye(constant SF &w, float2 uv, float d) {\n"  // the eye depth of the scene depth d at uv
-    "  float2 m = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);\n"
-    "  if (w.flags.x > 0.5) m.y = -m.y;\n"
-    "  float z = (d - w.zr.x) / w.zr.y;\n"
-    "  if (w.flags.y > 0.5) z = z * 2.0 - 1.0;\n"
-    "  return 1.0 / dot(w.ivp[3], float4(m, z, 1.0));\n"
-    "}\n"
-    "constant float2 sc_hex[6] = {float2(1.0, 0.0), float2(0.5, 0.866), float2(-0.5, 0.866), float2(-1.0, 0.0), float2(-0.5, -0.866), float2(0.5, -0.866)};\n"
-    "constant float2 sc_ring[8] = {float2(0.924, 0.383), float2(0.383, 0.924), float2(-0.383, 0.924), float2(-0.924, 0.383),\n"
-    "                              float2(-0.924, -0.383), float2(-0.383, -0.924), float2(0.383, -0.924), float2(0.924, -0.383)};\n"
-    // the half-resolution pass: per 2x2 pixels, the snow's amount there before footprints (x), its surface's n.y
-    // (y) and bumpiness (z), and its eye depth (w: sc_fs only takes texels at its own depth - edges stay sharp)
-    "fragment float4 sc_prep_fs(VO in [[stage_in]], constant SF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]],\n"
-    "                           texture2d<uint> sv [[texture(2)]]) {\n"
-    "  int2 q = clamp(int2(floor(in.pos.xy) * w.trail.z * w.screen.zw / w.screen.xy), int2(0), int2(w.screen.zw) - 1);\n"
-    "  float d = dt.read(uint2(q));\n"
-    "  if (d >= 0.99999) return float4(0.0, 1e9, 0.0, 2.0);\n"
-    "  uint m = sv.read(uint2(q)).r;\n"  // (a character or grass - or a face tree, stencil slot 7: not a wall)
-    "  return float4(world_at(w, (float2(q) + 0.5) / w.screen.zw, d), ((m & 0xC0u) || ((m >> 1) & 7u) == 7u) ? 1.0 : 0.0);\n"
-    "}\n"
-    "fragment float4 sc_half_fs(VO in [[stage_in]], constant SF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]],\n"
-    "                           texture2d<uint> sv [[texture(2)]], texture2d<float> ct [[texture(3)]],\n"
-    "                           texture2d<float> pp [[texture(5)]]) {\n"
-    "  int2 mx = int2(w.screen.zw) - 1;\n"
-    "  int2 q = clamp(int2(floor(in.pos.xy) * w.trail.z * w.screen.zw / w.screen.xy), int2(0), mx);\n"
-    "  float2 e = 1.0 / w.screen.zw;\n"
-    "  float d = dt.read(uint2(q));\n"
-    "  float4 none = float4(0.0, 1.0, 0.0, d < 0.99999 ? sc_eye(w, (float2(q) + 0.5) * e, d) : 1e6);\n"
-    "  if (d >= 0.99999 || (sv.read(uint2(q)).r & 0xC0u)) return none;\n"
-    // the surface's normal over a ring of 6 depth samples ~6 pixels (at 1080p) around it: the cross products of
-    // neighbouring samples, summed (a plane fit). Samples across a depth gap (further than 3x the ring's own size at
-    // this depth) are left out: no normals across edges, and seams, one-pixel steps and leaves average out - stable
-    // as the view moves. flat: how alike the pieces were (1 a plane, lower on leaves and bumpy models)
-    "  float rad = max(2.0, round(6.0 * w.screen.w / 1080.0));\n"
-    "  float3 p = world_at(w, (float2(q) + 0.5) * e, d), v[6];\n"  // (on the depth's own grid, as the ring)
-    "  float lim = 3.0 * length(world_at(w, (float2(q) + float2(0.5 + rad, 0.5)) * e, d) - p);\n"
-    "  bool ok[6];\n"
-    "  int nok = 0;\n"
-    "  for (int i = 0; i < 6; i++) {\n"
-    "    int2 o = int2(round(sc_hex[i] * rad));\n"
-    "    int2 qq = clamp(q + o, int2(0), mx);\n"
-    "    float dk = dt.read(uint2(qq));\n"
-    "    v[i] = world_at(w, (float2(qq) + 0.5) * e, dk) - p;\n"
-    "    ok[i] = dk < 0.99999 && length(v[i]) < lim && any(o != int2(0));\n"
-    "    nok += ok[i] ? 1 : 0;\n"
-    "  }\n"
-    "  float3 ns = float3(0.0);\n"
-    "  float nl = 0.0;\n"
-    "  for (int i = 0; i < 6; i++) {\n"
-    "    int j = i == 5 ? 0 : i + 1;\n"
-    "    if (!ok[i] || !ok[j]) continue;\n"
-    "    float3 c = cross(v[i], v[j]);\n"
-    "    ns += c; nl += length(c);\n"
-    "  }\n"
-    "  if (nok < 2 || nl <= 0.0 || length(ns) < 1e-9) return none;\n"
-    "  float3 n = normalize(ns);\n"
-    "  float flat = length(ns) / nl;\n"
-    "  float4 cq = float4(w.ivp[0].z * -1.0 + w.ivp[0].w, w.ivp[1].z * -1.0 + w.ivp[1].w, w.ivp[2].z * -1.0 + w.ivp[2].w, w.ivp[3].z * -1.0 + w.ivp[3].w);\n"
-    "  if (dot(n, cq.xyz / cq.w - p) < 0.0) n = -n;\n"  // (facing the camera)
-    // how much faces up (soft), less on bumpy models, faded out near depth edges (where the ring is cut)
-    "  float rough = saturate((0.9 - flat) / 0.6);\n"
-    "  float up = smoothstep(0.35, 0.85, n.y) * (1.0 - 0.45 * rough) * mix(0.6, 1.0, smoothstep(2.0, 4.5, float(nok)));\n"
-    // drifts: the foot of anything upright (walls, rocks, tree trunks, the grass fringes along their bases) is
-    // buried - a pixel 0-0.15 above the flat ground just in front of it takes snow whatever way it faces (never one
-    // below it: the inside of a well). The ground: down the screen from it (sc_flat: the level's model only), and only
-    // a wide flat - not the narrow top of a well's rim, a fence rail or a roof's slats (no drifts on those). Nothing
-    // here depends on the weather's probes: the same wherever the view is
-    "  int down = int(rad * 1.5) * (w.flags.x > 0.5 ? -1 : 1);\n"  // (the depth's rows run up the screen when flipped)
-    "  if (up < 0.999) {\n"  // (already all up: nothing to add)
-    "    float dh = p.y - sc_flat(w, pp, q, mx, down);\n"
-    "    up = max(up, smoothstep(-0.06, -0.02, dh) * (1.0 - smoothstep(0.05, 0.15, dh)));\n"
-    "  }\n"
-    // and their caps: the grass fringe along the top edge of a cliff or a wall, just under the flat top behind it
-    // (up the screen), is buried too (0-0.12 under it; the top wide flat again: not a well's rim)
-    "  if (up < 0.999) {\n"
-    "    float dt2 = sc_flat(w, pp, q, mx, -down) - p.y;\n"
-    "    up = max(up, smoothstep(-0.04, 0.0, dt2) * (1.0 - smoothstep(0.06, 0.12, dt2)));\n"
-    "  }\n"
-
-    "  float3 c = ct.read(uint2(clamp(int2(float2(q) * w.screen.xy / w.screen.zw), int2(0), int2(w.screen.xy) - 1))).rgb;\n"
-    "  float mc = max(c.r, max(c.g, c.b));\n"
-    // patchy at first (where the noise is low), then everywhere; thin at first, then thick
-    "  float cover = w.flags.z;\n"
-    "  float2 pr = float2(p.x * 0.8 + p.z * 0.6, p.z * 0.8 - p.x * 0.6);\n"  // (turned: no grid-aligned patches)
-    "  float nz = vnoise(pr * 0.4) * 0.65 + vnoise(pr * 1.3) * 0.35;\n"
-    "  float patch = smoothstep(0.0, 1.0, saturate((cover * 1.45 - nz) / 0.25));\n"
-    "  float dust = 0.35 * smoothstep(0.0, 0.4, cover) * (0.6 + 0.4 * vnoise(pr * 2.5));\n"  // (a light dusting first)
-    "  float k = up * max(patch * (0.45 + 0.55 * smoothstep(0.0, 0.85, cover)), dust);\n"
-    "  if (k <= 0.0) return none;\n"
-    // openings - doorways, windows, holes: none in there. What shows through one is hemmed in: most of a wider ring
-    // (~48 pixels: a doorway is ~100 wide, a window ~40) rises above its surface's plane (ground by a wall has the
-    // wall on one side only). Only the level's model counts, not a character or a fence post standing by (Link in a
-    // doorway). That cuts only a dark recess (shadows on the ground are as dark as a doorway, but not hemmed in);
-    // lit ground goes only when nearly all the ring rises well above it in world height (0.5-0.9: a roof's tiles,
-    // ridges and its slope never count - a plane-relative test there flipped roof snow on and off as the view moved)
-    "  float above = 0.0, rise = 0.0;\n"
-    "  int valid = 0;\n"
-    "  for (int i = 0; i < 8; i++) {\n"
-    "    float4 a = sc_at(w, pp, clamp(q + int2(round(sc_ring[i] * rad * 8.0)), int2(0), mx));\n"
-    "    if (a.w > 0.5) continue;\n"
-    "    valid++;\n"
-    "    float3 vq = a.xyz - p;\n"
-    "    above += smoothstep(0.2, 0.4, dot(vq, n));\n"
-    "    rise += smoothstep(0.5, 0.9, vq.y);\n"
-    "  }\n"
-    "  if (valid >= 3) {\n"
-    "    float hem = above / float(valid);\n"
-    "    k *= 1.0 - max(smoothstep(0.45, 0.62, hem) * (1.0 - smoothstep(0.03, 0.05, mc)), smoothstep(0.75, 0.9, rise / float(valid)));\n"
-    "  }\n"
-    "  if (k <= 0.0) return none;\n"
-    // alcoves - a doorstep inside a doorway's arch, lit or not: walls rise close by on the left, the right and behind
-    // (up the screen) all three (ground by a wall or in a corner has two at most), and the doorway's dark opening is
-    // right behind it. Each side: the highest of a few samples out to ~90 pixels (at 1080p: a doorway is ~100 wide),
-    // the level's model only - not the face trees by Crazy Tracy's (stencil slot 7, the prep: ground among them is
-    // open ground) - ramped over 0.4-0.7 in world height. The opening: the darkest of the samples behind, near black.
-    // (Without it the dead end of a walkway between two walls, a lit wall behind it, went bare - and back, frame by
-    // frame, as the samples moved with the camera: issue #575, by the well in Mabe Village)
-    "  float side[3], dark = 0.0;\n"
-    "  int2 dirs[3] = {int2(-1, 0), int2(1, 0), int2(0, w.flags.x > 0.5 ? 1 : -1)};\n"
-    "  for (int d = 0; d < 3; d++) {\n"
-    "    side[d] = 0.0;\n"
-    "    for (int j = 3; j <= 15; j += 4) {\n"
-    "      int2 qq = clamp(q + dirs[d] * int(rad * float(j)), int2(0), mx);\n"
-    "      if (d == 2) {\n"
-    "        float3 cb = ct.read(uint2(clamp(int2(float2(qq) * w.screen.xy / w.screen.zw), int2(0), int2(w.screen.xy) - 1))).rgb;\n"
-    "        dark = max(dark, 1.0 - smoothstep(0.02, 0.03, max(cb.r, max(cb.g, cb.b))));\n"
-    "      }\n"
-    "      float4 a = sc_at(w, pp, qq);\n"
-    "      if (a.w > 0.5) continue;\n"
-    "      side[d] = max(side[d], smoothstep(0.4, 0.7, a.y - p.y));\n"
-    "    }\n"
-    "  }\n"
-    "  k *= 1.0 - min(side[0], min(side[1], side[2])) * dark;\n"
-    "  if (k <= 0.0) return none;\n"
-    "  return float4(k, n.y, rough, sc_eye(w, (float2(q) + 0.5) * e, d));\n"
-    "}\n"
-    // the game's cast shadow at world point p (1 lit .. 0 in shadow): its shadow map, read with the light's matrix
-    // from its shadow pass, as its lit shaders do (four compare taps one texel apart, each bilinear - soft edges)
-    "static float sc_shadow(constant SF &w, depth2d<float> sm, float3 p) {\n"
-    "  if (w.shd.x < 0.5) return 1.0;\n"
-    "  float4 q = float4(p, 1.0);\n"
-    "  float4 l = float4(dot(w.lvp[0], q), dot(w.lvp[1], q), dot(w.lvp[2], q), dot(w.lvp[3], q));\n"
-    "  l.xyz /= l.w;\n"
-    "  float2 uv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);\n"  // (the map's rows: the scene's convention, sc_fs' world_at)
-    "  if (w.flags.x > 0.5) uv.y = 1.0 - uv.y;\n"
-    "  float z = w.shd.y > 0.5 ? l.z * 0.5 + 0.5 : l.z;\n"
-    "  z = w.shz.x + w.shz.y * z - w.shz.z;\n"
-    "  if (any(uv <= 0.0) || any(uv >= 1.0) || z >= 1.0) return 1.0;\n"
-    "  float2 a = uv * w.shd.zw - 1.0, f = a - floor(a);\n"  // (the four taps' 2x2 texels overlap: 3x3 of them, weighed)
-    "  int2 i0 = int2(floor(a)), mx = int2(w.shd.zw) - 1;\n"
-    "  float3 wx = float3(1.0 - f.x, 1.0, f.x) * 0.5, wy = float3(1.0 - f.y, 1.0, f.y) * 0.5;\n"
-    "  float s = 0.0;\n"
-    "  for (int j = 0; j < 3; j++)\n"
-    "    for (int i = 0; i < 3; i++)\n"
-    "      s += (z <= sm.read(uint2(clamp(i0 + int2(i, j), int2(0), mx))) ? wx[i] * wy[j] : 0.0);\n"
-    "  return s;\n"
-    "}\n"
-    // the cover at full resolution: the half-resolution pass' amount from its texels at this pixel's depth (bilinear,
-    // weighed by how alike their depths are: no blur across an edge), then the exact per-pixel parts - characters
-    // left alone, near-black pixels left alone, the footprints, the snow's light
-    "fragment half4 sc_fs(VO in [[stage_in]], constant SF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]],\n"
-    "                     texture2d<float> tr [[texture(1)]], texture2d<uint> sv [[texture(2)]],\n"
-    "                     texture2d<float> hf [[texture(4)]], depth2d<float> smap [[texture(6)]], half4 dst [[color(0)]]) {\n"
-    "  float2 uv = in.pos.xy / w.screen.xy;\n"
-    "  int2 mx = int2(w.screen.zw) - 1;\n"
-    "  int2 q = clamp(int2(uv * w.screen.zw), int2(0), mx);\n"
-    "  uint4 sm = sv.read(uint2(q));\n"
-    "  if (abs(w.trail.y - 2.0) < 0.5) return half4((sm.r & 0x80u) ? 1.0h : 0.0h, (sm.r & 1u) ? 1.0h : 0.0h, (sm.r & 0x40u) ? 1.0h : 0.0h, 1.0h);\n"  // (test)
-    "  if (abs(w.trail.y - 3.0) < 0.5 && dt.read(uint2(q)) < 0.99999) return half4(half3(sc_shadow(w, smap, world_at(w, (float2(q) + 0.5) / w.screen.zw, dt.read(uint2(q))))), 1.0h);\n"  // (test: the shadow term)
-    "  if ((sm.r & 0xC0u) == 0x80u) return dst;\n"  // (the water, or anything else that isn't the level's: no snow on it)
-    "  float d = dt.read(uint2(q));\n"
-    "  if (d >= 0.99999) return dst;\n"
-    "  float3 c = float3(dst.rgb);\n"
-    "  float mc = max(c.r, max(c.g, c.b));\n"
-    // characters: a dusting on what faces up - the top of a head, shoulders, an animal's back (issue #574). The
-    // normal from the depth a few pixels around, on the same character only (no normals across its outline: per axis
-    // the nearer side); no world-anchored patches (they would slide over a walking character), the picture's own light
-    "  if ((sm.r & 0xC0u) == 0xC0u) {\n"
-    "    float2 e = 1.0 / w.screen.zw;\n"
-    "    int r = int(max(1.0, round(2.0 * w.screen.w / 1080.0)));\n"
-    "    float3 p = world_at(w, (float2(q) + 0.5) * e, d), ax[2];\n"
-    "    float ez = sc_eye(w, (float2(q) + 0.5) * e, d);\n"
-    "    float lim = 2.5 * length(world_at(w, (float2(q) + float2(0.5 + float(r), 0.5)) * e, d) - p);\n"  // (a step of r pixels at this depth, facing the camera: 2.5x)
-    "    int nax = 0;\n"
-    "    for (int a = 0; a < 2; a++) {\n"
-    "      float best = 1e9;\n"
-    "      for (int sgn = -1; sgn <= 1; sgn += 2) {\n"
-    "        int2 qq = clamp(q + (a == 0 ? int2(sgn * r, 0) : int2(0, sgn * r)), int2(0), mx);\n"
-    "        float dk = dt.read(uint2(qq));\n"
-    "        if (all(qq == q) || (sv.read(uint2(qq)).r & 0xC0u) != 0xC0u || dk >= 0.99999) continue;\n"
-    "        float3 v = world_at(w, (float2(qq) + 0.5) * e, dk) - p;\n"
-    "        float dz = abs(sc_eye(w, (float2(qq) + 0.5) * e, dk) - ez);\n"
-    "        if (length(v) > lim || dz >= best) continue;\n"
-    "        best = dz, ax[a] = v * float(sgn);\n"
-    "      }\n"
-    "      nax += best < 1e8 ? 1 : 0;\n"
-    "    }\n"
-    "    if (nax < 2) return dst;\n"
-    "    float3 n = cross(ax[0], ax[1]);\n"
-    "    if (length(n) < 1e-12) return dst;\n"
-    "    n = normalize(n);\n"
-    "    float4 cq = float4(w.ivp[0].z * -1.0 + w.ivp[0].w, w.ivp[1].z * -1.0 + w.ivp[1].w, w.ivp[2].z * -1.0 + w.ivp[2].w, w.ivp[3].z * -1.0 + w.ivp[3].w);\n"
-    "    if (dot(n, cq.xyz / cq.w - p) < 0.0) n = -n;\n"  // (facing the camera)
-    "    float k = smoothstep(0.72, 0.95, n.y) * 0.35 * smoothstep(0.1, 0.8, w.flags.z);\n"
-    "    if (k <= 0.0) return dst;\n"
-    "    if (w.trail.y > 0.5) return half4(mix(dst, half4(1.0, 0.0, 0.0, 1.0), half(k)));\n"
-    "    float3 col = w.tone.rgb * (0.3 + 0.7 * saturate(mc / w.tone.w));\n"
-    "    return half4(half3(mix(c, col, k)), dst.a);\n"
-    "  }\n"
-    // grass and bushes: a dusting - patches in the world (low frequency: they don't crawl as the blades sway), more
-    // on the lit tips and tops than in the shaded depths of a tuft (by the picture's own brightness, which moves
-    // with the blades; no normals from the depth of thin blades), a third at most, in patches over a few percent - still clearly grass
-    "  if (sm.r & 0x40u) {\n"
-    "    float3 p = world_at(w, (float2(q) + 0.5) / w.screen.zw, d);\n"
-    "    float2 pr = float2(p.x * 0.8 + p.z * 0.6, p.z * 0.8 - p.x * 0.6);\n"
-    "    float cover = w.flags.z;\n"
-    "    float nz = vnoise(pr * 0.7) * 0.55 + vnoise(pr * 2.6) * 0.45;\n"
-    "    float patch = smoothstep(0.62 - 0.22 * cover, 0.78 - 0.22 * cover, nz);\n"  // (never all of it: ~1/3 at most)
-    "    float tip = smoothstep(0.03, 0.25, mc / w.tone.w);\n"
-    "    float k = (0.06 + 0.3 * patch) * tip * smoothstep(0.1, 0.8, cover);\n"
-    "    if (w.trail.y > 0.5) return half4(mix(dst, half4(1.0, 0.0, 0.0, 1.0), half(k)));\n"
-    "    float3 col = w.tone.rgb * (0.55 + 0.45 * saturate(mc / w.tone.w));\n"
-    "    return half4(half3(mix(c, col, k)), dst.a);\n"
-    "  }\n"
-    "  float2 e = 1.0 / w.screen.zw;\n"
-    "  float ez = sc_eye(w, (float2(q) + 0.5) * e, d);\n"
-    "  float2 hp = in.pos.xy / w.trail.z - 0.5;\n"
-    "  int2 h0 = int2(floor(hp)), hm = int2(hf.get_width(), hf.get_height()) - 1;\n"
-    "  float2 f = hp - float2(h0);\n"
-    "  float4 acc = float4(0.0);\n"
-    "  float wsum = 0.0, best = 1e9;\n"
-    "  float4 near = float4(0.0, 1.0, 0.0, 0.0);\n"
-    "  for (int i = 0; i < 4; i++) {\n"
-    "    int2 o = int2(i & 1, i >> 1);\n"
-    "    float4 t = hf.read(uint2(clamp(h0 + o, int2(0), hm)));\n"
-    "    float dz = abs(t.w - ez) / ez;\n"
-    "    float wt = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) * (1.0 - smoothstep(0.005, 0.02, dz));\n"
-    "    acc += t * wt, wsum += wt;\n"
-    "    if (dz < best) best = dz, near = t;\n"
-    "  }\n"
-    "  float4 hv = wsum > 1e-4 ? acc / wsum : near;\n"
-    // near black - the insides of doorways, windows, the gaps under eaves (~0.02 here; ground in a shadow is 0.03 and
-    // up): left exactly as the game drew it. Not open flat ground, though: a character's or a statue's shadow there is
-    // as dark, and its middle stayed bare - dark smudges under the animals (issue #574; a dark recess is the half
-    // pass' hem test)
-    "  float open = smoothstep(0.95, 0.99, hv.y) * (1.0 - hv.z);\n"
-    "  float k = hv.x * mix(smoothstep(0.018, 0.03, mc), 1.0, open);\n"
-    "  uint ts = (sm.r >> 1) & 7u;\n"  // (a tree shaken bare by a bonk: its snow growing back)
-    "  if (ts != 0u) k *= w.shake[ts];\n"
-    "  if (k <= 0.0) return dst;\n"
-    "  float cover = w.flags.z, rough = hv.z;\n"
-    "  float3 p = world_at(w, (float2(q) + 0.5) * e, d);\n"
-    "  float2 pr = float2(p.x * 0.8 + p.z * 0.6, p.z * 0.8 - p.x * 0.6);\n"
-    "  float fp = sc_print(w, tr, p);\n"
-    "  if (w.trail.y > 0.5) return half4(mix(dst, half4(1.0, 0.0, 0.0, 1.0), half(k)));\n"
-    "  k *= 1.0 - saturate(fp) * (0.9 - 0.45 * cover);\n"  // (a dent in deep snow, the ground through a thin layer)
-    // the snow's light: the picture's own (its shadows stay; evened out on bumpy models, whose pixels flicker
-    // between leaf and gap), the slope, a soft unevenness
-    "  float lit = mix(saturate(mc / w.tone.w), 0.8, rough * 0.7);\n"
-    "  float3 col = w.tone.rgb * (0.45 + 0.55 * lit) * (0.85 + 0.15 * hv.y) * (0.96 + 0.06 * vnoise(pr * 3.0));\n"
-    // and the game's cast shadows on it (they all but vanished under the snow: the trees north of Mabe Village).
-    // The picture's brightness above can't carry them: it is the ground's colour times its light, and a lit dark
-    // grass reads as dim as a shadow on sand - so with the shadow map there it only adds a little shading, and the
-    // shadow itself is the map's, darker and cooler (the sky's light, never black)
-    "  if (w.shd.x > 0.5) {\n"
-    "    float sh = sc_shadow(w, smap, p);\n"
-    "    col = w.tone.rgb * (0.8 + 0.2 * lit) * (0.85 + 0.15 * hv.y) * (0.96 + 0.06 * vnoise(pr * 3.0)) * mix(w.shade.rgb, float3(1.0), sh);\n"
-    "  }\n"
-    // near black: as drawn, or on open ground (a cast shadow, the shade under trees) snow as dark as the shadow - its
-    // shape kept, the dark stones' colours under it gone. Never the lit snow's colour there: where the half pass' open
-    // ground estimate is partial (the edge of a tree's shade) that left single grey pixels
-    "  col = mix(col, mix(c, w.tone.rgb / w.tone.w * dot(c, float3(0.2126, 0.7152, 0.0722)), open), 1.0 - smoothstep(0.018, 0.03, mc));\n"
-    "  col *= float3(1.0 - 0.5 * saturate(fp), 1.0 - 0.42 * saturate(fp), 1.0 - 0.28 * saturate(fp));\n"  // (its shade: blue-grey)
-    "  return half4(half3(mix(c, col, k)), dst.a);\n"
-    "}\n";
-
-static NvnTexture *sc_color, *sc_depth;  // the scene pass's targets this frame (while its opaque things are drawn)
-static float sc_vp[16], sc_zn, sc_zf;
-static bool sc_dm1;
-static NvnTexture *sc_shmap;  // the game's shadow map this frame and the light's view-projection it was drawn with
-static float sc_lvp[16], sc_lzn, sc_lzf;  // (its shadow pass: vertex constant slot 1, 1024 bytes, as the scene's camera)
-static bool sc_ldm1;
-static uint64_t sc_lframe = ~0ull;
-static int sc_tree;  // this draw: a tree shaken bare, its slot 1..6 (stencil bits 1-3), 7 a face tree (Crazy
-                     // Tracy's, the Tabahl Wasteland: no wall for the alcoves' test), 0: none
-static int sc_mark;  // this draw: 0 as the game has it, 1 the level's model (stencil bit 7 clear), 2 anything else (set),
-                     // 3 grass and bushes (bit 6: a light dusting), 4 a character (bits 6 and 7: a dusting on top)
-static uint64_t sc_frame = ~0ull, sc_done = ~0ull;
-static uint32_t wx_scene_w, wx_scene_h;  // (the scene image the composite read: the scene pass's target size)
-
-static void snow_cover_encode(void) {
-    static long off = -1;  // (LARECOMP_SNOW_SKIP=1: the cover not drawn. Its GPU cost: ~0.2 ms at 1920x1080 on an M3
-    // Max, offline bench; a command buffer of its own mid-scene, as the weather's LARECOMP_WEATHER_TIME does, measures
-    // the scene's queued work too)
-    if (off < 0) off = getenv("LARECOMP_SNOW_SKIP") ? atol(getenv("LARECOMP_SNOW_SKIP")) : 0;
-    SnowFrame sf;
-    memset(&sf, 0, sizeof sf);
-    if (off || !sc_color || !sc_depth || fabsf(sc_zf - sc_zn) < 1e-6f || !weather_snow_cover(&sf, sc_vp)) return;
-    float sx, sy, dsx, dsy;
-    renderer_texture_scale(sc_color, &sx, &sy);
-    renderer_texture_scale(sc_depth, &dsx, &dsy);
-    id<MTLTexture> ct = renderer_texture(sc_color, nil, true), dt = renderer_texture(sc_depth, nil, true);
-    static int nlog;  // LARECOMP_LOG_SNOW: why the cover isn't drawn (first few)
-    if ((!ct || !dt || dt.pixelFormat != MTLPixelFormatDepth32Float_Stencil8) && nlog++ < 5 && getenv("LARECOMP_LOG_SNOW"))
-        LOG("[snow] no cover: colour %p depth %p format %lu\n", (__bridge void *)ct, (__bridge void *)dt, (unsigned long)dt.pixelFormat);
-    if (!ct || !dt || dt.pixelFormat != MTLPixelFormatDepth32Float_Stencil8) return;
-    static __unsafe_unretained id<MTLTexture> sv_of;  // (its stencil, read as a texture: a view)
-    static id<MTLTexture> sv;
-    if (sv_of != dt) sv = [dt newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8], sv_of = dt;
-    if (!sv && nlog++ < 5 && getenv("LARECOMP_LOG_SNOW")) LOG("[snow] no stencil view (usage %#lx)\n", (unsigned long)dt.usage);
-    if (!sv) return;
-    int cw = (int)lroundf(sc_color->width * sx), ch = (int)lroundf(sc_color->height * sy);
-    if (cw > (int)ct.width) cw = (int)ct.width;
-    if (ch > (int)ct.height) ch = (int)ct.height;
-    sf.screen[0] = (float)cw, sf.screen[1] = (float)ch;
-    sf.screen[2] = fminf((float)lroundf(sc_depth->width * dsx), (float)dt.width);
-    sf.screen[3] = fminf((float)lroundf(sc_depth->height * dsy), (float)dt.height);
-    sf.flags[0] = nvn_window_origin() == 0, sf.flags[1] = sc_dm1;
-    sf.zr[0] = sc_zn, sf.zr[1] = sc_zf - sc_zn;
-    // the game's shadow map, drawn earlier this frame (none with Shadows Off: the cover keeps the picture's light).
-    // LARECOMP_SNOW_SHADOWS=0 (A/B tests): not read, the cover as before
-    static int shadows = -1;
-    if (shadows < 0) shadows = !getenv("LARECOMP_SNOW_SHADOWS") || atoi(getenv("LARECOMP_SNOW_SHADOWS"));
-    id<MTLTexture> smt = shadows && sc_lframe == renderer_exec_frame() && sc_shmap ? renderer_texture(sc_shmap, nil, true) : nil;
-    if (smt && (smt.pixelFormat == MTLPixelFormatDepth32Float_Stencil8 || smt.pixelFormat == MTLPixelFormatDepth32Float)) {
-        float lsx, lsy;
-        renderer_texture_scale(sc_shmap, &lsx, &lsy);
-        memcpy(sf.lvp, sc_lvp, sizeof sf.lvp);
-        sf.shd[0] = 1, sf.shd[1] = sc_ldm1;
-        sf.shd[2] = fminf((float)lroundf(sc_shmap->width * lsx), (float)smt.width);
-        sf.shd[3] = fminf((float)lroundf(sc_shmap->height * lsy), (float)smt.height);
-        sf.shz[0] = sc_lzn, sf.shz[1] = sc_lzf - sc_lzn;
-    } else smt = nil;
-
-    static id<MTLLibrary> lib;
-    static id<MTLRenderPipelineState> cover, stamp;
-    static MTLPixelFormat cover_fmt;
-    static id<MTLTexture> trail;
-    if (!lib) {
-        NSError *err = nil;
-        lib = TIMED_COMPILE([dev newLibraryWithSource:@(sc_src) options:nil error:&err]);
-        if (!lib) { LOG("[snow] shaders: %s\n", err.localizedDescription.UTF8String); off = 1; return; }
-        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = [lib newFunctionWithName:@"sc_stamp_vs"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"sc_stamp_fs"];
-        pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
-        stamp = TIMED_COMPILE([dev newRenderPipelineStateWithDescriptor:pd error:&err]);
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
-                                                                                      width:1024 height:1024 mipmapped:NO];
-        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        td.storageMode = MTLStorageModePrivate;
-        trail = [dev newTextureWithDescriptor:td];
-        if (!stamp || !trail) { LOG("[snow] trail map: %s\n", err.localizedDescription.UTF8String); off = 1; return; }
-    }
-    static id<MTLRenderPipelineState> half_pipe, prep_pipe;
-    if (!prep_pipe) {
-        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = [lib newFunctionWithName:@"sc_vs"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"sc_prep_fs"];
-        pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
-        NSError *err = nil;
-        prep_pipe = TIMED_COMPILE([dev newRenderPipelineStateWithDescriptor:pd error:&err]);
-        if (!prep_pipe) { LOG("[snow] prep pipeline: %s\n", err.localizedDescription.UTF8String); off = 1; return; }
-    }
-    if (!half_pipe) {
-        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = [lib newFunctionWithName:@"sc_vs"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"sc_half_fs"];
-        pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
-        NSError *err = nil;
-        half_pipe = TIMED_COMPILE([dev newRenderPipelineStateWithDescriptor:pd error:&err]);
-        if (!half_pipe) { LOG("[snow] half pipeline: %s\n", err.localizedDescription.UTF8String); off = 1; return; }
-    }
-    if (cover_fmt != ct.pixelFormat) {
-        cover_fmt = ct.pixelFormat;
-        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-        pd.vertexFunction = [lib newFunctionWithName:@"sc_vs"];
-        pd.fragmentFunction = [lib newFunctionWithName:@"sc_fs"];
-        pd.colorAttachments[0].pixelFormat = ct.pixelFormat;
-        NSError *err = nil;
-        cover = TIMED_COMPILE([dev newRenderPipelineStateWithDescriptor:pd error:&err]);
-        if (!cover) { LOG("[snow] cover pipeline: %s\n", err.localizedDescription.UTF8String); off = 1; return; }
-    }
-    end_pass();
-    st.rt_dirty = true;  // (the game's next draw opens its pass again: loads what this left)
-    // new footprints into the trail map (cleared the first time)
-    static bool trail_clear = true;
-    SnowPrint pr[64];
-    int np = weather_snow_prints(pr, 64);
-    if (np || trail_clear) {
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = trail;
-        rp.colorAttachments[0].loadAction = trail_clear ? MTLLoadActionClear : MTLLoadActionLoad;
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        trail_clear = false;
-        id<MTLRenderCommandEncoder> e = [cb() renderCommandEncoderWithDescriptor:rp];
-        e.label = @"snow prints";
-        if (np) {
-            [e setRenderPipelineState:stamp];
-            [e setVertexBytes:&sf length:sizeof sf atIndex:0];
-            [e setFragmentBytes:&sf length:sizeof sf atIndex:0];
-            [e setVertexBytes:pr length:np * sizeof pr[0] atIndex:1];
-            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:np * 4];
-        }
-        [e endEncoding];
-        stat_passes++;
-    }
-    // LARECOMP_SNOW_TIME=1 (test): the cover's GPU time (its two passes) from timestamps at their fragment stages' start and end (in place: the
-    // frame's command buffer as always), and the CPU time of the snow's hooks, logged as means every 120 frames
-    static int timing = -1;
-    static id<MTLCounterSampleBuffer> tsb;
-    if (timing < 0) {
-        timing = getenv("LARECOMP_SNOW_TIME") != NULL;
-        if (timing) {
-            id<MTLCounterSet> ts = nil;
-            for (id<MTLCounterSet> c in dev.counterSets) if ([c.name isEqualToString:MTLCommonCounterSetTimestamp]) ts = c;
-            MTLCounterSampleBufferDescriptor *d = [MTLCounterSampleBufferDescriptor new];
-            d.counterSet = ts, d.storageMode = MTLStorageModeShared, d.sampleCount = 4 * 64;
-            NSError *err = nil;
-            tsb = ts && [dev supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary] ? [dev newCounterSampleBufferWithDescriptor:d error:&err] : nil;
-            LOG("[snow] timing: GPU timestamps %s\n", tsb ? "on" : "not available");
-        }
-    }
-    static uint32_t ts_slot;
-    uint32_t slot = ts_slot++ % 64;
-    // the analysis (sc_half_fs) into a small texture of its own: a texel per 2x2 pixels at 1080p - per 3x3 at 1440p,
-    // 4x4 at 4K (the same detail at any resolution: its rings are sized to the screen too, and the cover takes its
-    // texels by depth - sharp at edges). LARECOMP_SNOW_HALF=<n> (test): n x n pixels a texel
-    static int fixed_s = -1;
-    if (fixed_s < 0) fixed_s = getenv("LARECOMP_SNOW_HALF") ? atoi(getenv("LARECOMP_SNOW_HALF")) : 0;
-    int hs = fixed_s > 0 ? fixed_s : (int)fmaxf(2, roundf(2.0f * ch / 1080));
-    sf.trail[2] = (float)hs;
-    int hw = (cw + hs - 1) / hs, hh = (ch + hs - 1) / hs;
-    static id<MTLTexture> half;
-    if (!half || (int)half.width < hw || (int)half.height < hh) {
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
-                                                                                      width:(NSUInteger)hw height:(NSUInteger)hh mipmapped:NO];
-        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        td.storageMode = MTLStorageModePrivate;
-        half = [dev newTextureWithDescriptor:td];
-        if (!half) { off = 1; return; }
-    }
-    // its far samples' prep (sc_prep_fs): per cell the world point and what is there, read by the rings and the drift
-    // search instead of the full-size depth and stencil (exactly the grid's size: sc_at clamps to it)
-    static id<MTLTexture> prep;
-    if (!prep || (int)prep.width != hw || (int)prep.height != hh) {
-        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
-                                                                                      width:(NSUInteger)hw height:(NSUInteger)hh mipmapped:NO];
-        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        td.storageMode = MTLStorageModePrivate;
-        prep = [dev newTextureWithDescriptor:td];
-        if (!prep) { off = 1; return; }
-    }
-    {
-        MTLRenderPassDescriptor *pp = [MTLRenderPassDescriptor renderPassDescriptor];
-        pp.colorAttachments[0].texture = prep;
-        pp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-        pp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> e = [cb() renderCommandEncoderWithDescriptor:pp];
-        e.label = @"snow cover (prep)";
-        [e setViewport:(MTLViewport){0, 0, (double)hw, (double)hh, 0, 1}];
-        [e setRenderPipelineState:prep_pipe];
-        [e setFragmentBytes:&sf length:sizeof sf atIndex:0];
-        [e setFragmentTexture:dt atIndex:0];
-        [e setFragmentTexture:sv atIndex:2];
-        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [e endEncoding];
-        stat_passes++;
-    }
-    {
-        MTLRenderPassDescriptor *hp = [MTLRenderPassDescriptor renderPassDescriptor];
-        hp.colorAttachments[0].texture = half;
-        hp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-        hp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        hp.renderTargetWidth = (NSUInteger)hw, hp.renderTargetHeight = (NSUInteger)hh;
-        if (tsb) {
-            MTLRenderPassSampleBufferAttachmentDescriptor *sa = hp.sampleBufferAttachments[0];
-            sa.sampleBuffer = tsb;
-            sa.startOfVertexSampleIndex = sa.endOfVertexSampleIndex = MTLCounterDontSample;
-            sa.startOfFragmentSampleIndex = slot * 4, sa.endOfFragmentSampleIndex = slot * 4 + 1;
-        }
-        id<MTLRenderCommandEncoder> e = [cb() renderCommandEncoderWithDescriptor:hp];
-        e.label = @"snow cover (half)";
-        [e setViewport:(MTLViewport){0, 0, (double)hw, (double)hh, 0, 1}];
-        [e setRenderPipelineState:half_pipe];
-        [e setFragmentBytes:&sf length:sizeof sf atIndex:0];
-        [e setFragmentTexture:dt atIndex:0];
-        [e setFragmentTexture:sv atIndex:2];
-        [e setFragmentTexture:ct atIndex:3];
-        [e setFragmentTexture:prep atIndex:5];
-        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [e endEncoding];
-        stat_passes++;
-    }
-    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = ct;
-    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    rp.renderTargetWidth = (NSUInteger)cw, rp.renderTargetHeight = (NSUInteger)ch;
-    if (tsb) {  // (the cover's fragments' start and end; the half pass': above)
-        MTLRenderPassSampleBufferAttachmentDescriptor *sa = rp.sampleBufferAttachments[0];
-        sa.sampleBuffer = tsb;
-        sa.startOfVertexSampleIndex = sa.endOfVertexSampleIndex = MTLCounterDontSample;
-        sa.startOfFragmentSampleIndex = slot * 4 + 2, sa.endOfFragmentSampleIndex = slot * 4 + 3;
-    }
-    id<MTLRenderCommandEncoder> e = [cb() renderCommandEncoderWithDescriptor:rp];
-    e.label = @"snow cover";
-    [e setViewport:(MTLViewport){0, 0, (double)cw, (double)ch, 0, 1}];
-    [e setRenderPipelineState:cover];
-    [e setFragmentBytes:&sf length:sizeof sf atIndex:0];
-    [e setFragmentTexture:dt atIndex:0];
-    [e setFragmentTexture:trail atIndex:1];
-    [e setFragmentTexture:sv atIndex:2];
-    [e setFragmentTexture:half atIndex:4];
-    [e setFragmentTexture:smt ? smt : dt atIndex:6];  // (none: the scene depth stands in, unread)
-    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [e endEncoding];
-    stat_passes++;
-    snapshots_invalidate(sc_color);
-    if (tsb) {
-        static double sum, sh, sc;
-        static int n;
-        static uint64_t cpu0, gpu0;
-        if (!cpu0) [dev sampleTimestamps:&cpu0 gpuTimestamp:&gpu0];
-        id<MTLCounterSampleBuffer> b = tsb;
-        [cmdbuf addCompletedHandler:^(id<MTLCommandBuffer> c) {
-            (void)c;
-            NSData *d = [b resolveCounterRange:NSMakeRange(slot * 4, 4)];
-            if (!d || d.length < 32) return;
-            const uint64_t *t = d.bytes;
-            if (t[3] <= t[0] || t[1] < t[0] || t[3] < t[2] || t[0] == MTLCounterErrorValue || t[2] == MTLCounterErrorValue) return;
-            uint64_t c1, g1;
-            [dev sampleTimestamps:&c1 gpuTimestamp:&g1];
-            // (GPU ticks -> ns: against the CPU's timestamps - ns - over the run so far; 1 on Apple GPUs)
-            double per = g1 > gpu0 ? (double)(c1 - cpu0) / (double)(g1 - gpu0) : 1.0;
-            sum += (double)(t[3] - t[0]) * per, sh += (double)(t[1] - t[0]) * per, sc += (double)(t[3] - t[2]) * per;
-            if (++n == 120)
-                LOG("[snow] cover pass GPU %.3f ms (half %.3f, cover %.3f; mean of 120)\n", sum / n / 1e6, sh / n / 1e6, sc / n / 1e6),
-                    sum = sh = sc = 0, n = 0;
-        }];
-    }
-}
-
-// Before each draw: while there is snow, the scene's opaque draws (depth pre-pass and colour pass) write stencil bit 7
-// (sc_mark); the cover goes on right before the colour pass's first blended draw (or the next pass, if none)
-static void snow_cover_check(CmdRec *r, bool indexed, Prog *pr) {
-    sc_mark = sc_tree = 0;
-    uint64_t frame = renderer_exec_frame();
-    if (sc_done == frame || !st.rt.depth) return;
-    NvnTexture *sd = st.rt.depth;  // (the shadow pass: its light, for the cover's shadows - first draw of the frame)
-    if (sc_lframe != frame && st.ubuf[0][1].addr && st.ubuf[0][1].size == 1024 &&
-        output_scale_is_shadow_map(sd->target, sd->samples, sd->width, sd->height, sd->format, (sd->flags & 8) != 0)) {
-        memcpy(sc_lvp, (const float *)(uintptr_t)st.ubuf[0][1].addr, sizeof sc_lvp);
-        sc_lzn = st.depth_range[0][0], sc_lzf = st.depth_range[0][1], sc_ldm1 = nvn_depth_mode() == 0;
-        sc_shmap = sd, sc_lframe = frame;
-    }
-    bool scene = st.rt.ncolor && st.rt.color[0] && st.rt.color[0]->width == wx_scene_w &&
-                 st.rt.color[0]->height == wx_scene_h && st.rt.depth->format == 0x35;
-    bool blended = st.rt.ncolor && (st.color_state[0] & 1);
-    if (sc_frame == frame && (!scene || st.rt.color[0] != sc_color || blended || !st.ds[0])) {
-        static int nlog;
-        if (nlog++ < 5 && getenv("LARECOMP_LOG_SNOW"))
-            LOG("[snow] cover at frame %llu (scene %d, blended %d, depth test %d)\n", (unsigned long long)frame, scene, blended, st.ds[0]);
-        sc_done = frame;
-        snow_cover_encode();
-        return;
-    }
-    if (!weather_snow_on()) return;
-    uint64_t s4 = st.ubuf[0][4].addr ? st.ubuf[0][4].size : 0, inst = indexed ? r->x[6] : r->x[4];
-    bool level = (s4 == 912 || s4 == 928) && inst <= 1 && st.ubuf[0][1].addr && st.ubuf[0][1].size == 1024;
-    if (level && st.rt.ncolor) {  // (the water is part of the level's model: told by its maps, recolour_water.c -
-        // looked up once per program and mesh, then remembered: a mesh keeps its maps)
-        enum { WC = 1024 };
-        static struct { uint64_t key; bool water, face; } wc[WC];
-        uint64_t key = ((uint64_t)(uintptr_t)pr * 0x9E3779B97F4A7C15ull ^ st.vbuf[0].addr) | 1;
-        uint32_t k = (uint32_t)(key ^ key >> 29) & (WC - 1);
-        if (wc[k].key != key) {
-            extern int renderer_texpatch_of(NvnTexture *t);
-            bool water = false, face = false;
-            for (int i = 0; i < pr->fi->ntex && !water; i++) {
-                NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
-                int c = t ? recolour_class_of(renderer_texpatch_of(t)) : 0;
-                water |= c == 32, face |= c == 26;  // (W_WATER; S_FACE: the face trees)
-            }
-            wc[k].key = key, wc[k].water = water, wc[k].face = face;
-        }
-        level = !wc[k].water;
-        if (wc[k].face) sc_tree = 7;  // (a face tree: no wall for the alcoves' test - stencil slot 7, sc_prep_fs)
-    }
-    // the depth pre-pass and the colour pass' opaque draws (Link and the water are only in that one)
-    if (st.ds[0] && (st.ds[1] || (st.rt.ncolor && !blended)) && st.rt.depth->width == wx_scene_w &&
-        st.rt.depth->height == wx_scene_h && st.rt.depth->format == 0x35) {
-        // A level draw the pre-pass left out takes no snow: its depth isn't in the scene depth (what shows there has
-        // the depth of whatever is behind it) - the floor decals seen through the houses' doorways. Told by the draw's
-        // arguments and vertex buffer: the same in both passes. (The colour pass' marks win where it draws: it writes
-        // the stencil wherever it passes the depth test, so the pre-pass' own guess - its slot 4 is stale - only
-        // stands where nothing else is drawn)
-        enum { SIGS = 4096 };
-        static uint64_t sig[SIGS], sig_at[SIGS];
-        uint64_t h = st.vbuf[0].addr * 0x9E3779B97F4A7C15ull;
-        for (int i = 0; i < 7; i++) h = (h ^ r->x[i]) * 0xBF58476D1CE4E5B9ull, h ^= h >> 31;
-        h |= 1;
-        uint32_t k = (uint32_t)(h ^ h >> 32) & (SIGS - 1);
-        if (!st.rt.ncolor) {  // (every pre-pass draw: its slot 4 is a leftover - the depth-only shaders don't read it)
-            for (int n = 0; n < 16 && sig_at[k] == frame && sig[k] != h; n++) k = (k + 1) & (SIGS - 1);
-            sig[k] = h, sig_at[k] = frame;
-        } else if (level) {
-            bool found = false;
-            for (int n = 0; n < 16 && sig_at[k] == frame && !found; n++) found = sig[k] == h, k = (k + 1) & (SIGS - 1);
-            level = found;
-        }
-        sc_mark = level ? 1 : 2;
-        // Scenery drawn as actors - bonkable and apple trees, palms, Kiki's tree, props - takes snow like the level:
-        // they are drawn with the level's own fragment shaders (characters, enemies, animals, items never are). Told
-        // by the shaders the level's model has used so far (colour pass: the pre-pass' depth-only shaders say nothing)
-        static uint64_t lvl_fs[64];
-        static int nlvl;
-        if (st.rt.ncolor && g_cur_fs_hash) {
-            int i = 0;
-            while (i < nlvl && lvl_fs[i] != g_cur_fs_hash) i++;
-            if (level && i == nlvl && nlvl < 64) lvl_fs[nlvl++] = g_cur_fs_hash;
-            else if (!level && i < nlvl && st.ubuf[0][4].addr && (st.ubuf[0][4].size == 1056 || st.ubuf[0][4].size == 1072))
-                sc_mark = 1;
-        }
-        // Characters - Link, NPCs, enemies, animals, items - get a dusting on what faces up (stencil bits 6 and 7 both,
-        // sc_fs). The animals drawn with the level's shaders (the fox, the cuccos) are told from the scenery actors
-        // drawn with them (rocks, statues, signs, flower plants) by moving: their vertex data is posed anew each frame
-        // (weather.c). Their shaders and constant buffers are the props' own. Issue #574: they took the props' dusting
-        bool actor = st.rt.ncolor && !level && st.ubuf[0][4].addr && (st.ubuf[0][4].size == 1056 || st.ubuf[0][4].size == 1072);
-        bool promoted = actor && sc_mark == 1;
-        bool animated = promoted && weather_snow_animated(st.vbuf[0].addr, (const void *)(uintptr_t)st.vbuf[0].addr, st.vbuf[0].size, frame);
-        if (actor && (sc_mark == 2 || animated)) sc_mark = 4;
-        // Grass and bushes - the tall grass tufts (instanced), cuttable / liftable bushes, flowers and small plants -
-        // get a light dusting of their own (stencil bit 6, sc_fs): told by their maps (runtime/nvn/recolour_seasons.c's
-        // tall grass, bush and lime-foliage maps), looked up once per program and mesh. Not the level's own ground
-        // grass (a level draw), and only in the colour pass (the pre-pass has no maps)
-        if (st.rt.ncolor && !level) {
-            enum { FC = 1024 };
-            static struct { uint64_t key; bool fol, tree, rock, face; } fc[FC];
-            uint64_t key = ((uint64_t)(uintptr_t)pr * 0x9E3779B97F4A7C15ull ^ st.vbuf[0].addr) | 1;
-            uint32_t k = (uint32_t)(key ^ key >> 29) & (FC - 1);
-            if (fc[k].key != key) {
-                extern int renderer_texpatch_of(NvnTexture *t);
-                bool fol = false, tree = false, rock = false, face = false;
-                for (int i = 0; i < pr->fi->ntex; i++) {
-                    NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
-                    int c = t ? recolour_class_of(renderer_texpatch_of(t)) : 0;
-                    fol |= c == 18 || c == 23 || c == 24;  // (S_BUSH, S_LIME, S_LAWN)
-                    tree |= c == 16 || c == 17 || c == 22;  // (S_TREE, S_PALM, S_MYST: canopies)
-                    rock |= c == 27, face |= c == 26;  // (S_ROCK, S_FACE)
-                }
-                fc[k].key = key, fc[k].fol = fol, fc[k].tree = tree, fc[k].rock = rock, fc[k].face = face;
-            }
-            // (and the scenery actors the rule above gives full snow unless they are trees: the village's big flower
-            // plants and props carry no maps the recolours know - a dusting suits them better than a white blanket.
-            // Rocks take it like the ground: a cap on top; the face trees as the level's own, slot 7)
-            if (promoted && sc_mark == 4 && (fc[k].tree || fc[k].rock || fc[k].face)) sc_mark = 1;  // (scenery by its maps, even moving)
-            if (fc[k].fol || (sc_mark == 1 && !fc[k].tree && !fc[k].rock && !fc[k].face)) sc_mark = 3;
-            else if (sc_mark == 1 && fc[k].face) sc_tree = 7;
-            else if (sc_mark == 1 && fc[k].tree && st.ubuf[0][3].addr && st.ubuf[0][3].size == 144) {
-                // (a tree: its world position - an actor's transform is vertex constant slot 3, 3x4 rows - for the
-                // bonk that shakes its snow off, weather.c; a shaken one's slot goes to stencil bits 1-3)
-                const float *m = (const float *)(uintptr_t)st.ubuf[0][3].addr;
-                float pos[3] = {m[3], m[7], m[11]};
-                sc_tree = weather_snow_tree(pos);
-            }
-        }
-    }
-    if (!scene || !level || blended || !st.ds[0]) return;
-    sc_color = st.rt.color[0], sc_depth = st.rt.depth, sc_frame = frame;
-    memcpy(sc_vp, (const float *)(uintptr_t)st.ubuf[0][1].addr, sizeof sc_vp);
-    sc_zn = st.depth_range[0][0], sc_zf = st.depth_range[0][1], sc_dm1 = nvn_depth_mode() == 0;
-}
-
-// LARECOMP_SNOW_TIME=1 (test): snow_cover_check's CPU time (render thread: its marks, the cover's encoding), the
-// mean per frame logged every 120 frames
-static void snow_cover_check_timed(CmdRec *r, bool indexed, Prog *pr) {
-    static int tm = -1;
-    if (tm < 0) tm = getenv("LARECOMP_SNOW_TIME") != NULL;
-    if (!tm) { snow_cover_check(r, indexed, pr); return; }
-    static uint64_t last = ~0ull, sum, ndraws;
-    static int n;
-    uint64_t f = renderer_exec_frame();
-    if (f != last) {
-        if (last != ~0ull && weather_snow_on() && ++n == 120)
-            LOG("[snow] render thread CPU %.1f us a frame (%llu draws checked a frame)\n", sum / 120 / 1e3, (unsigned long long)(ndraws / 120)), sum = ndraws = 0, n = 0;
-        last = f;
-    }
-    uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), done = sc_done;
-    snow_cover_check(r, indexed, pr);
-    uint64_t dtn = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
-    sum += dtn, ndraws++;
-    if (sc_done != done) {  // (this call encoded the cover)
-        static uint64_t esum;
-        static int en;
-        esum += dtn;
-        if (++en == 120) LOG("[snow] encoding the cover %.1f us a frame\n", esum / 120 / 1e3), esum = 0, en = 0;
-    }
-}
-
 static void draw_one(CmdRec *r, bool indexed) {
     st.program = st.gfx_program;
     if (!st.program) { stat_skipped++; return; }
@@ -4281,6 +3548,11 @@ static void draw_one(CmdRec *r, bool indexed) {
     vkey.depth_minus_one = nvn_depth_mode() == 0;
     for (int i = 0; i < st.nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(st.attrib[i] & 0xFF);
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(st.rt.color[i]->format);
+    // A depth output with no depth target: NVN ignores it, Metal refuses the pipeline and the draw was missing (the
+    // heat haze in World 8, 8-5). (In both keys: get_program keys on vkey.)
+    const uint8_t *fs_code = (const uint8_t *)(uintptr_t)st.program->stages[1].code_addr;
+    if (fs_code && !(st.rt.depth && depth_attached(st.rt.depth->format)) && maxwell_fs_writes_depth(fs_code))
+        vkey.no_depth = fkey.no_depth = true;
     Prog *pr = get_program(st.program, &vkey, &fkey);
     if (!pr || !pr->ready) { stat_skipped++; return; }
     {   // mirror mode (runtime/hle/mirror.c): the scene's composite into the window image is drawn mirrored - the
@@ -4294,7 +3566,6 @@ static void draw_one(CmdRec *r, bool indexed) {
             st.viewport[0][2] >= st.rt.color[0]->width && st.viewport[0][3] >= st.rt.color[0]->height && pr->fi->ntex) {
             NvnTexture *t0 = shader_texture_object(1, &pr->fi->tex[0]);
             composite = t0 && mirror_scene_size(t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
-            if (composite) wx_scene_w = t0->width, wx_scene_h = t0->height;  // (the snow cover: the scene pass's size)
             extern void scene_size_log(bool composite, uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
             if (t0) scene_size_log(composite, t0->width, t0->height, st.rt.color[0]->width, st.rt.color[0]->height);
         }
@@ -4319,7 +3590,6 @@ static void draw_one(CmdRec *r, bool indexed) {
         wx_composite = composite;
         if (mirror_draw(composite)) {  // (the vertex flip mirrors a composite drawn with uvs, the fragment one a
             vkey.flip_x = fkey.flip_x = true;  // composite reading pixel positions; get_program keys on vkey)
-            wx_mirror = true;
             pr = get_program(st.program, &vkey, &fkey);
             if (!pr || !pr->ready) { stat_skipped++; return; }
         }
@@ -4354,19 +3624,6 @@ static void draw_one(CmdRec *r, bool indexed) {
         if (last_hash) widescreen_backdrop_seen(last_hash);
         extern void widescreen_scene_ubo(const float *u, uint64_t size);  // (the camera's view-projection)
         if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
-        // (the weather: the camera, and the depth it draws into) The scene's draws carry the camera block in vertex
-        // constant slot 5 (320 bytes: view, projection, view-projection) - but on some frames none does (Field_11E,
-        // for seconds at a time, standing still): then the level model's view-projection (its slot 1, the same matrix)
-        bool into_scene = st.rt.ncolor && st.rt.color[0] && st.rt.depth && st.rt.depth->width >= 640 &&
-                          st.rt.color[0]->width == st.rt.depth->width && renderer_format_is_depth(st.rt.depth->format);
-        uint64_t s4 = st.ubuf[0][4].addr ? st.ubuf[0][4].size : 0;
-        bool cam = st.ubuf[0][5].addr && st.ubuf[0][5].size == 320,
-             level = !cam && into_scene && (s4 == 912 || s4 == 928) && st.ubuf[0][1].addr && st.ubuf[0][1].size == 1024;
-        if (cam) weather_scene_camera((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size, renderer_exec_frame());
-        if (level) weather_scene_vp((const float *)(uintptr_t)st.ubuf[0][1].addr, renderer_exec_frame());
-        if ((cam && st.rt.depth && st.rt.depth->width >= 640 && renderer_format_is_depth(st.rt.depth->format)) || level)
-            wx_depth = st.rt.depth, wx_depth_frame = renderer_exec_frame(), wx_zn = st.depth_range[0][0], wx_zf = st.depth_range[0][1],
-            wx_dm1 = nvn_depth_mode() == 0;
         if (last_hash == 0x71fe31bbf03c3515ull && getenv("LARECOMP_LOG_INDOOR")) {
             static uint64_t lf;
             extern uint64_t renderer_present_count(void);
@@ -4392,8 +3649,21 @@ static void draw_one(CmdRec *r, bool indexed) {
         debug_draw(pr, r, indexed);
     if (td_pending) { td_flush_shader_textures(0, pr->vi); td_flush_shader_textures(1, pr->fi); }
     resolve_feedback(pr);
+    if (indexed && st.nattrib >= 3 && (st.attrib[2] & 0xFF) == 0x2e &&
+        ((st.attrib[2] >> 8) & 0x1F) == ((st.attrib[0] >> 8) & 0x1F) && !(st.attrib[0] >> 13)) {  // Controller Selection's pictures (texpatch.c), as vulkan/exec.c draw_
+        extern int renderer_texpatch_of(NvnTexture *t);
+        uint32_t sn = (st.attrib[0] >> 8) & 0x1F;
+        for (int i = 0; i < pr->fi->ntex; i++) {
+            NvnTexture *t = shader_texture_object(1, &pr->fi->tex[i]);
+            int id = t ? renderer_texpatch_of(t) : -1;
+            if (id >= 0 && texpatch_is_pad_atlas(id) && sn < 16 && st.vbuf[sn].addr && r->x[3]) {
+                texpatch_pad_draw(id, (uint8_t *)(uintptr_t)st.vbuf[sn].addr, st.stream[sn][0], st.attrib[2] >> 13,
+                                  (const void *)(uintptr_t)r->x[3], (int)r->x[1], (uint32_t)r->x[2], (int32_t)r->x[4]);
+                break;
+            }
+        }
+    }
     // this draw's writes make snapshots of its attachments stale
-    snow_cover_check_timed(r, indexed, pr);  // (the snow on the ground: its stencil marks, the cover after the opaque draws)
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);  // stencil-only writes: shaders sample depth
     snap_reason = "draw-colorwrite";
@@ -4494,14 +3764,13 @@ static void draw_one(CmdRec *r, bool indexed) {
     // depth / stencil
     static uint64_t last_dsk;
     static id<MTLDepthStencilState> last_dss;
-    uint64_t dsk = hmix(hmix(hmix(0xcbf29ce484222325ull, st.ds, 8), st.stencil_mask, sizeof st.stencil_mask), st.stencil_vmask, sizeof st.stencil_vmask) ^ decal_le ^
-                   (uint64_t)(sc_mark != 0) << 40;  // (snow: the stencil marks, snow_cover_check)
+    uint64_t dsk = hmix(hmix(hmix(0xcbf29ce484222325ull, st.ds, 8), st.stencil_mask, sizeof st.stencil_mask), st.stencil_vmask, sizeof st.stencil_vmask) ^ decal_le;
     id<MTLDepthStencilState> dss = dsk == last_dsk ? last_dss : nil;
     NSString *dk = nil;
     if (!dss) {
-        dk = [NSString stringWithFormat:@"ds %02x%02x%02x%02x%02x%02x%02x%02x %x %x %x %x%s%s", st.ds[0], st.ds[1], st.ds[2], st.ds[3],
+        dk = [NSString stringWithFormat:@"ds %02x%02x%02x%02x%02x%02x%02x%02x %x %x %x %x%s", st.ds[0], st.ds[1], st.ds[2], st.ds[3],
                     st.ds[4], st.ds[5], st.ds[6], st.ds[7], st.stencil_mask[0], st.stencil_vmask[0], st.stencil_mask[1], st.stencil_vmask[1],
-                    decal_le ? " le" : "", sc_mark ? " snow" : ""];
+                    decal_le ? " le" : ""];
         dss = cache[dk];
     }
     if (!dss) {
@@ -4513,27 +3782,17 @@ static void draw_one(CmdRec *r, bool indexed) {
             dd.depthWriteEnabled = st.ds[1] != 0;
         }
         else { dd.depthCompareFunction = MTLCompareFunctionAlways; dd.depthWriteEnabled = NO; }
-        if (st.ds[3] || sc_mark) {
+        if (st.ds[3]) {
             uint32_t ops = st.ds[5] | st.ds[6] << 8 | st.ds[7] << 16;
             for (int f = 0; f < 2; f++) {
                 MTLStencilDescriptor *sd = [MTLStencilDescriptor new];
-                if (st.ds[3]) {
-                    sd.stencilCompareFunction = compare_fn(f ? st.ds[4] >> 4 : st.ds[4] & 0xF);
-                    uint32_t o = f ? ops >> 12 : ops;
-                    sd.stencilFailureOperation = stencil_op(o & 0xF);
-                    sd.depthFailureOperation = stencil_op((o >> 4) & 0xF);
-                    sd.depthStencilPassOperation = stencil_op((o >> 8) & 0xF);
-                    sd.readMask = st.stencil_vmask[f] & 0xFF;
-                    sd.writeMask = st.stencil_mask[f] & 0xFF;
-                } else sd.writeMask = 0;
-                if (sc_mark) {  // (snow: bit 7 too where it passes - the game's keep / zero / replace become a replace,
-                    // the reference keeps the game's bits: snow_cover_check)
-                    MTLStencilOperation p = sd.depthStencilPassOperation;
-                    if (p == MTLStencilOperationKeep) sd.writeMask = 0xCE;
-                    else if (p == MTLStencilOperationZero || p == MTLStencilOperationReplace) sd.writeMask |= 0xCE;
-                    if (p == MTLStencilOperationKeep || p == MTLStencilOperationZero || p == MTLStencilOperationReplace)
-                        sd.depthStencilPassOperation = MTLStencilOperationReplace;
-                }
+                sd.stencilCompareFunction = compare_fn(f ? st.ds[4] >> 4 : st.ds[4] & 0xF);
+                uint32_t o = f ? ops >> 12 : ops;
+                sd.stencilFailureOperation = stencil_op(o & 0xF);
+                sd.depthFailureOperation = stencil_op((o >> 4) & 0xF);
+                sd.depthStencilPassOperation = stencil_op((o >> 8) & 0xF);
+                sd.readMask = st.stencil_vmask[f] & 0xFF;
+                sd.writeMask = st.stencil_mask[f] & 0xFF;
                 if (f) dd.backFaceStencil = sd; else dd.frontFaceStencil = sd;
             }
         }
@@ -4543,12 +3802,7 @@ static void draw_one(CmdRec *r, bool indexed) {
     E_dss(dss);
     last_dsk = dsk;
     last_dss = dss;
-    if (sc_mark) {  // (the game's reference where its pass op was a replace, 0 for a zero; bits 6-7 the mark, 1-3 a shaken tree)
-        uint32_t ops = st.ds[5] | st.ds[6] << 8 | st.ds[7] << 16, ref[2];
-        for (int f = 0; f < 2; f++)
-            ref[f] = (st.ds[3] && ((f ? ops >> 20 : ops >> 8) & 0xF) == 3 ? st.stencil_ref[f] & 0x31 : 0) | (sc_mark == 2 ? 0x80 : sc_mark == 3 ? 0x40 : sc_mark == 4 ? 0xC0 : 0) | (uint32_t)sc_tree << 1;
-        E_stref2(ref[0], ref[1]);
-    } else E_stref2(st.stencil_ref[0], st.stencil_ref[1]);
+    E_stref2(st.stencil_ref[0], st.stencil_ref[1]);
     E_blendc(st.blend_color);
 
     // rasterizer
@@ -4636,7 +3890,7 @@ static void draw_one(CmdRec *r, bool indexed) {
                     if (n > 2048) n = 2048;
                     const uint64_t *w = (const uint64_t *)(uintptr_t)r.addr;
                     for (uint64_t i = 0; i < n; i++)
-                        if (w[i] >= HEAP_BASE && w[i] + 4096 <= HEAP_BASE + HEAP_MAX && !(w[i] & 15)) bind_note(4, w[i], 4096);
+                        if (w[i] >= HEAP_BASE && w[i] + 4096 <= HEAP_BASE + WINDOW_MAX && !(w[i] & 15)) bind_note(4, w[i], 4096);
                 }
             }
         }
@@ -4652,7 +3906,10 @@ static void draw_one(CmdRec *r, bool indexed) {
                 if ((si->ssbo_read & (1u << i)) && st.sbuf[s_][i].addr && g_bound_sbuf[s_][i] == st.sbuf[s_][i].addr)
                     interp_storage(st.sbuf[s_][i].addr, st.sbuf[s_][i].size);
         }
-    if (pr->vi->uses_gmem) E_buf(0, g_guest_buffer, 0, GMEM_BUFFER_INDEX);
+    if (pr->vi->uses_gmem) parts_touch_storage(0);
+    if (pr->fi->uses_gmem) parts_touch_storage(1);
+    if (pr->vi->uses_gmem || pr->fi->uses_gmem) parts_use(enc, &parts_told);
+    if (pr->vi->uses_gmem) E_buf(0, backend_guest_table(), 0, GMEM_BUFFER_INDEX);
     static id<MTLBuffer> dbgvs;
     bool dbg_this = maxwell_dbg_vs && (const uint8_t *)(uintptr_t)st.program->stages[0].code_addr == maxwell_dbg_vs;
     if (dbg_this) {
@@ -4660,7 +3917,7 @@ static void draw_one(CmdRec *r, bool indexed) {
         memset(dbgvs.contents, 0xff, 2 * 64 * 8 * 16);
         E_buf(0, dbgvs, 0, DBG_VS_BUFFER_INDEX);
     }
-    if (pr->fi->uses_gmem) E_buf(1, g_guest_buffer, 0, GMEM_BUFFER_INDEX);
+    if (pr->fi->uses_gmem) E_buf(1, backend_guest_table(), 0, GMEM_BUFFER_INDEX);
     bind_textures(0, pr->vi);
     bind_textures(1, pr->fi);
     extern bool pets_hide_item_cursor(void);  // (the cursor is on the companion card: runtime/hle/pets.c)
@@ -4793,79 +4050,14 @@ static void draw_one(CmdRec *r, bool indexed) {
     // (uniform buffer 2 = the model matrix - only when the vertex shader reads it: a binding left from an earlier draw
     // is another object's matrix)
     bool model_ubo = (pr->vi->cbuf_mask >> (cbuf_base + 2)) & 1;
-    if (model_ubo && st.ubuf[0][2].addr && st.ubuf[0][2].size >= 48 && !(st.ubuf[0][2].addr & 3)) {  // cut bushes' items
-        extern void pot_item_draw(float *m);                                                 // (runtime/hle/pot_glow.c)
-        pot_item_draw((float *)(uintptr_t)st.ubuf[0][2].addr);
-    }
-    if (ENV("LARECOMP_POT_PROBE") && st.ubuf[0][2].addr && st.ubuf[0][2].size >= 48) {  // (debug: bush / pot draws)
-        extern void pot_probe(const float *m, bool tintable, uint64_t mesh, uint32_t inst);
-        uint32_t ninst = indexed ? (uint32_t)r->x[6] : (uint32_t)r->x[4];
-        pot_probe((const float *)(uintptr_t)st.ubuf[0][2].addr, pr->fi->uses_tint, st.vbuf[0].addr, ninst);
-        extern uint64_t renderer_present_count(void);
-        static uint64_t pf; static int pn;
-        if (renderer_present_count() != pf) { pf = renderer_present_count(); pn = 0; }
-        if (ninst > 1 && pf % 300 == 0 && pn++ < 40) {
-            const float *m = (const float *)(uintptr_t)st.ubuf[0][2].addr;
-            LOG("[potprobe] instanced x%u count %u tint %d ubuf sizes %u %u %u %u %u %u  m2 t (%.2f %.2f %.2f)\n", ninst,
-                (uint32_t)r->x[2], pr->fi->uses_tint, (unsigned)st.ubuf[0][0].size, (unsigned)st.ubuf[0][1].size,
-                (unsigned)st.ubuf[0][2].size, (unsigned)st.ubuf[0][3].size, (unsigned)st.ubuf[0][4].size,
-                (unsigned)st.ubuf[0][5].size, m[3], m[7], m[11]);
-            for (int i = 0; i < st.nattrib; i++) LOG(" a%d(f%#x s%u o%u)", i, st.attrib[i] & 0xFF, (st.attrib[i] >> 8) & 0x1F, st.attrib[i] >> 13);
-            for (int i = 0; i < 12; i++)
-                if (st.vbuf[i].addr && i < st.nstream && st.stream[i][1]) {
-                    const float *v = (const float *)(uintptr_t)st.vbuf[i].addr;
-                    LOG(" vb%d(size %llu stride %u div %u: %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f | %.2f %.2f %.2f %.2f)", i,
-                        st.vbuf[i].size, st.stream[i][0], st.stream[i][1], v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
-                }
-            LOG("\n");
-            for (int i = 0; i < 4; i++)
-                if (st.sbuf[0][i].addr) {
-                    const float *f = (const float *)(uintptr_t)st.sbuf[0][i].addr;
-                    LOG("   ssbo%d size %llu:", i, st.sbuf[0][i].size);
-                    for (int k = 0; k < 48 && k * 4 < (int)st.sbuf[0][i].size; k++) LOG(" %.2f", f[k]);
-                    LOG("\n");
-                }
-        }
-    }
-    {  // LARECOMP_LOG_RECOLOUR_AT=<frame>[,<frame>...] (test): each draw of those frames sampling a recognised
-       // texture (LARECOMP_RECOLOUR_NAMES=1: any of the overworld's), and the class it is tinted with
-        static const char *at;
-        static int init;
-        if (!init) init = 1, at = getenv("LARECOMP_LOG_RECOLOUR_AT");
-        extern uint64_t renderer_exec_frame(void);
-        if (at && draw_recolour_names[0]) {
-            long f = (long)renderer_exec_frame();
-            for (const char *p = at; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL)
-                if (atol(p) == f) {
-                    LOG("[recolour-draw] f%ld class %d/%d tint %d:%s\n", f, draw_recolour[0], draw_recolour[1], pr->fi->uses_tint,
-                        draw_recolour_names);
-                    break;
-                }
-        }
-    }
     if (pr->fi->uses_tint) {  // per-draw highlight tint (golden unchecked pots, runtime/hle/pot_glow.c)
         float tint[RECOLOUR_TINT_FLOATS] = {0};
         recolour_tint_draw(draw_recolour, tint);  // (Cosmetics; the highlights below win)
-        {   // LARECOMP_RECOLOUR_FLASH=<text> (test, Metal): draws sampling a recognised texture whose name has <text>
-            // (LARECOMP_RECOLOUR_NAMES=1: any overworld map) turn magenta - which objects a texture is on
-            static const char *fl;
-            static int init;
-            if (!init) init = 1, fl = getenv("LARECOMP_RECOLOUR_FLASH");
-            if (fl && strstr(draw_recolour_names, fl)) {
-                memset(tint, 0, sizeof tint);
-                recolour_pack(tint, 0.83f, 4.0f, 1.0f, 0.0f, 0.5f, 0.0f, 0.0f);
-            }
-        }
         extern bool pot_tint(const float *m, float tint[8], uint64_t mesh);
         extern bool pot_glow_active(void);
         if (model_ubo && st.ubuf[0][2].addr && st.ubuf[0][2].size >= 48 && pot_glow_active())
             pot_tint((const float *)(uintptr_t)st.ubuf[0][2].addr, tint, st.vbuf[0].addr);
-        if (draw_bottle) {  // the gold Escape Bottle (runtime/hle/escape.c): its item icon / held-up model
-            extern void escape_bottle_tint(int kind, const float *ui, uint32_t ui_size, float tint[8]);
-            int u = draw_bottle == 3 || draw_bottle == 6 ? 3 : 0;  // (fairy / Piece of Power models: their bone matrices, for where they stand - souls.c, triforce.c)
-            escape_bottle_tint(draw_bottle, (const float *)(uintptr_t)st.ubuf[0][u].addr, (uint32_t)st.ubuf[0][u].size, tint);
-        }
-        if (draw_heart) { extern void texpatch_heart_tint(int kind, float tint[8]); texpatch_heart_tint(draw_heart, tint); }
+        if (draw_heart) texpatch_heart_tint(draw_heart, tint);
         E_bytes(1, tint, sizeof tint, 19);
     }
     for (int s = 0; s < 12; s++) {
@@ -4936,13 +4128,19 @@ static void draw_one(CmdRec *r, bool indexed) {
             uint32_t isz = itype == 1 ? 2 : 4;
             id<MTLBuffer> ib;
             uint64_t ioff;
-            bool in_heap = iaddr >= HEAP_BASE && iaddr + (uint64_t)count * isz <= HEAP_BASE + HEAP_MAX && (iaddr % isz) == 0;
+            bool in_heap = iaddr >= HEAP_BASE && iaddr + (uint64_t)count * isz <= HEAP_BASE + WINDOW_MAX && (iaddr % isz) == 0;
+            // Indices past the buffer's first 4 GB are copied: Metal uses only the low 32 bits of an index buffer offset
+            // (M3, macOS 15.6: a small test program draws from offset - 4 GB instead), so such a draw read unrelated
+            // memory and mostly showed nothing. Vertex offsets that far work. DKCR maps memory all over the window
+            // (HEAP_MAX), and Unity's scratch pools for per-frame geometry came and went from past 4 GB after a level:
+            // the world map's fog was gone for 45 frames at a time.
+            if (!backend_window_part_shift() && iaddr - HEAP_BASE + (uint64_t)count * isz > 1ull << 32) in_heap = false;
             if (in_heap) { bind_note(1, iaddr, (uint64_t)count * isz); snap_note_vertex_bind(iaddr, (uint64_t)count * isz); }
             id<MTLBuffer> ivb; uint64_t ivo;
             if (in_heap && iv_geometry(iaddr, (uint64_t)count * isz, &ivb, &ivo)) {
                 ib = ivb; ioff = ivo;
             } else if (in_heap && !dyn_copy(iaddr, (uint64_t)count * isz)) {
-                ib = g_guest_buffer; ioff = iaddr - HEAP_BASE;
+                ib = backend_guest_range(iaddr, (uint64_t)count * isz, &ioff);
                 tape_copy_small(iaddr, (uint64_t)count * isz);
                 if (!iv_sub_buf) tape_note_inplace(iaddr, (uint64_t)count * isz);
             } else {
@@ -4954,12 +4152,17 @@ static void draw_one(CmdRec *r, bool indexed) {
             id<MTLBuffer> ib;
             if (native) {  // 8-bit indices: widen
                 uint32_t *w = malloc(count * 4 + 4);
-                for (uint32_t i = 0; i < count; i++) w[i] = ((const uint8_t *)(uintptr_t)iaddr)[i];
+                void *tmp;
+                const uint8_t *ix = bufcopy_read((const void *)(uintptr_t)iaddr, count, &tmp);
+                for (uint32_t i = 0; i < count; i++) w[i] = ix[i];
+                free(tmp);
                 ib = [dev newBufferWithBytes:w length:count * 4 + 4 options:MTLResourceStorageModeShared];
                 free(w);
                 n = count;
             } else {
-                ib = expand_indices(mode, count, (const void *)(uintptr_t)iaddr, (int)itype, 0, &n);
+                void *tmp;
+                ib = expand_indices(mode, count, bufcopy_read((const void *)(uintptr_t)iaddr, (uint64_t)count << itype, &tmp), (int)itype, 0, &n);
+                free(tmp);
                 pt = MTLPrimitiveTypeTriangle;
             }
             E_drawi(pt, n, MTLIndexTypeUInt32, ib, 0, inst, base_vertex, base_inst);
@@ -4978,590 +4181,6 @@ static void draw_one(CmdRec *r, bool indexed) {
                                                 f[(512 + i * 8 + v) * 4], f[(512 + i * 8 + v) * 4 + 1], f[(512 + i * 8 + v) * 4 + 2]);
             LOG("\n");
         }
-    }
-}
-
-// ------------------------------------------------------------------ weather (runtime/nvn/weather.h)
-// Drawn into the window image right after the game's scene composite (before the HUD), at the internal resolution:
-// the upscaler and anything after it treat it as part of the game's picture. One pass of its own on the window image
-// (load / store; the game's next draw opens its pass again): the overcast / lightning fill, the rain streaks or snow
-// flakes (instanced quads; each fragment compared with the scene depth at its pixel: behind it, dropped; where a
-// drop's column meets the scene, by the scene depth, it ends - a flake lies there a while), the splashes (a ring
-// where a drop landed). The scene
-// depth is read as a texture, never bound as an attachment. Shaders kept plain (a GLSL port: the same math).
-static const char *wx_src =
-    "#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "struct WF { float4 vp[4]; float4 ivp[4]; float4 origin, box, shape, color, screen, flags, fill, zr, cam, wind, leaf; uint count, splashes; int kind; };\n"
-    "struct VO { float4 pos [[position]]; float2 uv; float a; };\n"
-    "static uint pcg(uint v) { uint s = v * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }\n"
-    "static float h1(uint v) { return float(pcg(v)) * (1.0 / 4294967296.0); }\n"
-    "static float4 game_clip(constant WF &w, float3 p) {\n"  // the game's clip space
-    "  float4 q = float4(p, 1.0);\n"
-    "  return float4(dot(w.vp[0], q), dot(w.vp[1], q), dot(w.vp[2], q), dot(w.vp[3], q));\n"
-    "}\n"
-    "static float4 clip_of(constant WF &w, float3 p) {\n"  // the game's clip space, then as the game's draws reach Metal
-    "  float4 c = game_clip(w, p);\n"
-    "  if (w.flags.x > 0.5) c.y = -c.y;\n"
-    "  if (w.flags.y > 0.5) c.z = (c.z + c.w) * 0.5;\n"
-    "  c.z = w.zr.x * c.w + w.zr.y * c.z;\n"  // (the scene's depth range)
-    "  if (w.flags.z > 0.5) c.x = -c.x;\n"
-    "  return c;\n"
-    "}\n"
-    "static float3 world_at(constant WF &w, float2 uv, float d) {\n"  // the world point of the scene depth d at uv
-    "  float2 m = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);\n"  // (back to the game's clip space)
-    "  if (w.flags.x > 0.5) m.y = -m.y;\n"
-    "  float z = (d - w.zr.x) / w.zr.y;\n"
-    "  if (w.flags.y > 0.5) z = z * 2.0 - 1.0;\n"
-    "  float4 q = float4(m, z, 1.0);\n"
-    "  float4 wp = float4(dot(w.ivp[0], q), dot(w.ivp[1], q), dot(w.ivp[2], q), dot(w.ivp[3], q));\n"
-    "  return wp.xyz / wp.w;\n"
-    "}\n"
-    // a drop / flake at time tt: instance i at a hashed spot, moving through the world at its own fall speed (and
-    // the wind); the volume wraps around its centre on all three axes, so a drop keeps its world position as the
-    // volume follows the view (only one that leaves it comes back on the far side). age: since it came in at the top
-    "static float3 wx_drop(constant WF &w, uint iid, float tt, thread float &speed, thread float &age) {\n"
-    "  float3 sz = float3(w.box.x, w.box.y, w.box.x);\n"
-    "  float3 r = float3(h1(iid * 3u + 1u), h1(iid * 3u + 2u), h1(iid * 3u + 3u));\n"
-    "  speed = w.shape.z * (0.8 + 0.4 * h1(iid * 7u + 5u));\n"
-    "  float3 lo = w.origin.xyz - 0.5 * sz;\n"
-    "  float back = w.box.z - tt;\n"  // (the wind's drift then: now's, less its velocity since - gusts change slowly)
-    "  float3 f = fract((r * sz + float3(w.wind.x - w.wind.z * back, -speed * tt, w.wind.y - w.wind.w * back) - lo) / sz);\n"
-    "  age = (1.0 - f.y) * sz.y / speed;\n"
-    "  float3 p = lo + f * sz;\n"
-    "  if (abs(w.flags.w - 2.0) < 0.5) {\n"  // snow: a gentle sway
-    "    float ph = r.x * 40.0 + r.z * 17.0;\n"
-    "    p.x += w.shape.w * sin(tt * 1.3 + ph);\n"
-    "    p.z += w.shape.w * cos(tt * 1.1 + ph * 1.7);\n"
-    "  }\n"
-    "  return p;\n"
-    "}\n"
-    // what the scene shows under a world point: where its column shows on screen at the ground's height, the scene
-    // depth there back in the world; again from that point's height until it settles (a roof, a slope). false: sky,
-    // off screen, or not under it (a wall in front of the column, still climbing: what the drop meets is hidden), or
-    // no floor (a wall: its normal from the depth beside it)
-    "static bool wx_surface(constant WF &w, depth2d<float> dt, float3 p, thread float3 &s) {\n"
-    "  float y = w.origin.w, dy = 1e9;\n"
-    "  float2 uv;\n"
-    "  for (int k = 0; k < 4 && dy > 0.05; k++) {\n"
-    "    float4 c = game_clip(w, float3(p.x, y, p.z));\n"
-    "    if (c.w <= 0.0) return false;\n"
-    "    float2 m = c.xy / c.w;\n"
-    "    if (any(abs(m) > 1.0)) return false;\n"
-    "    if (w.flags.x > 0.5) m.y = -m.y;\n"
-    "    uv = float2(m.x * 0.5 + 0.5, 0.5 - m.y * 0.5);\n"
-    "    float d = dt.read(uint2(uv * (w.screen.zw - 1.0)));\n"
-    "    if (d >= 0.99999) return false;\n"
-    "    s = world_at(w, uv, d);\n"
-    "    dy = abs(s.y - y);\n"
-    "    y = s.y;\n"
-    "  }\n"
-    "  if (dy > 0.5 || distance(s.xz, p.xz) > 1.0) return false;\n"
-    "  float2 e = 2.0 / w.screen.zw;\n"
-    "  uint2 q = uint2(uv * (w.screen.zw - 1.0));\n"
-    "  float3 a = world_at(w, uv + float2(e.x, 0.0), dt.read(min(q + uint2(2u, 0u), uint2(w.screen.zw - 1.0))));\n"
-    "  float3 b = world_at(w, uv + float2(0.0, e.y), dt.read(min(q + uint2(0u, 2u), uint2(w.screen.zw - 1.0))));\n"
-    "  float3 n = cross(a - s, b - s);\n"
-    "  return abs(n.y) > 0.6 * length(n);\n"
-    "}\n"
-    // has drop i met the scene under it, in this fall or at the end of the last one (it came in at the top since)?
-    // since: how long ago, s: where (the column as it was then: what it left there stays put while the wind and the
-    // sway go on). A drop that landed in this fall: since <= age
-    "static bool wx_landed(constant WF &w, depth2d<float> dt, uint iid, float3 p, float speed, float age,\n"
-    "                      thread float &since, thread float3 &s) {\n"
-    "  float sp, ag;\n"
-    "  if (wx_surface(w, dt, p, s) && p.y < s.y) since = (s.y - p.y) / speed;\n"
-    "  else {\n"
-    "    if (age > w.cam.w) return false;\n"
-    "    float3 q = wx_drop(w, iid, w.box.z - age - 1e-3, sp, ag);\n"  // (its last moment in the last fall: the bottom)
-    "    if (!wx_surface(w, dt, q, s) || q.y >= s.y) return false;\n"
-    "    since = age + 1e-3 + (s.y - q.y) / speed;\n"
-    "  }\n"
-    "  float3 q = wx_drop(w, iid, w.box.z - since, sp, ag), s0 = s;\n"
-    "  if (!wx_surface(w, dt, q, s)) s = float3(q.x, s0.y, q.z);\n"  // (gone from view since: where it would be)
-    "  return true;\n"
-    "}\n"
-    "static float wx_fade(constant WF &w, float3 p) {\n"  // (near the volume's top and sides: drops come and go there)
-    "  float2 e = 0.5 * w.box.x - abs(p.xz - w.origin.xz);\n"
-    "  return saturate((w.origin.y + 0.5 * w.box.y - p.y) / 1.5) * saturate(min(e.x, e.y) / 2.0);\n"
-    "}\n"
-    "static float4 wx_flake(constant WF &w, uint iid, float3 p, float2 corner) {\n"  // a flake's corner (clip space)
-    "  float4 c = clip_of(w, p), ref = clip_of(w, w.origin.xyz);\n"
-    "  float size = w.shape.y * (0.6 + 0.8 * h1(iid * 11u + 3u)) * w.screen.y / 1080.0 * clamp(ref.w / c.w, 0.5, 2.0);\n"
-    "  c.xy += corner * size / w.screen.xy * c.w;\n"
-    "  return c;\n"
-    "}\n"
-    // rain streaks / snow flakes, up to where they meet the scene (what they leave there: wx_splash_vs)
-    "vertex VO wx_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant WF &w [[buffer(0)]],\n"
-    "                depth2d<float> dt [[texture(0)]], device float *probe [[buffer(1)]]) {\n"
-    "  VO o;\n"
-    "  if (iid == 0u && vid == 0u) {\n"  // (the scene depth at the probe points: the ground's height, weather.c)
-    "    const float2 pu[5] = {float2(0.5, 0.5), float2(0.3, 0.35), float2(0.7, 0.35), float2(0.3, 0.65), float2(0.7, 0.65)};\n"
-    "    for (uint k = 0u; k < 5u; k++) probe[k] = dt.read(uint2(pu[k] * (w.screen.zw - 1.0)));\n"
-    "  }\n"
-    "  float speed, age;\n"
-    "  float3 p = wx_drop(w, iid, w.box.z, speed, age), s;\n"
-    "  bool test = w.flags.w > 2.5;\n"  // (test: poles)
-    "  o.uv = float2(0.0); o.a = 0.0;\n"
-    "  if (!test && wx_surface(w, dt, p, s) && p.y < s.y) { o.pos = float4(0.0, 0.0, -2.0, 1.0); return o; }\n"
-    "  float a = w.color.a * wx_fade(w, p);\n"
-    "  float px = w.screen.y / 1080.0;\n"  // (sizes in pixels at 1080p)
-    "  float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
-    "  if (abs(w.flags.w - 2.0) < 0.5) {\n"  // snow: a round flake, nearer ones bigger
-    "    float ws = length(w.wind.zw);\n"
-    "    if (ws < 3.0) { o.pos = wx_flake(w, iid, p, corner); o.uv = corner; o.a = a; return o; }\n"
-    // in a strong wind (a blizzard's gusts) a streak along its flight, as wide as the flake
-    "    float4 fc = wx_flake(w, iid, p, float2(1.0, 0.0)), f0 = clip_of(w, p);\n"
-    "    float hw = abs(fc.x / fc.w - f0.x / f0.w) * 0.5 * w.screen.x;\n"  // (the flake's half size in pixels)
-    "    float3 tail = p - float3(w.wind.z, -speed, w.wind.w) * 0.035 * saturate((ws - 3.0) / 5.0);\n"
-    "    float4 ch = clip_of(w, p), ct = clip_of(w, tail);\n"
-    "    float2 d = ch.xy / ch.w * w.screen.xy - ct.xy / ct.w * w.screen.xy;\n"
-    "    d = length(d) > 1e-3 ? normalize(d) : float2(0.0, 1.0);\n"
-    "    float2 n = float2(-d.y, d.x) * hw;\n"
-    "    float4 c = corner.y > 0.0 ? ch : ct;\n"
-    "    c.xy += (corner.x * n + corner.y * d * hw) / w.screen.xy * c.w;\n"
-    "    o.pos = c; o.uv = float2(corner.x, corner.y * 0.6); o.a = a;\n"
-    "    return o;\n"
-    "  }\n"
-    "  float3 dir = normalize(float3(w.wind.z, -speed, w.wind.w));\n"  // rain: a streak along its fall
-    "  float3 tail = p - dir * w.shape.x * (0.7 + 0.6 * h1(iid * 13u + 7u));\n"
-    "  if (test) { p.y = w.origin.w; tail = p + float3(0.0, 6.0, 0.0); }\n"
-    "  float4 ch = clip_of(w, p), ct = clip_of(w, tail);\n"
-    "  float2 sh = ch.xy / ch.w * w.screen.xy, st = ct.xy / ct.w * w.screen.xy;\n"
-    "  float2 d = sh - st;\n"
-    "  d = length(d) > 1e-3 ? normalize(d) : float2(0.0, 1.0);\n"
-    "  float2 n = float2(-d.y, d.x) * w.shape.y * px;\n"
-    "  float4 c = corner.y > 0.0 ? ch : ct;\n"
-    "  c.xy += corner.x * n / w.screen.xy * c.w;\n"
-    "  o.pos = c; o.uv = corner; o.a = corner.y > 0.0 ? a : 0.0;\n"
-    "  return o;\n"
-    "}\n"
-    "static bool wx_hidden(constant WF &w, depth2d<float> dt, float4 pos) {\n"  // behind the scene at this pixel?
-    "  float2 p = pos.xy;\n"
-    "  if (w.flags.z > 0.5) p.x = w.screen.x - p.x;\n"
-    "  uint2 q = uint2(clamp(p * w.screen.zw / w.screen.xy, float2(0.0), w.screen.zw - 1.0));\n"
-    "  return pos.z > dt.read(q) + 1e-6;\n"
-    "}\n"
-    "fragment float4 wx_fs(VO in [[stage_in]], constant WF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]]) {\n"
-    "  if (wx_hidden(w, dt, in.pos)) discard_fragment();\n"
-    "  float a;\n"
-    "  if (abs(w.flags.w - 2.0) < 0.5) { float r = length(in.uv); a = in.a * (1.0 - smoothstep(0.5, 1.0, r)); }\n"
-    "  else a = in.a * (1.0 - in.uv.x * in.uv.x);\n"
-    "  return float4(w.color.rgb, a);\n"
-    "}\n"
-    // what a drop leaves where it landed, for cam.w s (splash k: drop k * (count / splashes)'s): rain a small ring
-    // opening on the level plane, snow the flake lying there (moved a little toward the camera, so the scene depth
-    // there doesn't hide it), fading
-    "vertex VO wx_splash_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant WF &w [[buffer(0)]],\n"
-    "                       depth2d<float> dt [[texture(0)]]) {\n"
-    "  VO o;\n"
-    "  uint i = iid * max(w.count / max(w.splashes, 1u), 1u);\n"
-    "  float speed, age, since;\n"
-    "  float3 p = wx_drop(w, i, w.box.z, speed, age), s;\n"
-    "  o.uv = float2(0.0); o.a = 0.0;\n"
-    "  if (!wx_landed(w, dt, i, p, speed, age, since, s) || since > w.cam.w) { o.pos = float4(0.0, 0.0, -2.0, 1.0); return o; }\n"
-    "  float k = since / w.cam.w;\n"
-    "  float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
-    "  o.uv = corner;\n"
-    "  if (abs(w.flags.w - 2.0) < 0.5) {\n"
-    "    o.pos = wx_flake(w, i, s + normalize(w.cam.xyz - s) * 0.3, corner); o.a = w.color.a * (1.0 - k);\n"
-    "    return o;\n"
-    "  }\n"
-    "  float rad = w.shape.x * 0.12 * (0.3 + k);\n"
-    "  o.pos = clip_of(w, s + float3(corner.x, 0.0, corner.y) * rad);\n"
-    "  o.a = w.color.a * 1.4 * (1.0 - k);\n"
-    "  return o;\n"
-    "}\n"
-    "fragment float4 wx_splash_fs(VO in [[stage_in]], constant WF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]]) {\n"
-    "  float r = length(in.uv);\n"
-    "  if (abs(w.flags.w - 2.0) < 0.5) {\n"  // (a lying flake: behind something now - Link walking over it - hidden)
-    "    if (wx_hidden(w, dt, in.pos)) discard_fragment();\n"
-    "    return float4(w.color.rgb, in.a * (1.0 - smoothstep(0.5, 1.0, r)));\n"
-    "  }\n"
-    "  float ring = smoothstep(0.45, 0.75, r) * (1.0 - smoothstep(0.8, 1.0, r));\n"
-    "  return float4(w.color.rgb, in.a * ring);\n"
-    "}\n"
-    // snow Link kicked up (weather_snow_puffs): pf[0].p.x the time now, then the ring - each flies off his feet,
-    // falls back and fades
-    "struct PF { float4 p; float4 v; float4 g; };\n"
-    "vertex VO wx_puff_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant WF &w [[buffer(0)]],\n"
-    "                     constant PF *pf [[buffer(2)]]) {\n"
-    "  VO o;\n"
-    "  PF q = pf[iid + 1u];\n"
-    "  float age = pf[0].p.x - q.p.w, life = q.g.y;\n"
-    "  o.uv = float2(0.0); o.a = 0.0;\n"
-    "  if (q.p.w <= 0.0 || age < 0.0 || age > life) { o.pos = float4(0.0, 0.0, -2.0, 1.0); return o; }\n"
-    "  float3 p = q.p.xyz + q.v.xyz * age + float3(0.0, -q.g.z, 0.0) * age * age;\n"
-    "  p.y = max(p.y, q.g.x - 0.05);\n"
-    "  p += normalize(w.cam.xyz - p) * 0.3;\n"  // (as a lying flake: the ground's depth doesn't hide it)
-    "  float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
-    "  float4 c = clip_of(w, p);\n"
-    "  float size = q.v.w * (0.7 + 0.8 * age / life) * w.screen.y / 1080.0;\n"
-    "  c.xy += corner * size / w.screen.xy * c.w;\n"
-    "  o.pos = c; o.uv = corner; o.a = 0.9 * (1.0 - age / life);\n"
-    "  return o;\n"
-    "}\n"
-    "fragment float4 wx_puff_fs(VO in [[stage_in]], constant WF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]]) {\n"
-    "  if (wx_hidden(w, dt, in.pos)) discard_fragment();\n"
-    "  float r = length(in.uv);\n"  // (a soft ball: shaded blue-grey at its edge, so it shows against the snow)
-    "  float3 c = mix(float3(0.62, 0.68, 0.8), w.color.rgb, saturate(1.2 - r * r));\n"
-    "  return float4(c, in.a * (1.0 - smoothstep(0.55, 1.0, r)));\n"
-    "}\n"
-    // a storm's leaves: each blows in from a hashed spot of the volume (in the world: it wraps like the drops), 2.5-4
-    // above the ground, along the wind with gusts of its own, tumbling (spin, and a flip: the quad narrows), down to
-    // the ground's height (weather.c's probes) where it lies 1.5 s and fades; then the next from somewhere else
-    "struct LO { float4 pos [[position]]; float2 uv; float a; };\n"
-    "vertex LO wx_leaf_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant WF &w [[buffer(0)]]) {\n"
-    "  LO o;\n"
-    "  float fall = 0.7 + 0.4 * h1(iid * 5u + 1u), hgt = 2.5 + 1.5 * h1(iid * 5u + 2u), rest = 1.5;\n"
-    "  float life = hgt / fall + rest, tt = w.box.z + h1(iid * 5u + 3u) * life;\n"
-    "  float cyc = floor(tt / life), a = tt - cyc * life;\n"
-    "  uint seed = iid * 7919u + uint(cyc) * 104729u;\n"
-    "  float fly = min(a, hgt / fall);\n"  // (time in the air: it lies still after)
-    "  float gust = 1.0 + 0.6 * sin(w.box.z * 0.9 + h1(seed) * 6.28) + 0.4 * sin(w.box.z * 2.3 + h1(seed + 1u) * 6.28);\n"
-    "  float2 drift = w.wind.zw * 0.55 * gust * fly;\n"
-    "  float sw = sin(fly * 3.1 + h1(seed + 2u) * 6.28) * 0.5;\n"  // (side to side)
-    "  float2 wd = length(w.wind.zw) > 0.01 ? normalize(w.wind.zw) : float2(1.0, 0.0);\n"
-    "  float3 sz = float3(w.box.x, 0.0, w.box.x);\n"
-    "  float3 lo = w.origin.xyz - 0.5 * sz;\n"
-    "  float2 xz = float2(h1(seed + 3u), h1(seed + 4u)) * w.box.x + drift + float2(-wd.y, wd.x) * sw;\n"
-    "  xz = lo.xz + fract((xz - lo.xz) / w.box.x) * w.box.x;\n"
-    "  float3 p = float3(xz.x, w.origin.w + hgt - fall * fly, xz.y);\n"
-    "  float ang = h1(seed + 5u) * 6.28 + fly * (3.0 + 4.0 * h1(seed + 6u)) * (h1(seed + 7u) > 0.5 ? 1.0 : -1.0);\n"
-    "  float flip = a < hgt / fall ? cos(fly * (4.0 + 3.0 * h1(seed + 8u))) : 1.0;\n"
-    "  float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
-    "  float2 cr = float2(corner.x * max(abs(flip), 0.15), corner.y);\n"
-    "  cr = float2(cr.x * cos(ang) - cr.y * sin(ang), cr.x * sin(ang) + cr.y * cos(ang));\n"
-    "  float4 c = clip_of(w, p), ref = clip_of(w, w.origin.xyz);\n"
-    "  float size = 30.0 * (0.8 + 0.4 * h1(seed + 9u)) * w.screen.y / 1080.0 * clamp(ref.w / c.w, 0.5, 2.0);\n"
-    "  c.xy += cr * size / w.screen.xy * c.w;\n"
-    "  o.pos = c; o.uv = corner * 0.5 + 0.5;\n"
-    "  o.a = (1.0 - smoothstep(life - rest, life, a)) * smoothstep(0.0, 0.4, a) * wx_fade(w, p);\n"
-    "  return o;\n"
-    "}\n"
-    // a leaf drawn here (the game's cut-bush debris is a square sheet of clippings, not one leaf): a pointed
-    // ellipse - round at the stalk, a point at the tip - with a soft edge, a midrib, the two halves shaded apart
-    // (the light from one side) and a short stalk; its flip (wx_leaf_vs: the quad narrows) shows its thin edge
-    "fragment float4 wx_leaf_fs(LO in [[stage_in]], constant WF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]]) {\n"
-    "  if (wx_hidden(w, dt, in.pos)) discard_fragment();\n"
-    "  float2 q = in.uv * 2.0 - 1.0;\n"  // (y: stalk -1 .. tip 1)
-    "  float y = q.y * 1.1 + 0.05;\n"
-    "  float hw = 0.62 * sqrt(saturate(1.0 - y * y)) * (1.0 - 0.45 * saturate(y));\n"  // (wider at the base, a point at the tip)
-    "  float edge = hw - abs(q.x);\n"
-    "  float px = fwidth(q.x) * 1.5;\n"
-    "  float a = smoothstep(-px, px, edge);\n"
-    "  a = max(a, (1.0 - smoothstep(0.03, 0.03 + px, abs(q.x))) * step(-1.0, q.y) * step(q.y, -0.85));\n"  // (the stalk)
-    "  if (a <= 0.0) discard_fragment();\n"
-    "  float3 col = w.leaf.r < 0.0 ? float3(0.30, 0.55, 0.16) : w.leaf.rgb;\n"
-    "  float side = q.x > 0.0 ? 1.0 : 0.72;\n"  // (two-tone: the halves catch the light apart)
-    "  float rib = 1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.05 + px, abs(q.x))) * step(q.y, 0.85);\n"
-    "  float veins = 1.0 - 0.12 * smoothstep(0.85, 1.0, sin((q.y - abs(q.x) * 1.2) * 18.0)) * step(0.06, abs(q.x));\n"
-    "  float rim = mix(0.8, 1.0, smoothstep(0.0, 0.18, edge));\n"  // (a darker rim)
-    "  return float4(col * side * rib * veins * rim, a * in.a);\n"
-    "}\n"
-    // a storm's lightning strike (weather_strike): the ground under the target (the scene's, else the target's own
-    // height), a glow and crackling sparks there until the bolt, then the bolt, a burst of sparks and a scorch mark.
-    // Premultiplied: rgb added, the picture times 1 - a
-    "struct SK { float4 at; float4 tm; float4 pts[40]; };\n"
-    "struct KO { float4 pos [[position]]; float2 uv; float a; float3 g; };\n"
-    "static float3 sk_ground(constant WF &w, depth2d<float> dt, constant SK &k) {\n"
-    "  float3 s;\n"
-    "  if (wx_surface(w, dt, k.at.xyz, s) && abs(s.y - k.at.y) < 3.0) return float3(k.at.x, s.y, k.at.z);\n"
-    "  return k.at.xyz;\n"
-    "}\n"
-    // the mark on the ground: a square around the target, each pixel the scene's own point there (by its depth)
-    "vertex KO wx_mark_vs(uint vid [[vertex_id]], constant WF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]],\n"
-    "                     constant SK &k [[buffer(3)]]) {\n"
-    "  KO o;\n"
-    "  o.g = sk_ground(w, dt, k);\n"
-    "  float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
-    "  o.pos = clip_of(w, o.g + float3(corner.x, 0.0, corner.y) * 2.2);\n"
-    "  o.uv = corner; o.a = 1.0;\n"
-    "  return o;\n"
-    "}\n"
-    "fragment float4 wx_mark_fs(KO in [[stage_in]], constant WF &w [[buffer(0)]], depth2d<float> dt [[texture(0)]],\n"
-    "                           constant SK &k [[buffer(3)]]) {\n"
-    "  float2 p = in.pos.xy;\n"
-    "  if (w.flags.z > 0.5) p.x = w.screen.x - p.x;\n"
-    "  uint2 q = uint2(clamp(p * w.screen.zw / w.screen.xy, float2(0.0), w.screen.zw - 1.0));\n"
-    "  float d = dt.read(q);\n"
-    "  if (d >= 0.99999) discard_fragment();\n"
-    "  float3 s = world_at(w, p / w.screen.xy, d);\n"
-    "  float dy = s.y - in.g.y;\n"
-    "  if (dy > 0.4 || dy < -1.2) discard_fragment();\n"  // (Link standing on it, a bush, a cliff below: not the ground)
-    "  float2 v = s.xz - in.g.xz;\n"
-    "  float r = length(v), an = atan2(v.y, v.x), now = k.at.w;\n"
-    "  float3 rgb = float3(0.0); float a = 0.0, keep = 1.0 - smoothstep(0.15, 0.4, dy) * 1.0;\n"
-    "  if (now < k.tm.y) {\n"  // the warning: a flickering glow, growing, with sparks of light running out from it
-    "    float ph = saturate((now - k.tm.x) / max(k.tm.y - k.tm.x, 1e-3));\n"
-    "    float fl = 0.6 + 0.4 * h1(uint(now * 40.0) + 7u);\n"
-    "    float g = (1.0 - smoothstep(0.0, 0.25 + 0.65 * ph, r)) * (0.25 + 0.75 * ph) * fl;\n"
-    "    float arc = pow(saturate(sin(an * 5.0 + h1(uint(now * 12.0)) * 40.0)), 24.0) * (1.0 - smoothstep(0.2, 0.6 + ph, r));\n"
-    "    rgb = float3(0.55, 0.75, 1.0) * (g * 1.5 + arc * 1.0 * fl);\n"
-    "  } else {\n"  // the strike: a white-blue blaze, embers, then a scorch mark fading over ~12 s
-    "    float age = now - k.tm.y;\n"
-    "    float ab = (an + 3.1416) * 2.0, af = fract(ab);\n"  // (a ragged edge: 13 bumps round it, blended)
-    "    uint ai = uint(ab) % 13u, aj = (ai + 1u) % 13u;\n"
-    "    float jag = 0.8 + 0.4 * mix(h1(ai + uint(k.tm.z)), h1(aj + uint(k.tm.z)), smoothstep(0.0, 1.0, af));\n"
-    "    float rr = r / (1.45 * jag);\n"
-    "    a = (1.0 - smoothstep(0.35, 1.0, rr)) * 0.85 * (1.0 - smoothstep(5.0, 12.0, age));\n"
-    "    rgb = float3(0.03, 0.025, 0.02) * a;\n"
-    "    rgb += float3(1.0, 0.5, 0.15) * (1.0 - smoothstep(0.0, 0.45, rr)) * exp(-age * 2.0) * (0.7 + 0.3 * h1(uint(now * 20.0)));\n"
-    "    rgb += float3(0.75, 0.85, 1.0) * (1.0 - smoothstep(0.0, 1.6, r)) * exp(-age * 9.0);\n"
-    "  }\n"
-    "  return float4(rgb, a) * keep;\n"
-    "}\n"
-    // sparks: the first 16 crackle on the ground around the target until the bolt (each pops up and is gone, again
-    // somewhere else), the rest fly out from it when it strikes and fall
-    "vertex VO wx_spark_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant WF &w [[buffer(0)]],\n"
-    "                      depth2d<float> dt [[texture(0)]], constant SK &k [[buffer(3)]]) {\n"
-    "  VO o;\n"
-    "  o.uv = float2(0.0); o.a = 0.0; o.pos = float4(0.0, 0.0, -2.0, 1.0);\n"
-    "  float3 g = sk_ground(w, dt, k), p;\n"
-    "  float now = k.at.w, size;\n"
-    "  uint sd = uint(k.tm.z) + iid * 977u;\n"
-    "  if (iid < 16u) {\n"
-    "    if (now >= k.tm.y) return o;\n"
-    "    float c = (now - k.tm.x) * 9.0 + h1(sd);\n"
-    "    uint n = uint(c);\n"
-    "    float f = fract(c), an = h1(sd + n * 31u) * 6.2832, r = 0.15 + 0.8 * h1(sd + n * 17u);\n"
-    "    p = g + float3(cos(an) * r, 0.05 + 0.3 * f * h1(sd + n * 5u), sin(an) * r);\n"
-    "    o.a = (1.0 - f) * saturate((now - k.tm.x) * 3.0);\n"
-    "    size = 3.0;\n"
-    "  } else {\n"
-    "    float age = now - k.tm.y, life = 0.4 + 0.5 * h1(sd + 1u);\n"
-    "    if (age < 0.0 || age > life) return o;\n"
-    "    float an = h1(sd + 2u) * 6.2832, sp = 2.0 + 4.0 * h1(sd + 3u);\n"
-    "    float3 v = float3(cos(an) * sp, 2.0 + 4.0 * h1(sd + 4u), sin(an) * sp);\n"
-    "    p = g + v * age + float3(0.0, -7.0, 0.0) * age * age;\n"
-    "    p.y = max(p.y, g.y + 0.03);\n"
-    "    o.a = 1.0 - age / life;\n"
-    "    size = 4.0;\n"
-    "  }\n"
-    "  p += normalize(w.cam.xyz - p) * 0.3;\n"  // (above the ground's depth)
-    "  float2 corner = float2((vid & 1u) ? 1.0 : -1.0, (vid & 2u) ? 1.0 : -1.0);\n"
-    "  float4 c = clip_of(w, p);\n"
-    "  c.xy += corner * size * w.screen.y / 1080.0 / w.screen.xy * c.w;\n"
-    "  o.pos = c; o.uv = corner;\n"
-    "  return o;\n"
-    "}\n"
-    "fragment float4 wx_spark_fs(VO in [[stage_in]]) {\n"
-    "  float r = length(in.uv), e = (1.0 - smoothstep(0.2, 1.0, r)) * in.a;\n"
-    "  return float4(mix(float3(1.0, 0.6, 0.25), float3(1.0, 0.95, 0.85), saturate(1.0 - r * 1.5)) * e, 0.0);\n"
-    "}\n"
-    // the bolt: segment i from point i to i + 1 (none across a break), a ribbon facing the screen: a white core in a
-    // blue glow; it flickers (struck twice) and fades in ~0.4 s
-    "vertex VO wx_bolt_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant WF &w [[buffer(0)]],\n"
-    "                     depth2d<float> dt [[texture(0)]], constant SK &k [[buffer(3)]]) {\n"
-    "  VO o;\n"
-    "  o.uv = float2(0.0); o.a = 0.0; o.pos = float4(0.0, 0.0, -2.0, 1.0);\n"
-    "  float age = k.at.w - k.tm.y;\n"
-    "  if (age < 0.0 || age > 0.6 || float(iid + 1u) >= k.tm.w) return o;\n"
-    "  float4 p0 = k.pts[iid], p1 = k.pts[iid + 1u];\n"
-    "  if (p0.w <= 0.0 || p1.w <= 0.0) return o;\n"
-    "  float3 g = sk_ground(w, dt, k);\n"
-    "  float4 c0 = clip_of(w, g + p0.xyz), c1 = clip_of(w, g + p1.xyz);\n"
-    "  if (c0.w <= 0.0 || c1.w <= 0.0) return o;\n"
-    "  float2 s0 = c0.xy / c0.w * w.screen.xy, s1 = c1.xy / c1.w * w.screen.xy;\n"
-    "  float2 dir = normalize(s1 - s0 + float2(1e-4, 0.0)), nrm = float2(-dir.y, dir.x);\n"
-    "  bool end = (vid & 1u) != 0u;\n"
-    "  float4 c = end ? c1 : c0;\n"
-    "  float wd = (end ? p1.w : p0.w) * 6.0 * w.screen.y / 1080.0;\n"  // (core and glow: 3x the core's width)
-    "  float side = (vid & 2u) ? 1.0 : -1.0;\n"
-    "  c.xy += (nrm * side * wd + dir * (end ? wd : -wd) * 0.5) / w.screen.xy * c.w;\n"  // (a little past the ends: joins)
-    "  o.pos = c; o.uv = float2(side, 0.0);\n"
-    "  o.a = age < 0.07 ? 1.0 : age < 0.12 ? 0.25 : age < 0.2 ? 1.0 : exp(-(age - 0.2) * 9.0);\n"
-    "  return o;\n"
-    "}\n"
-    "fragment float4 wx_bolt_fs(VO in [[stage_in]]) {\n"
-    "  float x = abs(in.uv.x);\n"
-    "  float core = 1.0 - smoothstep(0.18, 0.33, x), glow = exp(-x * x * 9.0);\n"
-    "  return float4((float3(1.0) * core + float3(0.45, 0.6, 1.0) * glow * 0.8) * in.a, 0.0);\n"
-    "}\n"
-    // the fill: out = rgb + picture * a (overcast, lightning)
-    "vertex float4 wx_fill_vs(uint vid [[vertex_id]]) {\n"
-    "  return float4(vid == 1u ? 3.0 : -1.0, vid == 2u ? 3.0 : -1.0, 0.0, 1.0);\n"
-    "}\n"
-    "fragment float4 wx_fill_fs(constant WF &w [[buffer(0)]]) { return w.fill; }\n";
-
-static void weather_encode(void) {
-    static long off = -1;  // (LARECOMP_WEATHER_SKIP=1: the weather computed but not drawn - GPU cost A/B)
-    if (off < 0) off = getenv("LARECOMP_WEATHER_SKIP") ? atol(getenv("LARECOMP_WEATHER_SKIP")) : 0;
-    uint64_t frame = renderer_exec_frame();
-    weather_cycle_scene();  // (the weather cycle's clock runs while the game draws its scene)
-    NvnTexture *win = st.rt.ncolor ? st.rt.color[0] : NULL, *dep = wx_depth;
-    extern bool mirror_scene_size(uint32_t sw, uint32_t sh, uint32_t w, uint32_t h);
-    int why = off ? 1 : !win ? 2 : !dep ? 3 : wx_depth_frame != frame ? 4 : fabsf(wx_zf - wx_zn) < 1e-6f ? 5 :
-              !mirror_scene_size(dep->width, dep->height, win->width, win->height) ? 6 : 0;
-    static int wlog = -1, wlast = -1;  // LARECOMP_LOG_WEATHER=1 (test): why the renderer skips the weather, as that changes
-    if (wlog < 0) wlog = getenv("LARECOMP_LOG_WEATHER") != NULL;
-    if (wlog && why != wlast)
-        LOG("[weather] frame %llu renderer: %s (depth %ux%u window %ux%u)\n", (unsigned long long)frame,
-            (const char *const[]){"ok", "skip", "no window", "no depth", "depth from another frame", "depth range", "depth size"}[why],
-            dep ? dep->width : 0, dep ? dep->height : 0, win ? win->width : 0, win ? win->height : 0);
-    wlast = why;
-    if (why) return;
-    float wsx, wsy, dsx, dsy;
-    renderer_texture_scale(win, &wsx, &wsy);
-    renderer_texture_scale(dep, &dsx, &dsy);
-    id<MTLTexture> dt = renderer_texture(dep, nil, true);
-    if (!dt) return;
-    WeatherFrame wf;
-    memset(&wf, 0, sizeof wf);
-    int cw = (int)lroundf(win->width * wsx), ch = (int)lroundf(win->height * wsy);
-    wf.screen[0] = (float)cw, wf.screen[1] = (float)ch;
-    wf.screen[2] = fminf((float)lroundf(dep->width * dsx), (float)dt.width);
-    wf.screen[3] = fminf((float)lroundf(dep->height * dsy), (float)dt.height);
-    wf.flags[0] = nvn_window_origin() == 0, wf.flags[1] = wx_dm1;
-    wf.flags[2] = wx_mirror;  // (the composite was drawn mirrored: mirror_draw)
-    wf.zr[0] = wx_zn, wf.zr[1] = wx_zf - wx_zn;
-    // the scene depth at the probe points, as last frame's particle draw read it (shared memory: a frame late)
-    static id<MTLBuffer> probe;
-    static uint64_t probe_frame;
-    if (!probe) probe = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
-    float pd[WEATHER_PROBES];
-    memcpy(pd, probe.contents, sizeof pd);
-    bool have = probe_frame && frame - probe_frame < 4;
-    if (!weather_frame(&wf, frame, have ? pd : NULL)) return;
-    static int dbg = -1;  // LARECOMP_WEATHER_DEBUG (test): 1 opaque red particles, 2 red poles standing on the ground
-    if (dbg < 0) dbg = getenv("LARECOMP_WEATHER_DEBUG") ? atoi(getenv("LARECOMP_WEATHER_DEBUG")) : 0;
-    if (dbg) {
-        wf.color[0] = 1, wf.color[1] = wf.color[2] = 0, wf.color[3] = 1, wf.shape[1] = 4;
-        if (dbg == 2) wf.flags[3] = 3, wf.count = 400, wf.splashes = 0;
-    }
-
-    // pipelines: by the window image's format
-    static id<MTLLibrary> lib;
-    static id<MTLRenderPipelineState> pipe[8];  // particles, splashes, fill, kicked-up snow, leaves; lightning: mark, sparks, bolt
-    static MTLPixelFormat pipe_fmt;
-    id<MTLTexture> ct = view_texture(win, &st.rt.cview[0], st.rt.has_cview[0], true, nil);
-    if (!ct) return;
-    if (!lib) {
-        NSError *err = nil;
-        lib = TIMED_COMPILE([dev newLibraryWithSource:@(wx_src) options:nil error:&err]);
-        if (!lib) { LOG("[weather] shaders: %s\n", err.localizedDescription.UTF8String); off = 1; return; }
-    }
-    if (pipe_fmt != ct.pixelFormat) {
-        pipe_fmt = ct.pixelFormat;
-        static const char *const fn[8][2] = {{"wx_vs", "wx_fs"}, {"wx_splash_vs", "wx_splash_fs"}, {"wx_fill_vs", "wx_fill_fs"},
-                                             {"wx_puff_vs", "wx_puff_fs"}, {"wx_leaf_vs", "wx_leaf_fs"},
-                                             {"wx_mark_vs", "wx_mark_fs"}, {"wx_spark_vs", "wx_spark_fs"}, {"wx_bolt_vs", "wx_bolt_fs"}};
-        for (int i = 0; i < 8; i++) {
-            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-            pd.vertexFunction = [lib newFunctionWithName:@(fn[i][0])];
-            pd.fragmentFunction = [lib newFunctionWithName:@(fn[i][1])];
-            MTLRenderPipelineColorAttachmentDescriptor *ca = pd.colorAttachments[0];
-            ca.pixelFormat = ct.pixelFormat;
-            ca.blendingEnabled = YES;
-            ca.alphaBlendOperation = ca.rgbBlendOperation = MTLBlendOperationAdd;
-            ca.sourceAlphaBlendFactor = MTLBlendFactorZero, ca.destinationAlphaBlendFactor = MTLBlendFactorOne;  // (alpha kept)
-            ca.sourceRGBBlendFactor = i == 2 || i >= 5 ? MTLBlendFactorOne : MTLBlendFactorSourceAlpha;  // (5-7: premultiplied)
-            ca.destinationRGBBlendFactor = i == 2 ? MTLBlendFactorSourceAlpha : MTLBlendFactorOneMinusSourceAlpha;
-            NSError *err = nil;
-            pipe[i] = TIMED_COMPILE([dev newRenderPipelineStateWithDescriptor:pd error:&err]);
-            if (!pipe[i]) { LOG("[weather] pipeline %d: %s\n", i, err.localizedDescription.UTF8String); off = 1; return; }
-        }
-    }
-    end_pass();
-    st.rt_dirty = true;  // (the game's next draw opens its pass again)
-    // LARECOMP_WEATHER_TIME=1 (test): the pass' GPU time from timestamps at its vertex stage's start and its fragment
-    // stage's end (in place, in the frame's command buffer), logged as means every 120 frames. In game that includes
-    // waiting on the work before it and the GPU's low clocks at an easy 60 fps (~1.5 ms with nothing drawn at 4K):
-    // compare runs with LARECOMP_WEATHER_PARTS, not absolute numbers. Offline at full clocks the whole pass is ~0.1 ms
-    // at 4K (storm, blizzard)
-    static int timing = -1;
-    static id<MTLCounterSampleBuffer> tsb;
-    if (timing < 0) {
-        timing = getenv("LARECOMP_WEATHER_TIME") != NULL;
-        id<MTLCounterSet> ts = nil;
-        for (id<MTLCounterSet> c in timing ? dev.counterSets : @[]) if ([c.name isEqualToString:MTLCommonCounterSetTimestamp]) ts = c;
-        if (ts && [dev supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary]) {
-            MTLCounterSampleBufferDescriptor *d = [MTLCounterSampleBufferDescriptor new];
-            d.counterSet = ts, d.storageMode = MTLStorageModeShared, d.sampleCount = 2 * 64;
-            tsb = [dev newCounterSampleBufferWithDescriptor:d error:nil];
-        }
-        if (timing) LOG("[weather] timing: GPU timestamps %s\n", tsb ? "on" : "not available");
-    }
-    static uint32_t ts_slot;
-    uint32_t slot = ts_slot++ % 64;
-    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    if (tsb) {
-        MTLRenderPassSampleBufferAttachmentDescriptor *sa = rp.sampleBufferAttachments[0];
-        sa.sampleBuffer = tsb;
-        sa.endOfVertexSampleIndex = sa.startOfFragmentSampleIndex = MTLCounterDontSample;
-        sa.startOfVertexSampleIndex = slot * 2, sa.endOfFragmentSampleIndex = slot * 2 + 1;
-    }
-    rp.colorAttachments[0].texture = ct;
-    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    rp.renderTargetWidth = (NSUInteger)(cw < (int)ct.width ? cw : (int)ct.width);
-    rp.renderTargetHeight = (NSUInteger)(ch < (int)ct.height ? ch : (int)ct.height);
-    id<MTLRenderCommandEncoder> e = [cb() renderCommandEncoderWithDescriptor:rp];
-    e.label = @"weather";
-    [e setViewport:(MTLViewport){0, 0, (double)rp.renderTargetWidth, (double)rp.renderTargetHeight, 0, 1}];
-    [e setVertexBytes:&wf length:sizeof wf atIndex:0];
-    [e setFragmentBytes:&wf length:sizeof wf atIndex:0];
-    [e setVertexBuffer:probe offset:0 atIndex:1];
-    [e setVertexTexture:dt atIndex:0];
-    [e setFragmentTexture:dt atIndex:0];
-    static int parts = -1;  // LARECOMP_WEATHER_PARTS=<mask> (test, GPU cost A/B): 1 overcast, 2 drops / flakes,
-    // 4 splashes / lying flakes, 8 leaves, 16 kicked-up snow, 32 a lightning strike (default: all)
-    if (parts < 0) parts = getenv("LARECOMP_WEATHER_PARTS") ? atoi(getenv("LARECOMP_WEATHER_PARTS")) : 63;
-    if ((parts & 1) && (wf.fill[3] < 1 || wf.fill[0] > 0)) {  // (overcast, lightning)
-        [e setRenderPipelineState:pipe[2]];
-        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    }
-    [e setRenderPipelineState:pipe[0]];
-    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(parts & 2) ? wf.count : 1];
-    probe_frame = frame;  // (one drop at least: its first vertex reads the probes)
-    if (wf.splashes && (parts & 4)) {
-        [e setRenderPipelineState:pipe[1]];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:wf.splashes];
-    }
-    if (wf.leaf[3] > 0 && !dbg && (parts & 8)) {  // (a storm's leaves)
-        [e setRenderPipelineState:pipe[4]];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)wf.leaf[3]];
-    }
-    StrikeFrame sk;
-    if (wf.kind == WEATHER_STORM && !dbg && (parts & 32) && weather_strike(&sk)) {  // (a lightning strike: its mark, sparks, the bolt)
-        [e setVertexBytes:&sk length:sizeof sk atIndex:3];
-        [e setFragmentBytes:&sk length:sizeof sk atIndex:3];
-        [e setRenderPipelineState:pipe[5]];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-        [e setRenderPipelineState:pipe[6]];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:48];
-        [e setRenderPipelineState:pipe[7]];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:STRIKE_PTS - 1];
-    }
-    if ((wf.kind == WEATHER_SNOW || wf.kind == WEATHER_BLIZZARD) && !dbg && (parts & 16)) {  // (the snow Link kicked up)
-        // (past setVertexBytes' 4 KB: a small shared buffer per frame in flight, 4 of them in turn)
-        static id<MTLBuffer> pbuf[4];
-        static int pnext;
-        id<MTLBuffer> b = pbuf[pnext];
-        if (!b) b = pbuf[pnext] = [dev newBufferWithLength:sizeof(SnowPuff) * (SNOW_PUFFS + 1) options:MTLResourceStorageModeShared];
-        pnext = (pnext + 1) & 3;
-        SnowPuff *pf = b.contents;
-        weather_snow_puffs(pf + 1);
-        memset(&pf[0], 0, sizeof pf[0]);
-        pf[0].p[0] = weather_snow_now();
-        [e setRenderPipelineState:pipe[3]];
-        [e setVertexBuffer:b offset:0 atIndex:2];
-        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:SNOW_PUFFS];
-    }
-    [e endEncoding];
-    stat_passes++;
-    if (tsb) {
-        static double sum;
-        static int n;
-        id<MTLCounterSampleBuffer> b = tsb;
-        [cmdbuf addCompletedHandler:^(id<MTLCommandBuffer> c) {
-            (void)c;
-            NSData *d = [b resolveCounterRange:NSMakeRange(slot * 2, 2)];
-            const uint64_t *t = d.length >= 16 ? d.bytes : NULL;
-            if (!t || t[1] <= t[0] || t[0] == MTLCounterErrorValue) return;
-            sum += (double)(t[1] - t[0]);  // (ns on Apple GPUs)
-            if (++n == 120) LOG("[weather] pass GPU time %.3f ms (mean of 120)\n", sum / n / 1e6), sum = 0, n = 0;
-        }];
     }
 }
 
@@ -5604,10 +4223,9 @@ static void draw(CmdRec *r, bool indexed) {
     static bool hud_bars;  // (the scene composite was drawn, its bars not cleared yet)
     extern bool hud_corners_active(void);
     if (hud_bars && hud_bars_clear()) hud_bars = false;
-    wx_composite = wx_mirror = pause_backdrop = false;
+    wx_composite = pause_backdrop = false;
     draw_one(r, indexed);
     hud_bars = (hud_bars || wx_composite || pause_backdrop) && hud_corners_active();
-    if (wx_composite) weather_encode();
 }
 
 // ------------------------------------------------------------------ texture copies
@@ -5649,6 +4267,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     snap_reason = "buf2tex"; snapshots_invalidate(NULL);
     NvnTexture *t = (NvnTexture *)(uintptr_t)dst->tex;
     if (!t || !src) return;
+    if (nbufcopy && bufcopy_over(src, 1)) renderer_flush();  // (its memory is still to be copied there)
     td_flush(t);  // (a recorded clear happens before the upload)
     end_pass();
     const FormatInfo *fi;
@@ -5665,6 +4284,11 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     bool array = tex.textureType == MTLTextureType2DArray || tex.textureType == MTLTextureTypeCube;
     uint32_t hb = ((uint32_t)rg[4] + fi->bh - 1) / fi->bh, wb = ((uint32_t)rg[3] + fi->bw - 1) / fi->bw;
     uint64_t mtl_bpb = renderer_pixel_format_bytes(tex.pixelFormat, fi->bpb);
+    // The region stays inside the image's level: on the Switch what runs past a texture's edge lands in its padding,
+    // unseen (DKCR's Unity copies 32x18 into a 21x12 texture; vulkan/exec.c copy_buffer_to_texture)
+    int lw = MAX((int)tex.width >> level, 1), lh = MAX((int)tex.height >> level, 1), ld = MAX((int)tex.depth >> level, 1);
+    if (rg[0] < 0 || rg[1] < 0 || rg[2] < 0 || rg[0] >= lw || rg[1] >= lh || (!array && rg[2] >= ld)) { [b endEncoding]; return; }
+    int cw = MIN(rg[3], lw - rg[0]), ch = MIN(rg[4], lh - rg[1]), cd = array ? 1 : MIN(rg[5], ld - rg[2]);
     for (int z = 0; z < (array ? rg[5] : 1); z++) {
         const uint8_t *s = (const uint8_t *)(uintptr_t)(src + (uint64_t)z * img);
         uint64_t out_row = (uint64_t)wb * mtl_bpb;
@@ -5682,7 +4306,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
                                                 options:MTLResourceStorageModeShared];
         free(data);
         [b copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:out_row sourceBytesPerImage:out_row * hb
-               sourceSize:MTLSizeMake(rg[3], rg[4], array ? 1 : rg[5]) toTexture:tex
+               sourceSize:MTLSizeMake(cw, ch, cd) toTexture:tex
          destinationSlice:array ? rg[2] + z : 0 destinationLevel:level
         destinationOrigin:MTLOriginMake(rg[0], rg[1], array ? 0 : rg[2])];
     }
@@ -5744,6 +4368,40 @@ static void draw_copy(id<MTLTexture> s, int sx0, int sy0, int sw, int sh, id<MTL
     tape_block(copy);
 }
 
+// CopyBufferToBuffer. DKCR's Unity brings a level's per-frame geometry (particles) to its buffers with two a frame, from
+// memory it wrote for the frame. Each was a memmove once the GPU had finished everything: ~5 ms of a frame (1.3 s of every
+// 2 s in 1-1 at 120 fps). The GPU copies now, in command order with the draws before and after.
+static void copy_buffer(uint64_t src, uint64_t dst, uint64_t size) {
+    if (!size) return;
+    static int on = -1;  // LARECOMP_COPY_FLUSH=1: as before
+    if (on < 0) on = !getenv("LARECOMP_COPY_FLUSH") || !atoi(getenv("LARECOMP_COPY_FLUSH"));
+    uint64_t so, doff;
+    bool in = src >= HEAP_BASE && src + size <= HEAP_BASE + WINDOW_MAX && dst >= HEAP_BASE && dst + size <= HEAP_BASE + WINDOW_MAX;
+    // (whole words only, no overlap. In parts, a range over a border is in a buffer of its own, which Metal doesn't order
+    // with the parts' other uses)
+    uint32_t ps = backend_window_part_shift();
+    if (ps && in) in = (src - HEAP_BASE) >> ps == (src + size - 1 - HEAP_BASE) >> ps && (dst - HEAP_BASE) >> ps == (dst + size - 1 - HEAP_BASE) >> ps;
+    bufcopy_expire();
+    if (!on || !in || ((src | dst | size) & 3) || (src < dst + size && dst < src + size) || size > BUFCOPY_BYTES || nbufcopy == BUFCOPY_MAX) {
+        renderer_flush();
+        memmove((void *)(uintptr_t)dst, (void *)(uintptr_t)src, size);
+        return;
+    }
+    end_pass();
+    id<MTLBuffer> sb = backend_guest_range(src, size, &so), db = backend_guest_range(dst, size, &doff);
+    id<MTLCommandBuffer> c = cb();
+    void *tmp;
+    const void *from = bufcopy_read((const void *)(uintptr_t)src, size, &tmp);
+    uint8_t *data = malloc(size);
+    memcpy(data, from, size);
+    free(tmp);
+    id<MTLBlitCommandEncoder> b = [c blitCommandEncoder];
+    [b copyFromBuffer:sb sourceOffset:so toBuffer:db destinationOffset:doff size:size];
+    [b endEncoding];
+    int i = nbufcopy++;
+    bufcopy[i].dst = dst, bufcopy[i].size = size, bufcopy[i].data = data, bufcopy[i].cb = c;
+}
+
 static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     NvnTexture *t = (NvnTexture *)(uintptr_t)src->tex;
     if (!t || !dst || dst < HEAP_BASE) return;
@@ -5779,11 +4437,13 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     id<MTLBlitCommandEncoder> b = [cb() blitCommandEncoder];
     if (renderer_pixel_format_bytes(tex.pixelFormat, fi->bpb) != fi->bpb) { [b endEncoding]; return; }
     bool array = tex.textureType == MTLTextureType2DArray || tex.textureType == MTLTextureTypeCube;
+    uint64_t doff;
+    id<MTLBuffer> db = backend_guest_range(dst, img * (uint64_t)(rg[5] > 1 ? rg[5] : 1), &doff);
     for (int z = 0; z < (array ? rg[5] : 1); z++)
         [b copyFromTexture:tex sourceSlice:array ? rg[2] + z : 0 sourceLevel:level
               sourceOrigin:MTLOriginMake(rg[0], rg[1], array ? 0 : rg[2])
-                sourceSize:MTLSizeMake(rg[3], rg[4], array ? 1 : rg[5]) toBuffer:g_guest_buffer
-         destinationOffset:dst - HEAP_BASE + (uint64_t)z * img destinationBytesPerRow:row destinationBytesPerImage:img];
+                sourceSize:MTLSizeMake(rg[3], rg[4], array ? 1 : rg[5]) toBuffer:db
+         destinationOffset:doff + (uint64_t)z * img destinationBytesPerRow:row destinationBytesPerImage:img];
     [b endEncoding];
     renderer_flush();  // the CPU may read the result right after the fence
 }
@@ -6225,8 +4885,7 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_COPY_BUFFER_TO_BUFFER:
             if (g_interp_replaying) break;
             { static int nlog; if (nlog++ < 40 && ENV("LARECOMP_LOG_BINDS")) LOG("[copybuf] frame %llu %llx -> %llx %llu bytes\n", (unsigned long long)renderer_exec_frame(), r->x[0], r->x[1], r->x[2]); }
-            renderer_flush();
-            memmove((void *)(uintptr_t)r->x[1], (void *)(uintptr_t)r->x[0], r->x[2]);
+            copy_buffer(r->x[0], r->x[1], r->x[2]);
             break;
         default: break;
         }
@@ -6305,6 +4964,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
     vkey.flip_x = fkey.flip_x = (r->flags & SR_FLIP_X) != 0;
     for (int i = 0; i < r->nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(r->attrib[i] & 0xFF);
     for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
+    if (!depth_attached(r->depth) && maxwell_fs_writes_depth(fsb->code)) vkey.no_depth = fkey.no_depth = true;
     uint64_t ck = prog_content_key(r->vs, r->fs, &vkey, &fkey);
     Prog *pr = prep_find_prog(ck);
     if (!pr) {
@@ -6413,12 +5073,13 @@ bool renderer_interp_tape_replay(void) {
     interp_replay_begin();
     @autoreleasepool {
         id<MTLRenderCommandEncoder> e = nil;
+        int told = 0;  // (parts_use)
         NSArray *objs = tape_objs;
         #define OBJ(o) ((o)->obj >= 0 ? objs[(NSUInteger)(o)->obj] : nil)
         for (uint32_t i = 0; i < tape_n; i++) {
             const TapeOp *o = &tape[i];
             switch (o->op) {
-            case TP_PASS: e = [cb() renderCommandEncoderWithDescriptor:OBJ(o)]; break;
+            case TP_PASS: e = [cb() renderCommandEncoderWithDescriptor:OBJ(o)]; told = 0; break;
             case TP_END: [e endEncoding]; e = nil; break;
             case TP_BLOCK: ((void (^)(void))OBJ(o))(); break;
             case TP_PIPE: [e setRenderPipelineState:OBJ(o)]; break;
@@ -6433,6 +5094,7 @@ bool renderer_interp_tape_replay(void) {
             case TP_VIEWPORT: [e setViewport:(MTLViewport){o->f[0], o->f[1], o->f[2], o->f[3], o->f[4], o->f[5]}]; break;
             case TP_SCISSOR: [e setScissorRect:(MTLScissorRect){(NSUInteger)o->a, (NSUInteger)o->b, (NSUInteger)o->c, (NSUInteger)o->d}]; break;
             case TP_BUF: {
+                if (o->idx == GMEM_BUFFER_INDEX) parts_use(e, &told);
                 id<MTLBuffer> b = OBJ(o);
                 uint64_t off = o->a;
                 const void *bl = o->cb >= 0 ? interp_tape_cb(o->cb) : NULL;  // (the blended copy, NULL: the frame's own)

@@ -2,8 +2,6 @@
 // nor the overlay menu), drawn at the recording's size and copied out in the frame's own submission, then handed to
 // the encoder once that submission has completed - CAP_SLOTS frames later at most, so the render thread never waits
 // for the GPU just to record. Render thread only.
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "../../rt.h"
@@ -13,8 +11,6 @@
 #include "vk.h"
 
 #define CAP_SLOTS 3
-#define CAP_MAX_W 3840
-#define CAP_MAX_H 2160
 
 void vk_capture_draw(TexBackend *b, VkImage dst, VkImageView dst_view, uint32_t w, uint32_t h, VkBuffer out, bool first,
                      const float *hdr);
@@ -79,23 +75,9 @@ static bool cap_alloc(void) {
     return true;
 }
 
-// Each game frame (device.c backend_present_now, not for repeats): pw x ph is the picture's size in the window. A new
-// recording takes its shape, at the height chosen in Settings > Video > Recording (Window: its size as it is), within
-// 4K and even.
-//   LARECOMP_REC_AT=<start>,<stop>  (tests) toggle the recording at those game frames, as F12 does
-//   LARECOMP_REC_PAUSE_AT=<a>,<b>   (tests) pause and resume it at those game frames, as Shift+F12 does
+// Each game frame (device.c backend_present_now, not for repeats): pw x ph is the picture's size in the window.
 void vk_capture_frame(TexBackend *b, double pw, double ph) {
-    static long at[2] = {-1, -1}, pause_at[2];
-    static uint64_t frame;
-    if (at[0] < 0) {
-        const char *e = getenv("LARECOMP_REC_AT");
-        at[0] = at[1] = 0;
-        if (e) sscanf(e, "%ld,%ld", &at[0], &at[1]);
-        if ((e = getenv("LARECOMP_REC_PAUSE_AT"))) sscanf(e, "%ld,%ld", &pause_at[0], &pause_at[1]);
-    }
-    frame++;
-    if ((at[0] && (long)frame == at[0]) || (at[1] && (long)frame == at[1])) rec_toggle();
-    if ((pause_at[0] && (long)frame == pause_at[0]) || (pause_at[1] && (long)frame == pause_at[1])) rec_pause_toggle();
+    rec_test_frame();
     if (!on && !rec_wanted()) return;
     if (on && !rec_wanted()) {  // stop: every frame copied out goes in first
         while (hand_in(true)) {}
@@ -105,21 +87,14 @@ void vk_capture_frame(TexBackend *b, double pw, double ph) {
         return;
     }
     if (!on) {
-        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160};
-        int rs = g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : REC_SIZE_WINDOW;
-        double s = heights[rs] > 0 && ph > 0 ? heights[rs] / ph : 1;
-        pw *= s, ph *= s, s = 1;
-        if (pw > CAP_MAX_W) s = CAP_MAX_W / pw;
-        if (ph * s > CAP_MAX_H) s = CAP_MAX_H / ph;
-        cw = (uint32_t)(pw * s) & ~1u, ch = (uint32_t)(ph * s) & ~1u;
-        if (cw < 16 || ch < 16) return;
+        if (!rec_picture_size(pw, ph, &cw, &ch)) return;
         // HDR video: asked for, the game drawing in HDR (its image linear light past white), and a video file type.
         // The video's white and peak: the HDR settings', else 203 nits (BT.2408's white) and 1000.
         hdr = g_settings.rec_hdr && b->hdr_window && g_settings.rec_format != REC_FMT_PNG;
         hdr_nits[0] = g_settings.hdr_paper_white > 0 ? (float)g_settings.hdr_paper_white : 203.0f;
         hdr_nits[1] = g_settings.hdr_peak > 0 ? (float)g_settings.hdr_peak : 1000.0f;
         if (hdr_nits[1] < hdr_nits[0]) hdr_nits[1] = hdr_nits[0];
-        if (!cap_alloc()) { LOG("[rec] no GPU memory for a %ux%u recording\n", cw, ch); cap_free(); rec_toggle(); return; }
+        if (!cap_alloc()) { LOG("[rec] no GPU memory for a %ux%u recording\n", cw, ch); rec_fail("Not enough graphics memory for that size"); cap_free(); return; }
         if (!rec_start(cw, ch, rt_frame_hz(), hdr ? hdr_nits : NULL)) { cap_free(); return; }
         on = true;
     }

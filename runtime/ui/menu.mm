@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "i18n.h"
 #include "live_preview.h"
+#include "folder_url.h"
 #include "option_rows.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
@@ -56,6 +57,7 @@ extern "C" bool cheats_draw(float scale, bool in_game);  // cheats.mm
 extern "C" int vk_hdr_status(void);  // nvn/vulkan/device.c (the Video tab's HDR rows)
 extern "C" void vk_hdr_display_levels(int *paper, int *peak);
 #endif
+extern "C" bool renderer_program_store(void);  // nvn/shader_prep.h
 void touch_tab_draw(float scale);     // controls_ui.mm (touch screens)
 bool controls_ui_took_back(void);
 #include "../input_bind.h"
@@ -718,6 +720,7 @@ extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
 #ifdef __APPLE__
+extern "C" double ui_game_fps(void);    // runtime/nvn/metal.m (-1: every frame of the game is shown)
 extern "C" double ui_interp_fps(void);  // runtime/nvn/metal.m (-1: frame interpolation off)
 #endif
 
@@ -845,6 +848,7 @@ static void tab_display(void) {
     }
     opt_toggle("Hide HUD", &g_settings.hide_hud, false,
                "Hides the hearts, counters and items in levels. The pause menu still shows.");
+    opt_toggle("Blue KONG letters", &g_settings.blue_letters, false, "In Mirror Mode, the KONG letters in levels are blue.");
     {   // on / off, and its corner under it (user 2026-11-12): show_fps is the corner shown (or off), fps_corner the one
         // it comes back to
         static const char *corners[] = {LN("Top left"), LN("Top right"), LN("Bottom left"), LN("Bottom right")};
@@ -878,8 +882,10 @@ static void tab_display(void) {
             g_settings.input_corner = FPS_TOP_LEFT + ci;
             if (on) g_settings.input_display = g_settings.input_corner;
         }
+#if REC_AVAILABLE
         if (!on) opt_disable_next(), opt_needs_next("Input display");
         opt_toggle("Show in recordings", &g_settings.input_display_rec, true, "Videos recorded with F12 show it too.");
+#endif
         opt_child_end();
     }
 #ifdef __APPLE__
@@ -896,7 +902,7 @@ static void tab_display(void) {
 
     opt_section("Rendering");
     // (user 2026-11-12) Resolution first, then Dynamic resolution - its own toggle, Resolution set aside while it's
-    // on - with the FPS target it holds and its floor; the Upscaler further down, above Anti-aliasing
+    // on - with its floor; the Upscaler further down, above Anti-aliasing
     // (an AMD FSR 1 quality mode sets Resolution and Dynamic resolution aside: output_scale.c)
     bool fsr_on = fsr_mode_share(g_settings.fsr_mode) > 0;
     bool dyn = g_settings.dyn_res && !fsr_on;
@@ -938,27 +944,16 @@ static void tab_display(void) {
         if (dyn)
             snprintf(now, sizeof now, L("Dynamic is at %.0f%% of the display right now."), output_scale_dynamic_factor() * 100);
         snprintf(d, sizeof d, "%s%s%s",
-                 L("Raises and lowers the resolution as needed to hold your FPS target, up to your screen's resolution. "
+                 L("Raises and lowers the resolution as needed to hold 60 fps, up to your screen's resolution. "
                    "The Resolution setting is set aside while it's on."),
                  now[0] ? "\n\n" : "", now);
         if (fsr_on) opt_disable_next(), opt_needs_next("AMD FSR 1", "Off");
         if (opt_toggle("Dynamic resolution", &g_settings.dyn_res, false, d)) dyn = g_settings.dyn_res;
     }
-    // FPS target and Minimum resolution on Dynamic's line (user 2026-11-12): what it holds and how low it goes, both
-    // Dynamic's own - greyed out while it's off
+    // Minimum resolution on Dynamic's line (user 2026-11-12): how low it goes - greyed out while it's off. (It had an
+    // FPS target too, 60 or 30. DKCR moves its world a fixed step a frame, so aiming for 30 only let a slow GPU play in
+    // slow motion at a higher resolution: 60 always, since 2026-12-24.)
     opt_child_begin(dyn);
-    {   // what Dynamic resolution holds (output_scale.c dyn_update; user 2026-11-12, was "Internal FPS target"). (LAS
-        // Recomp's third choice, "30 outdoors, 60 indoors", went by Link's Awakening's levels: 60 everywhere in DKCR.)
-        static const char *fps[] = {LN("30"), LN("60")};
-        static const int fps_target[] = {FPS_TARGET_30, FPS_TARGET_60};
-        int fi = 1;
-        for (int i = 0; i < 2; i++) if (fps_target[i] == g_settings.fps_target) fi = i;
-        if (!dyn) opt_disable_next(), opt_needs_next("Dynamic resolution");
-        if (opt_choice("FPS target", &fi, fps, 2, 1,
-                       "The frame rate Dynamic resolution aims for. 60FPS will prioritize smoothness, 30FPS will "
-                       "prioritize visual quality."))
-            g_settings.fps_target = fps_target[fi];
-    }
     {  // Dynamic's floor (output_scale.c dyn_set_floor)
         static const char *mins[] = {LN("360p"), LN("540p"), LN("720p")};
         static const int min_lines[] = {360, 540, 720};
@@ -1063,6 +1058,11 @@ static void tab_display(void) {
                "resolution, so their edges are sharper. Higher uses more graphics memory. 0.5x is faster with blockier "
                "edges. Off removes them.");
 
+    if (renderer_program_store())
+        opt_toggle("Prepare all shaders", &g_settings.all_shaders, false,
+               "Builds every shader in the game before it starts, for less stutter while playing. The next start takes "
+               "several minutes and uses about 1 GB of disk space. Changes apply the next time you start the game.");
+
     if (FRAME_GENERATION_SHOWN) {  // (hidden for now: settings.h)
         opt_section("Experimental");  // (user 2026-11-12)
         opt_toggle("Frame Generation", &g_settings.frame_interp, false,
@@ -1093,6 +1093,11 @@ static void SDLCALL rec_folder_picked(void *, const char *const *files, int) {
     settings_save();
 }
 
+// (on the main thread: this menu is drawn on the GPU thread, and macOS ends the game when a file window is made there)
+static void SDLCALL rec_folder_ask(void *) {
+    SDL_ShowOpenFolderDialog(rec_folder_picked, NULL, SDL_GetKeyboardFocus(), g_settings.rec_dir[0] ? g_settings.rec_dir : NULL, false);
+}
+
 static void tab_recording(void) {
     opt_begin("##recording", ImGui::GetFontSize() / 34);
     RecStats st;
@@ -1101,8 +1106,13 @@ static void tab_recording(void) {
     opt_section("Recording");
     opt_button_next();
     if (opt_action(on ? "Stop recording" : "Start recording", "",
+#ifdef __APPLE__
+                   "Records every frame the game draws, with its sound and without the menu. F12 starts and stops it at "
+                   "any time (fn+F12 on most Mac keyboards).")) {
+#else
                    "Records every frame the game draws, with its sound and without the menu. F12 starts and stops it at "
                    "any time.")) {
+#endif
         rec_toggle();
         if (!on) set_open(false);  // (back to the game: the recording starts there)
     }
@@ -1131,16 +1141,16 @@ static void tab_recording(void) {
     }
     if (rec_encoder_used()[0]) snprintf(sdesc + o, sizeof sdesc - o, "%s %s", L("Encoder:"), rec_encoder_used());
     if (rec_last_error()[0] && !on) opt_warn_next();
-    opt_shown_next();
+    opt_value_shown_next();
     opt_action("Status", status, sdesc[0] ? sdesc : L("Whether a recording is running, how long it is and its size so far."));
     {  // the size a minute of video takes: the bitrate, or the last recording's average with constant quality
         ImGuiIO &io = ImGui::GetIO();
-        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160};
+        static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160, 4320};
         double h = heights[g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : 0];
         double w = h ? h * 16 / 9 : io.DisplaySize.x * io.DisplayFramebufferScale.x;
         if (!h) h = io.DisplaySize.y * io.DisplayFramebufferScale.y;
         double hz = g_settings.frame_rate == 120 ? 120 : 60;
-        double v = on ? st.mbps : g_settings.rec_rc != REC_RC_CQ ? (g_settings.rec_mbps ? g_settings.rec_mbps : w * h * hz * 0.25 / 1e6) : st.mbps;
+        double v = on ? st.mbps : g_settings.rec_rc != REC_RC_CQ ? (g_settings.rec_mbps ? g_settings.rec_mbps : fmin(w * h * hz * 0.25 / 1e6, REC_AUTO_MBPS_MAX)) : st.mbps;
         if (!on && v > 0 && g_settings.rec_audio) {
             static const double lossless[N_REC_ACODECS] = {0, 0, 0.9, 1.5};
             int a = g_settings.rec_acodec >= 0 && g_settings.rec_acodec < N_REC_ACODECS ? g_settings.rec_acodec : 0;
@@ -1152,7 +1162,7 @@ static void tab_recording(void) {
             rec_size_text(m, sizeof m, v * 1e6 / 8 * 60);
             snprintf(est, sizeof est, "%s %s %s", L("about"), m, L("a minute"));
         } else snprintf(est, sizeof est, "%s", L("After a recording"));
-        opt_shown_next();
+        opt_value_shown_next();
         opt_action("Size", est,
                    "How much space a minute of video takes. With constant quality it depends on the picture: this is "
                    "the last recording's average.");
@@ -1160,13 +1170,20 @@ static void tab_recording(void) {
 
     opt_section("Video");
     bool pics = g_settings.rec_format == REC_FMT_PNG;  // (pictures: no video codec, the sound as PCM)
-    static const char *sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K"};
+    static const char *sizes[] = {LN("Window"), "720p", "1080p", "1440p", "4K", "8K"};
     if (on) opt_disable_next();
     opt_choice("Resolution", &g_settings.rec_size, sizes, N_REC_SIZES, REC_SIZE_WINDOW,
                "The video's size. Window records the picture at the size it has in the window. The others keep the "
-               "window's shape at that height.");
+               "window's shape at that height. 8K is only sharper than 4K with the game's own resolution at 8K (Settings > Video). It is saved as "
+               "H.265 when H.264 is chosen, and can slow the game down while it records.");
+#if REC_VIDEO
     static const char *codecs[] = {"H.264", "H.265 (HEVC)", "AV1"};
     if (on || pics) opt_disable_next();
+#ifdef __APPLE__  // (Apple's own encoder, VideoToolbox: no AV1, nothing to choose between, no presets)
+    int codec = g_settings.rec_codec == REC_CODEC_H264 ? 0 : 1;
+    if (opt_choice("Codec", &codec, codecs, 2, REC_CODEC_H264, "H.264 plays everywhere. H.265 makes smaller files at the same quality."))
+        g_settings.rec_codec = codec;
+#else
     opt_choice("Codec", &g_settings.rec_codec, codecs, N_REC_CODECS, REC_CODEC_H264,
                "H.264 plays everywhere. H.265 and AV1 make smaller files at the same quality. AV1 needs a newer "
                "graphics card (NVIDIA RTX 40, AMD RX 7000, Intel Arc).");
@@ -1175,6 +1192,7 @@ static void tab_recording(void) {
     opt_choice("Encoder", &g_settings.rec_encoder, encs, N_REC_ENCS, REC_ENC_AUTO,
                "What compresses the video, on your graphics card. Auto picks the first that works. Media Foundation is "
                "Windows' own and works with any graphics card, Intel's too.");
+#endif
     static const char *rcs[] = {LN("Constant quality"), LN("Variable bitrate"), LN("Constant bitrate")};
     if (on || pics) opt_disable_next();
     opt_choice("Rate control", &g_settings.rec_rc, rcs, N_REC_RCS, REC_RC_CQ,
@@ -1188,6 +1206,7 @@ static void tab_recording(void) {
     opt_int("Bitrate", &g_settings.rec_mbps, 0, 300, 5, 0, "%d Mbit/s",
             "Variable and constant bitrate: the video's data rate. Auto is about 30 Mbit/s at 1080p 60 fps.", LN("Auto"));
     opt_child_end();
+#ifndef __APPLE__
     static const char *presets[] = {LN("Fastest"), LN("Fast"), LN("Balanced"), LN("Quality"), LN("Best")};
     if (on || pics) opt_disable_next();
     opt_choice("Preset", &g_settings.rec_preset, presets, N_REC_PRESETS, REC_PRESET_BALANCED,
@@ -1211,6 +1230,8 @@ static void tab_recording(void) {
         opt_shown_next();
         opt_toggle(L("HDR"), &g_settings.rec_hdr, false, d);
     }
+#endif
+#endif
 
     opt_section("Audio");
     if (on) opt_disable_next();
@@ -1239,6 +1260,7 @@ static void tab_recording(void) {
     opt_child_end();
 
     opt_section("Files");
+#if REC_VIDEO
     static const char *fmts[] = {"MP4", "MKV", "MOV", LN("PNG pictures")};
     bool fits = rec_combo_ok(g_settings.rec_format, g_settings.rec_codec, g_settings.rec_acodec, g_settings.rec_audio);
     if (!fits) opt_warn_next();
@@ -1248,6 +1270,10 @@ static void tab_recording(void) {
                       "editing on a Mac. PNG pictures saves every frame as a picture in a folder, with the sound as a "
                       "WAV: the most exact, and very big."
                     : "This file type can't hold the codecs chosen above. Choose another file type or codec.");
+#else  // (pictures only: nothing to choose)
+    opt_value_shown_next();
+    opt_action("File type", L("PNG pictures"), "Saves every frame as a picture in a folder, with the sound as a WAV.");
+#endif
     if (on) opt_disable_next();
     opt_text("File name", g_settings.rec_name, sizeof g_settings.rec_name, "Unbarreled {date} {time}",
              "The videos' names. {date}, {time}, {res}, {fps} and {codec} are filled in.");
@@ -1256,26 +1282,29 @@ static void tab_recording(void) {
 #ifdef _WIN32
     for (char *p = where; *p; p++) if (*p == '/') *p = '\\';
 #endif
-    opt_shown_next();
+    opt_value_shown_next();
     opt_action("Folder", where, "Where videos are saved.");
     if (on) opt_disable_next();
     opt_button_next();
     if (opt_action("Choose folder", "", "Pick any folder for your videos."))
-        SDL_ShowOpenFolderDialog(rec_folder_picked, NULL, SDL_GetKeyboardFocus(), g_settings.rec_dir[0] ? g_settings.rec_dir : NULL, false);
+        SDL_RunOnMainThread(rec_folder_ask, NULL, false);
     if (g_settings.rec_dir[0]) {
         if (on) opt_disable_next();
         opt_button_next();
-        if (opt_action("Use the default folder", "", "Saves videos in the recordings folder next to the game again."))
+#ifdef __APPLE__
+        static const char *back = "Saves videos in Movies > Unbarreled again.";
+#else
+        static const char *back = "Saves videos in the recordings folder next to the game again.";
+#endif
+        if (opt_action("Use the default folder", "", back))
             g_settings.rec_dir[0] = 0, settings_save();
     }
     opt_button_next();
     if (opt_action("Open folder", "", "Shows your videos in the file browser.")) {
-        char dir[1100], url[1200];
+        char dir[1100];
         rec_folder(dir, sizeof dir);
         SDL_CreateDirectory(dir);
-        snprintf(url, sizeof url, "file:///%s", dir);
-        for (char *p = url; *p; p++) if (*p == '\\') *p = '/';
-        SDL_OpenURL(url);
+        SDL_OpenURL(folder_url(dir).c_str());
     }
 
     opt_section("Length");
@@ -1387,12 +1416,10 @@ static void tab_mods(bool in_game) {
     opt_section("Folder");
     opt_button_next();
     if (opt_action("Open mods folder", "", "Shows the mods folder in the file browser.")) {
-        char dir[1200], url[1300];
+        char dir[1200];
         snprintf(dir, sizeof dir, "%s/mods", rt_data_root());
         SDL_CreateDirectory(dir);
-        snprintf(url, sizeof url, "file:///%s", dir);
-        for (char *p = url; *p; p++) if (*p == '\\') *p = '/';
-        SDL_OpenURL(url);
+        SDL_OpenURL(folder_url(dir).c_str());
     }
     opt_end();
 }
@@ -1625,6 +1652,8 @@ static void fps_note(double now, float dt) {
         g_fps_shown = g_fps_sum > 0 ? g_fps_n / g_fps_sum : 0;
 #ifdef __APPLE__
         double f = ui_interp_fps();  // (frame interpolation on: different images, not the overlay's vsync rate)
+        double g = ui_game_fps();
+        if (f < 0) f = g;
         if (f >= 0) g_fps_shown = f;
 #endif
     }
@@ -1956,8 +1985,8 @@ static void tab_online(void) {
     if (in.phase == NET_IDLE || in.phase == NET_ENDED) {
         if (in.phase == NET_ENDED && in.status[0]) {
             opt_warn_next();
-            opt_shown_next();
-            opt_action("Status", in.status, "What happened last.");
+            opt_value_shown_next();
+            opt_action("Status", L(in.status), "What happened last.");
         }
         opt_button_next();
         if (opt_action("Host a game", "", "You're player 1. Your save and settings are used. The game restarts when your "
@@ -1970,10 +1999,10 @@ static void tab_online(void) {
         opt_end();
         return;
     }
-    opt_shown_next();
-    opt_action("Status", in.status, in.host ? "You're player 1." : "You're player 2.");
+    opt_value_shown_next();
+    opt_action("Status", L(in.status), in.host ? "You're player 1." : "You're player 2.");
     if (in.phase == NET_LOOKUP || in.phase == NET_CODE) {
-        opt_shown_next();
+        opt_value_shown_next();
         opt_action("Your code", in.code[0] ? in.code : "...",
                    "Send it to your friend (a message, a chat). It holds your internet address: share it with friends only.");
         if (!in.code[0]) opt_disable_next();
@@ -1981,7 +2010,6 @@ static void tab_online(void) {
         if (opt_action("Copy your code", "", "Copies your code, to paste in a message to your friend.")) SDL_SetClipboardText(in.code);
         if (in.strict_router) {
             opt_warn_next();
-            opt_shown_next();
             opt_action("Router", "Strict", "Your router may not let your friend's game in. If connecting fails, try another "
                        "network, or a virtual network app both of you run.");
         }
@@ -2002,21 +2030,20 @@ static void tab_online(void) {
         }
         if (why[0]) {
             opt_warn_next();
-            opt_shown_next();
-            opt_action("Code", why, "Check the code and try again.");
+            opt_value_shown_next();
+            opt_action("Code", L(why), "Check the code and try again.");
         }
     }
     if (in.phase == NET_PLAYING) {
         char ping[32], delay[32];
         snprintf(ping, sizeof ping, in.ping_ms < 0 ? "-" : "%d ms", in.ping_ms);
         snprintf(delay, sizeof delay, "%d %s", in.delay, L("frames"));
-        opt_shown_next();
+        opt_value_shown_next();
         opt_action("Ping", ping, "How long a message takes to your friend's game and back.");
-        opt_shown_next();
+        opt_value_shown_next();
         opt_action("Input delay", delay, "Both games use each controller this many frames after it's pressed, so neither "
                    "waits for the other.");
         if (in.out_of_sync) opt_warn_next();
-        opt_shown_next();
         opt_action("Games", in.out_of_sync ? "Out of sync" : "In sync",
                    in.out_of_sync ? "Your games no longer match. Leave and connect again." : "Both games are the same.");
     }
@@ -2055,7 +2082,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float), int o
     int keep_tab = g_tab;  // (one page alone: the Settings window's tab stays as it was)
     if (only != -1000) tabs[ntabs++] = {names[only], only, true}, g_tab = only;
     else
-        for (int i : order) tabs[ntabs++] = {names[i], i, (in_game || (i != 5 && i != 14)) && !(i == 5 && net_menu_locked())};
+        for (int i : order) if (i != 12 || REC_AVAILABLE) tabs[ntabs++] = {names[i], i, (in_game || (i != 5 && i != 14)) && !(i == 5 && net_menu_locked())};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
     if (!tabs[cur].on) cur = 0;
@@ -2514,9 +2541,9 @@ static void perf_overlay(float scale) {
     char fps_n[16], head[96];
     snprintf(fps_n, sizeof fps_n, "%.0f", shown);
     // the frame's work against the target's time (user 2026-11-12, as Metal HUD: "8 / 16.7 ms" has room to spare; the
-    // frame's own time sits at the target while it keeps up): 60's, or 30's at Dynamic resolution's FPS target 30; under
-    // Frame Generation the game's own frame rate before it
-    float target = settings_fps_target() == FPS_TARGET_30 ? 33.3f : 16.7f;
+    // frame's own time sits at the target while it keeps up): 60's; under Frame Generation the game's own frame
+    // rate before it
+    float target = 16.7f;
     if (g_settings.frame_interp && ph.fps > 0 && shown > ph.fps * 1.3)
         snprintf(head, sizeof head, L("%.0f game, %.1f / %.1f ms"), ph.fps, ph.work_ms, target);
     else snprintf(head, sizeof head, "%.1f / %.1f ms", ph.work_ms, target);

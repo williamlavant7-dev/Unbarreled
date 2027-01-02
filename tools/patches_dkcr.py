@@ -25,7 +25,7 @@ def _camera_aspect(gen, a):
     # (the camera's flags, written right after the aspect: strb [xN, #off+0x32], strh [xN, #off+0x20])
     assert (b & 0xffffffe0) == 0x39000000 | ((off + 0x32) << 10) | (n << 5), hex(b)
     assert (h & 0xffffffe0) == 0x79000000 | (((off + 0x20) // 2) << 10) | (n << 5), hex(h)
-    return (f'{{ extern float rt_dkcr_aspect(float); uint32_t u = (uint32_t)VS32({t}); float f; memcpy(&f, &u, 4); '
+    return (f'{{ extern float rt_dkcr_aspect(float); uint32_t u = (uint32_t)c->v[{t}]; float f; memcpy(&f, &u, 4); '
             f'f = rt_dkcr_aspect(f); memcpy(&u, &f, 4); c->v[{t}] = u; ST32(c->x[{n}] + {off:#x}ull, u); }}'
             f'  /* {a:#x}: str s{t}, [x{n}, #{off:#x}] (camera aspect) */')
 
@@ -52,7 +52,27 @@ def _projection_aspect_hi(gen, a):
     return f'/* {a:#x}: movk w{w & 31}, #0x3fe3, lsl #16 (the aspect: loaded whole by the mov before) */'
 
 
+# mrSphereTester measures how far something is outside the picture, with a fixed 16:9: an enemy appears (Creature.
+# UpdateDespawn) when it comes near that edge, which on a wider picture is in plain sight. Its horizontal half angle
+# (sinf of it is worked out from s8 further on) and that angle's tangent get the picture's width; the vertical ones stay.
+SPHERE_TESTER_SITES = [A.SPHERE_TESTER_SITES_0, A.SPHERE_TESTER_SITES_1, A.SPHERE_TESTER_SITES_2, A.SPHERE_TESTER_SITES_3]
+
+
+def _sphere_tester(gen, a):
+    w = struct.unpack_from('<9I', gen.nso.image, a - gen.base - 16)
+    n = (w[4] >> 5) & 31
+    # mov w8, #0x3fe38e39 (two words); fmov s1, w8; fdiv s1, s0, s1; stp s0, s1, [xN, #0x10]; fmov s0, s1
+    assert w[:4] == (0x5291c728, 0x72a7fc68, 0x1e270101, 0x1e211801) and w[4] == 0x2d020400 | (n << 5) \
+        and w[5] == 0x1e204020, [hex(x) for x in w]
+    return (f'{{ extern float rt_dkcr_aspect(float); float k = rt_dkcr_aspect(16.0f / 9.0f) / (16.0f / 9.0f), t, v; '
+            f'uint32_t u = (uint32_t)c->v[0]; memcpy(&t, &u, 4); '
+            f'if (k > 1.001f) {{ t *= k; v = __builtin_atanf(t); memcpy(&u, &v, 4); c->v[8] = u; memcpy(&u, &t, 4); }} '
+            f'ST32(c->x[{n}] + 0x10ull, u); ST32(c->x[{n}] + 0x14ull, (uint32_t)c->v[1]); }}'
+            f'  /* {a:#x}: stp s0, s1, [x{n}, #0x10] (the picture\'s width) */')
+
+
 PATCHES = {a: _camera_aspect for a in CAMERA_ASPECT_SITES}
+PATCHES.update((a, _sphere_tester) for a in SPHERE_TESTER_SITES)
 for _a in PROJECTION_ASPECT_SITES:
     PATCHES[_a] = _projection_aspect
     PATCHES[_a + 4] = _projection_aspect_hi
@@ -70,6 +90,13 @@ HOOKS = {
                          'rotation step made a unit quaternion (runtime/hle/hooks.c)'),
     A.BARREL_GRAB_SITE: ((0x97fffafa, 0x97fffb0a), (), 'bl BarrelCannon.GrabPlayer (1.1.0, 1.0.0): '
                          'BarrelCannon.CheckForPlayerGrab, skipped for Rambi carrying DK (runtime/hle/cheats.c)'),
+    A.TIE_WIPE_START_SITE: ((0xd001fd76, 0x900171f6), (), 'adrp x22 (1.1.0, 1.0.0): UnityCDKTieWipeAdapter.StartAnimation after '
+                            'Play, the wipe\'s first frame drawn at its start (runtime/hle/hooks.c)'),
+    A.CREATURE_APPEAR_SITE: ((0xb00232b7, 0xb001a5d7), (), 'adrp x23 (1.1.0, 1.0.0): Creature.UpdateDespawn, one that '
+                             'is not there yet, on a wide picture (runtime/hle/wide_picture.c)'),
+    A.TIE_WIPE_PLACE_SITE: ((0xaa1f03e1, 0xf9400ec8), (), 'mov x1, xzr (1.1.0), ldr x8, [x22, #0x18] (1.0.0): '
+                            'UnityCDKTieWipeAdapter.UpdateTransition, the tie\'s place on a wide picture '
+                            '(runtime/hle/hooks.c)'),
 }
 
 
@@ -210,3 +237,49 @@ def _anim_interval_start(gen, a):
 
 
 PATCHES[A.ANIM_INTERVAL_START_SITE] = _anim_interval_start
+
+
+# A player's physics step (dk3ds.PhysicsHelper.Update) first moves by the speed times the frame step, then adds
+# gravity and forces to the speed. That puts the path a bit higher the longer the step: after t seconds of a pull a it
+# is a * t * step / 2 above the true arc. The game's jumps and barrel shots are set for the 60 Hz step, so at 120 every
+# arc came out a * t / 240 lower: 0.24 a second under gravity. 3-1's barrel from the far background shoots Donkey Kong
+# at a barrel in front for about 1.2 s; at 120 he passed it that much lower, missed it and fell (issue #69). Each move
+# now uses the speed less the frame's pull times half the difference between a 60 Hz step and this one, which puts
+# the path on the 60 Hz one at any rate. At 60 the move is the game's own.
+#
+# The z move's word tells the version: 1.1.0 added impulses to the helper (m_force at 0x38, this in x19, the move
+# to s2), 1.0.0 has none (m_force at 0x20, this in x20, the move to s1). s8 holds the gravity in both.
+PHYS_LAYOUTS = {0x1e210842: (19, 0x38, 2), 0x1e210841: (20, 0x20, 1)}  # fmul s2, s2, s1 / fmul s1, s2, s1
+PHYS_SLACK = ('extern int rt_frame_hz(void); float k = dt * ((float)rt_frame_hz() / 60.0f - 1.0f) * 0.5f; ')
+
+
+def _phys_layout(gen):
+    w = struct.unpack_from('<I', gen.nso.image, A.PHYS_MOVE_Z_SITE - gen.base)[0]
+    assert w in PHYS_LAYOUTS, hex(w)
+    return PHYS_LAYOUTS[w]
+
+
+def _phys_move_xy(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == 0x0f819000, hex(w)  # fmul v0.2s, v0.2s, v1.s[0]: x and y speed times the frame step (s8 gravity)
+    this, force, _ = _phys_layout(gen)
+    return ('{ uint32_t u = (uint32_t)c->v[1], ux = (uint32_t)c->v[0], uy = (uint32_t)(c->v[0] >> 32), '
+            f'ug = (uint32_t)c->v[8], fx = LD32(c->x[{this}] + {force:#x}), fy = LD32(c->x[{this}] + {force + 4:#x}); '
+            'float dt, x, y, g, ax, ay; memcpy(&dt, &u, 4); memcpy(&x, &ux, 4); memcpy(&y, &uy, 4); '
+            'memcpy(&g, &ug, 4); memcpy(&ax, &fx, 4); memcpy(&ay, &fy, 4); ' + PHYS_SLACK +
+            'if (k != 0.0f) x -= ax * k, y -= (g + ay) * k; x *= dt; y *= dt; memcpy(&ux, &x, 4); memcpy(&uy, &y, 4); '
+            'c->v[0] = (__uint128_t)(((uint64_t)uy << 32) | ux); }'
+            f'  /* {a:#x}: fmul v0.2s, v0.2s, v1.s[0] (the x and y move, as with a 60 Hz step) */')
+
+
+def _phys_move_z(gen, a):
+    this, force, dst = _phys_layout(gen)  # (asserts this site's word)
+    return ('{ uint32_t u = (uint32_t)c->v[1], uz = (uint32_t)c->v[2], '
+            f'fz = LD32(c->x[{this}] + {force + 8:#x}); float dt, z, az; '
+            'memcpy(&dt, &u, 4); memcpy(&z, &uz, 4); memcpy(&az, &fz, 4); ' + PHYS_SLACK +
+            f'if (k != 0.0f) z -= az * k; z *= dt; memcpy(&uz, &z, 4); c->v[{dst}] = uz; }}'
+            f'  /* {a:#x}: {"fmul s2, s2, s1" if dst == 2 else "fmul s1, s2, s1"} (the z move, as with a 60 Hz step) */')
+
+
+PATCHES[A.PHYS_MOVE_XY_SITE] = _phys_move_xy
+PATCHES[A.PHYS_MOVE_Z_SITE] = _phys_move_z

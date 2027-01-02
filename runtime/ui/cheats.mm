@@ -33,6 +33,8 @@ extern "C" bool cheats_draw(float scale, bool in_game) {
         restart = opt_action("Restart game to apply", "",
                              "Rambi is added to the levels as the game starts. Progress since your last save is lost.");
     }
+    opt_toggle("Super Kong look", &g_settings.cheat_super, false,
+               "DK and Diddy are silver like Super Kong, from the next level. Only the look changes.");
     static const int speeds[] = {50, 75, 100, 150, 200};
     static const char *const speed_names[] = {"50%", "75%", "100%", "150%", "200%"};
     int speed = 2;

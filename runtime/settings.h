@@ -37,7 +37,7 @@ extern const char *const g_language_endonyms[N_LANGUAGES];  // each in its own l
 
 
 enum { AUDIO_OUT_STEREO, AUDIO_OUT_51, N_AUDIO_OUTS };
-enum { REC_SIZE_WINDOW, REC_SIZE_720, REC_SIZE_1080, REC_SIZE_1440, REC_SIZE_2160, N_REC_SIZES };
+enum { REC_SIZE_WINDOW, REC_SIZE_720, REC_SIZE_1080, REC_SIZE_1440, REC_SIZE_2160, REC_SIZE_4320, N_REC_SIZES };
 enum { REC_CODEC_H264, REC_CODEC_HEVC, REC_CODEC_AV1, N_REC_CODECS };
 enum { REC_ENC_AUTO, REC_ENC_NVENC, REC_ENC_AMF, REC_ENC_MF, N_REC_ENCS };
 enum { REC_RC_CQ, REC_RC_VBR, REC_RC_CBR, N_REC_RCS };
@@ -88,7 +88,7 @@ typedef struct {
     int fsr_sharpness;   // FSR 1's sharpen (RCAS), percent: 0 none, 100 the most (fsr_rcas_con)
     int ao_quality;      // AO_*: the resolution of the game's ambient occlusion
     int shadow_quality;  // SHADOW_*: the resolution of the game's shadow map
-    int fps_target;      // FPS_TARGET_*: the frame rate Dynamic resolution holds
+    int fps_target;      // FPS_TARGET_*: always 60 in the game (30 is slow motion there); 30 only in tools/test_dynres.c
     int dyn_min;         // Dynamic resolution's lowest render height in lines: 360, 540 or 720
     float volume;        // master volume, 1 = 100%
     int audio_out;       // AUDIO_OUT_*: speaker layout of the game's sound (runtime/services/audio.c)
@@ -96,12 +96,14 @@ typedef struct {
     bool movie_audio;
     bool audio_low_latency;  // smaller audio buffers: the game's (services/fs.c data_patch), the device's and the queue (services/audio.c)
     char mods_off[2048]; // mod folders turned off in the Mods tab, "|" between them (services/fs.c mods_find)
+    bool all_shaders;    // Prepare all shaders: every program in the game files, not only the recorded ones (shader_prep.c)
     bool frame_interp;   // Frame Generation: extra images between the game's frames (runtime/nvn/interp.c)
     bool metal_hud;      // macOS: Apple's Metal Performance HUD over the game (runtime/nvn/metal.m metal_hud_apply)
     int show_fps;        // FPS_*: the frame rate counter's corner (FPS_OFF: none)
     int fps_corner;      // FPS_* (not off): the corner Show FPS goes back to when turned on (the menu's Position row)
     bool fps_advanced;   // Show advanced information: the frame rate counter as a developer overlay (menu.mm perf_overlay)
     bool hide_hud;       // the game's HUD in a level drawn invisible (runtime/hle/hud.c)
+    bool blue_letters;   // Mirror Mode's KONG letters with blue tiles (runtime/nvn/texpatch.c)
     int input_display;   // FPS_*: the input display's corner (FPS_OFF: none; runtime/ui/input_display.mm)
     int input_corner;    // FPS_* (not off): the corner Input display goes back to when turned on
     bool input_display_rec;  // the input display in F12's videos too
@@ -138,6 +140,7 @@ typedef struct {
     bool cheat_levels;      // every world and level on the world map, and the paths to them, open whenever it's there
     bool cheat_rambi;       // DK rides Rambi from the start of every level and he comes back after a hit (the levels
                             // get him as the game starts: runtime/hle/rambi_levels.c)
+    bool cheat_super;       // DK and Diddy wear Super Kong's silver skin (the Super Guide's skin, given as a player is made)
     int cheat_speed;        // game speed, percent of normal (Unity's time scale)
     // touch screens (runtime/ui/mobile/touch_controls.mm)
     int touch_mode;      // 0 Auto (while no controller is connected), 1 Always, 2 Off

@@ -19,6 +19,7 @@ void vk_shaders_init(void) {  // (compilers are per thread: check shaderc works 
     if (!c) FATAL("shaderc_compiler_initialize failed\n");
     shaderc_compiler_release(c);
     pack_start();  // (the SPIR-V cache read through while the game boots)
+    vk_store_start();
 }
 
 static shaderc_shader_kind kind_of(int stage) {
@@ -257,6 +258,7 @@ static bool opt_stage(int stage) {
     return getenv("LARECOMP_VK_OPT") || (on && stage != STAGE_VERTEX);
 }
 
+__thread VkStoreGroup *vk_to_store;
 uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t *nwords) {
     bool opt = opt_stage(stage);
     uint64_t h = src_hash(src, stage) ^ (opt ? 0x9e3779b97f4a7c15ull : 0);
@@ -264,6 +266,8 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     if (nocache < 0) nocache = getenv("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
     uint32_t *out = nocache ? NULL : cache_load(h, nwords);
     if (out) return out;
+    size_t nb;
+    if (!nocache && (out = vk_store_get(h, &nb))) { *nwords = nb / 4; return out; }
     static __thread shaderc_compiler_t comp;
     if (!comp) comp = shaderc_compiler_initialize();
     shaderc_compile_options_t o = shaderc_compile_options_initialize();
@@ -281,7 +285,7 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
         memcpy(out, shaderc_result_get_bytes(r), n);
         *nwords = n / 4;
         if (stage == STAGE_VERTEX) out = no_contraction(out, nwords);
-        if (!nocache) cache_store(h, out, *nwords);
+        if (!nocache) vk_to_store ? vk_store_put(h, out, *nwords * 4) : cache_store(h, out, *nwords);
     }
     shaderc_result_release(r);
     return out;

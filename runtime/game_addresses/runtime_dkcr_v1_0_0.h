@@ -149,6 +149,10 @@ GA_ADDR(CLOUD_SET_CAMERA_AS_OVERLAY,      0x70028d4510)
 GA_ADDR(CLOUD_IS_OVERLAY,                 0x90)
 GA_ADDR(CLOUD_ACTIVE_CAMERA,              0x98)
 GA_ADDR(BEHAVIOUR_IS_ACTIVE_AND_ENABLED,  0x70040d0ce0)
+// DKCR: Controller Selection's Details page title (runtime/hle/hooks.c): LocalizationTarget's SetLocalizationKey (a text
+// set from the game's texts, called through its vtable) and SetNonTranslationText (one set as it is); TMP_Text.m_text
+GA_ADDR(LOC_SET_KEY,                      0x70027b5270)
+GA_ADDR(LOC_SET_PLAIN_TEXT,               0x70027b7750)
 // DKCR: the HUD in a level (runtime/hle/hud.c): see runtime_dkcr.h
 GA_ADDR(HUD_UPDATE,                       0x70029856a0)
 GA_ADDR(HUD_ON_PAUSE,                     0x7002985970)
@@ -183,6 +187,72 @@ GA_ADDR(SCRIPT_OBJECT_MESSAGE,            0x700274cdd0)
 GA_ADDR(PLAYER_FORCE_DISMOUNT,            0x7002429990)
 GA_ADDR(PLAYER_GET_MASTER,                0x70023be570)
 GA_ADDR(CONTROLLER_GRAB_HELD,             0x5c)
+// DKCR: Super Kong look: see runtime_dkcr.h
+GA_ADDR(LEVEL_ALT_SKIN,                   0x700272dcb0)
+GA_ADDR(MAP_ALT_SKIN,                     0x70026f3320)
+GA_ADDR(LEVEL_GAME_TYPE,                  0x700272de80)
+GA_ADDR(HUD_HEAD_FN,                      0x70027a1c60)
+GA_ADDR(HUD_HEAD_FN_END,                  0x70027a1ef0)
+GA_ADDR(HUD_PARTNER_FN,                   0)
+GA_ADDR(HUD_PARTNER_FN_END,               0)
+GA_ADDR(HUD_PARTNER_DIXIE_FN,             0)  // (SetForDixie, after SetForDiddy)
+GA_ADDR(HINT_HEAD_FN,                     0x70027c2ae0)
+GA_ADDR(HINT_HEAD_FN_END,                 0x70027c2e00)
+// a scene's load, its coroutine (runtime/hle/load_ahead.c): SceneLoader.LoadSceneWithTieWipeTransition's MoveNext
+GA_ADDR(LOAD_SCENE_MOVE_NEXT,             0x7001f874f0)
+// the DK tie wipe's first frame (runtime/hle/hooks.c): UnityEngine.Time.get_deltaTime, Animancer
+// AnimancerState.set_TimeD
+GA_ADDR(TIME_DELTA,                       0x70040e69f0)
+// Unity's clock while recording (runtime/hle/hooks.c clock_update): its TimeManager's update (once a frame, called
+// through its vtable), in the TimeManager the unscaled time so far and the origin it's counted from (doubles, in seconds),
+// and the engine's own UnityEngine.Time::set_captureDeltaTime
+GA_ADDR(TIME_UPDATE,                      0x700087fe28)
+GA_ADDR(TIME_UNSCALED,                    0x70)
+GA_ADDR(TIME_ORIGIN,                      0xe8)
+GA_ADDR(TIME_RATIONAL,                    0)
+GA_ADDR(TIME_SET_CAPTURE_DELTA,           0x700168b880)
+GA_ADDR(ANIMANCER_SET_TIME,               0x7001caa600)
+// ... its path on a wide picture: Animancer AnimancerComponent.Evaluate, UnityEngine Component.get_transform,
+// Transform.get_position and set_position
+GA_ADDR(ANIMANCER_EVALUATE,               0x7001c97490)
+GA_ADDR(COMPONENT_GET_TRANSFORM,          0x70040d23d0)
+GA_ADDR(TRANSFORM_GET_POSITION,           0x70040ea970)
+GA_ADDR(TRANSFORM_SET_POSITION,           0x70040eaa70)
+// ... and the rest that reaches the sides of a wide picture (runtime/hle/wide_picture.c): UnityEngine.UI
+// Image.OnPopulateMesh (called through its vtable), Transform.get_/set_localPosition and localScale
+GA_ADDR(IMAGE_POPULATE_MESH,              0x70041f8a70)
+GA_ADDR(RAW_IMAGE_POPULATE_MESH,          0x7004440c00)
+GA_ADDR(TRANSFORM_GET_LOCAL_POSITION,     0x70040eab60)
+GA_ADDR(TRANSFORM_SET_LOCAL_POSITION,     0x70040eac60)
+GA_ADDR(TRANSFORM_GET_LOCAL_SCALE,        0x70040eba50)
+GA_ADDR(TRANSFORM_SET_LOCAL_SCALE,        0x70040ebb50)
+// ... the world map's sea: where its points are in the player's sharedassets3.assets (a place in the file)
+GA_ADDR(SEA_POINTS,                       0x121718)
+GA_ADDR(GLOBALS_SPHERE_TESTER,            0xd70)  // Globals.g_sphere_tester
+GA_ADDR(CREATURE_SCREEN_DISTANCES,        0x70020325f0)  // Creature.GetDespawnFrustumDistances(out, out)
+GA_ADDR(MODEL_PRE_DRAW,                   0x70026a35e0)  // ModelComponent.PreDraw(dt, sphere tester, camera)
+GA_ADDR(ANIMATION_PRE_DRAW,               0x7002698320)  // AnimationComponent.PreDraw(the same)
+GA_ADDR(DRAWABLES_PRE_DRAW,               0x70026a0eb0)  // DrawableSystem.ISPD_PreDraw(dt)
+GA_ADDR(OBJECT_INSTANTIATE,               0x70040e1410)  // Object.Instantiate(original)
+GA_ADDR(TRANSFORM_SET_PARENT,             0x70040ebf10)  // SetParent(parent, worldPositionStays)
+GA_ADDR(TRANSFORM_SET_LOCAL_ROTATION,     0x70040eb3c0)
+GA_ADDR(TRANSFORM_GET_CHILD,              0x70040edb20)
+GA_ADDR(TRANSFORM_CHILD_COUNT,            0x70040ed590)
+GA_ADDR(RENDERER_GET_BOUNDS,              0x70040a2540)
+GA_ADDR(RENDERER_GET_ENABLED,             0x70040a2e10)
+GA_ADDR(RENDERER_GET_MATERIAL,            0x70040a3ba0)  // get_sharedMaterial
+GA_ADDR(RENDERER_GET_MATERIALS,           0x70040a3c90)  // get_sharedMaterials
+GA_ADDR(RENDERER_SET_MATERIALS,           0x70040a3d00)  // set_sharedMaterials
+GA_ADDR(RENDERER_IN_STATIC_BATCH,         0x70040a3620)  // Renderer.get_isPartOfStaticBatch
+GA_ADDR(GAME_OBJECT_GET_TRANSFORM,        0x70040d8460)
+GA_ADDR(GAME_OBJECT_SET_ACTIVE,           0x70040d85c0)
+GA_ADDR(GLOBALS_WORLD_TRANS,              0xaf0)
+GA_ADDR(LOADING_MODELS,                   0x68)
+GA_ADDR(LOADING_MODEL_COUNT,              2)
+GA_ADDR(MODEL_SET_SKIN,                   0x7002835900)
+GA_ADDR(MODEL_CURRENT_SKIN,               0x204)
+GA_ADDR(DEATH_SCREEN_CLASS_SLOT,          0x700538b788)
+GA_ADDR(DEATH_SCREEN_MODELS,              0x40)
 GA_ADDR(LEVEL_MAIN_LAYERS,                96)
 GA_ADDR(RAMBI_MODEL_SILHO_COLOR,          1012)
 // DKCR: Unity's AudioManager in Data/globalgamemanagers: see runtime_dkcr.h

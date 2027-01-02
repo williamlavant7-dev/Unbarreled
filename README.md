@@ -7,13 +7,13 @@
 > your right; you can simply ignore this project. As with anything on the internet, you run it at your own discretion.
 
 **Unbarreled** is a static recompilation of *Donkey Kong Country Returns HD* (Nintendo Switch, 2025) into a native
-Windows application. The game's code is translated ahead of time into native code, built on your own machine from
+application for Windows, macOS and Linux. The game's code is translated ahead of time into native code, built on your own machine from
 your own game files, and runs with its graphics on Vulkan.
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 > [!NOTE]
-> **Windows only for now.** The title screen, the world map and the levels play at 60 fps.
+> **Windows is the most tested.** The macOS (Apple silicon) and Linux versions are new in v1.0.7 and have had far less testing.
 
 ## Playing
 
@@ -27,6 +27,9 @@ your own game files, and runs with its graphics on Vulkan.
 Or play it from [RecompLauncher](https://recomplauncher.com): pick your game files on Unbarreled's page, and it sets
 up and builds everything for you.
 
+On a Mac or on Linux, download the `.dmg` or the `.AppImage` instead. The first start asks for the folder with your
+`exefs` and `romfs`, then builds the game code from them. More: [docs/linux.md](docs/linux.md).
+
 ## What works
 
 - Boots to the title screen, the world map and the levels; plays at 60 fps on a modern PC, or 120 fps (Settings > Video > Frame rate).
@@ -37,14 +40,14 @@ up and builds everything for you.
   codes; no router setup. Both of you need the same Unbarreled and game version 1.1.0.
 - Motion controls (Settings > Controls): shake a controller with motion sensors (DualSense, DualShock 4, Switch Pro
   Controller, Joy-Con) to roll and ground pound, as with Joy-Con on Switch.
-- Wide and ultrawide screens (21:9, 32:9): the view widens, the HUD stays in the middle.
+- Wide and ultrawide screens (21:9, 32:9): the view widens, the scenery goes on to the edges, the HUD stays in the middle.
 - Mods: put game data mods in the `mods` folder and turn them on and off in Settings > Mods.
 - Cheats in the in-game menu: invincibility, infinite lives, banana coins, Cranky items and crash guard, Diddy any
-  time, Always Rambi, game speed, all extras, all levels, Mirror Mode and the Rare Orbs.
+  time, Always Rambi, Super Kong look, game speed, all extras, all levels, Mirror Mode and the Rare Orbs.
 - Graphics options: resolution, AMD FSR 1 (Ultra Quality to Performance, with a sharpness setting), texture filtering
   (up to 16x), VSync, HDR, the screen to play on, and more.
 - Video recording: **F12** starts and stops it, **Shift+F12** pauses it. Every frame goes in, with sound and
-  without the menu. If your PC can't keep up, the game slows down while recording, and the video still plays
+  without the menu, up to 8K. If your PC can't keep up, the game slows down while recording, and the video still plays
   smoothly. Videos go to the `recordings` folder. Settings > Recording has the size, codec (H.264, H.265, AV1),
   encoder (NVIDIA, AMD or Windows' own), quality, HDR, file type (MP4, MKV, MOV or PNG pictures), sound, folder,
   file name and splitting options.
@@ -53,8 +56,12 @@ up and builds everything for you.
 
 Known issues:
 - Some objects can pop in for a moment the first time a level starts, while its shaders are prepared. It gets better
-  the more you play: prepared shaders are kept in the `cache` folder.
-- Only Windows is tested. The macOS, Linux, Android and iOS code is still here but untested.
+  the more you play: prepared shaders are kept in the `cache` folder. Settings > Video > Prepare all shaders builds
+  them all before the game starts (Windows and Linux).
+- At 32:9, a few levels' backgrounds still end before the edge for a moment, mostly in opening shots.
+- Linux: F12 recordings are PNG pictures only.
+- Mac: no HDR or Prepare all shaders yet. Videos go to Movies > Unbarreled, as H.264 or H.265.
+- The Android and iOS code is still here but untested.
 
 ## System requirements
 
@@ -66,6 +73,7 @@ Known issues:
 | Memory | 8 GB | 16 GB |
 | Storage | 20 GB free: your game files take 13 to 15 GB | The same, on an SSD |
 
+- macOS: a Mac with Apple silicon (M1 or newer). Linux: x86-64, glibc 2.35 or newer.
 - The GPU needs Vulkan 1.3 (NVIDIA, AMD or Intel, with a current driver).
 - The CPU needs SSE4.2 (Intel 2008 / AMD 2011 or newer). On a CPU without AVX2 (older than Intel Haswell / AMD Zen)
   the game code is built for that CPU and runs a little slower.
@@ -221,6 +229,7 @@ Release builds include these components; their source code for the exact version
 | python-lz4 (game code generator; includes LZ4) | 4.4.5 | BSD 3-clause; LZ4: BSD 2-clause | https://pypi.org/project/lz4/4.4.5/ |
 | FFmpeg (LGPL configuration, linked dynamically) | 9.0.2 | LGPL 2.1+ | https://ffmpeg.org/releases/ |
 | SDL 3 | 3.4.18 (macOS, Windows; iOS, static, with `tools/patches/SDL3-3.4.18-ios27-orientation.patch`), 3.4.16 (Linux, Android) | zlib | https://github.com/libsdl-org/SDL/releases/tag/release-3.4.18, https://github.com/libsdl-org/SDL/releases/tag/release-3.4.16 |
+| zlib (Windows: linked in) | 1.4 | zlib | https://zlib.net |
 | shaderc (Windows, Linux, Android: GLSL to SPIR-V; Linux, Android: with glslang, SPIRV-Tools inside) | 2026.4 (Windows), 2026.3 (Linux, Android) | Apache 2.0 | https://github.com/google/shaderc |
 | libiconv (Windows: used by SDL 3) | 1.19 | LGPL 2.1+ | https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.tar.gz |
 | GCC runtime: libgcc, libstdc++ (Windows) | 16.2.0 | GPL 3.0 with the GCC Runtime Library Exception | https://gcc.gnu.org/ |

@@ -149,6 +149,7 @@ void opt_section(const char *title) {
 static bool g_value_shown;  // (the next row's value is already in the menus' language: a number put in L(fmt), a name)
 static bool g_label_shown;  // (opt_shown_next: the label too)
 void opt_shown_next(void) { g_value_shown = g_label_shown = true; }
+void opt_value_shown_next(void) { g_value_shown = true; }
 static float g_value_x, g_value_cy;
 void opt_last_value_pos(float *x, float *cy) { *x = g_value_x, *cy = g_value_cy; }
 static int row(const char *label, const std::string &value_en, bool changed, const char *desc_en, bool upper = true,

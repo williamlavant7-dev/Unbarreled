@@ -932,6 +932,30 @@ void rec_CmdSetVertexInputEXT(VkCommandBuffer cb, uint32_t nb, const VkVertexInp
     ENQ_END();
 }
 
+#ifdef VK_EXT_extended_dynamic_state3
+// (VK_EXT_extended_dynamic_state3, exec.c set_blend: the three calls together, their arrays in the arguments)
+CMD_ARGS(CmdSetBlendState, uint32_t n; VkBool32 enable[8]; VkColorBlendEquationEXT eq[8]; VkColorComponentFlags mask[8];)
+static void CmdSetBlendState_run(const void *p) {
+    const CmdSetBlendStateArgs *a = p;
+    g_vk.set_blend_enable(a->cb, 0, a->n, a->enable);
+    g_vk.set_blend_equation(a->cb, 0, a->n, a->eq);
+    g_vk.set_write_mask(a->cb, 0, a->n, a->mask);
+}
+void rec_CmdSetBlendState(VkCommandBuffer cb, uint32_t n, const VkBool32 *enable, const VkColorBlendEquationEXT *eq,
+                          const VkColorComponentFlags *mask) {
+    CmdSetBlendStateArgs now = {.cb = cb, .n = n};
+    memcpy(now.enable, enable, n * sizeof *enable);
+    memcpy(now.eq, eq, n * sizeof *eq);
+    memcpy(now.mask, mask, n * sizeof *mask);
+    if (on <= 0) { CmdSetBlendState_run(&now); return; }
+    ENQ_T0();
+    CmdSetBlendStateArgs *a = push(CmdSetBlendState_run, sizeof *a, 0);
+    *a = now;
+    commit();
+    ENQ_END();
+}
+#endif
+
 CMD_ARGS(CmdClearAttachments, uint32_t na, nr;)  // then VkClearAttachment[na], VkClearRect[nr]
 static void CmdClearAttachments_run(const void *p) {
     const CmdClearAttachmentsArgs *a = p;

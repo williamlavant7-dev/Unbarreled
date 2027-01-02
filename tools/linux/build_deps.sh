@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/linux/build_deps.sh <x86_64|aarch64> (inside the build container, tools/linux/appimage.sh): what the AppImage
 # links against and ships, from pinned sources into build/linux/<arch>/deps - SDL3, an LGPL-only FFmpeg with just what
-# the game's movies need (the configuration of tools/build_deps_windows.sh), shaderc (GLSL -> SPIR-V; Ubuntu 22.04 has
+# the game's movies and the recorder need (as tools/build_deps_windows.sh, but no GPU video encoder yet: PNG pictures only), shaderc (GLSL -> SPIR-V; Ubuntu 22.04 has
 # none), and the headers: Vulkan (newer than 22.04's), Vulkan Memory Allocator. aarch64 is cross-compiled against
 # the arm64 image's root filesystem in $SYSROOT. Each part is skipped when its output exists (delete deps/ to redo).
 set -euo pipefail
@@ -83,9 +83,10 @@ if [ ! -f "$P/lib/libavcodec.so" ]; then
     (cd "$W/ffmpeg" && ./configure --prefix="$P" "${FF_CROSS[@]}" --arch="$ARCH" --target-os=linux \
         --enable-shared --disable-static --enable-pic \
         --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
-        --disable-swresample --disable-everything \
-        --enable-protocol=file --enable-demuxer=matroska,mov \
+        --disable-everything --enable-swresample \
+        --enable-protocol=file --enable-demuxer=matroska,mov --enable-muxer=mp4,mov,matroska,wav \
         --enable-decoder=vp9,vp8,vorbis,opus,h264,aac --enable-parser=vp9,vp8,vorbis,opus,h264,aac \
+        --enable-encoder=aac,opus,flac,pcm_s16le,png --enable-zlib \
         && make -j"$JOBS" && make install)
 fi
 # (the library's own license and configure line: avcodec_license(), avcodec_configuration(); its .pc file has neither)

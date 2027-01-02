@@ -11,6 +11,7 @@
 //   LARECOMP_REC_DIR=<dir>  where recordings go (default: the recordings folder next to the exe)
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -20,8 +21,8 @@
 #include "../settings.h"
 
 #define REC_RATE 48000          // the recording's sound: 48 kHz stereo (the game's own output)
-#define REC_QFRAMES 6           // video frames waiting for the encoder before the game waits for it
-#define REC_ITEMS 64            // frames and repeats waiting (in order of index)
+#define REC_QFRAMES 6           // video frames waiting for the encoder before the game waits for it (past 4K: half, 133 MB each)
+#define REC_ITEMS 1024          // frames and repeats waiting (in order of index): 4 s of repeats at 240 fps
 #define REC_AUDIO (REC_RATE * 4)  // the sound waiting, in sample frames
 #define REC_LEAD 3              // frames of sound allowed ahead of the frames captured
 #define REC_STALL_NS 1000000000ull
@@ -43,6 +44,8 @@ static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
 static struct { uint64_t idx; uint8_t *data; bool used; } items[REC_ITEMS];  // data NULL: the previous frame again
 static uint8_t *bufs[REC_QFRAMES];
 static bool buf_busy[REC_QFRAMES];
+static int nbufs = REC_QFRAMES;
+static bool leaving;                      // (the program closing)
 static int16_t *audio;                    // ring, stereo
 static uint64_t a_in, a_out;              // sample frames handed in / written (a_in: the recording's sound position)
 static bool stopping;
@@ -78,10 +81,36 @@ void rec_stats(RecStats *st) {
     st->mbps = st->running ? (sec > 1 ? (double)st->bytes * 8 / sec / 1e6 : 0) : last_mbps;
 }
 void rec_toggle(void) {
-    if (!rec_available()) { LOG("[rec] video recording isn't available on this platform\n"); return; }
+    if (!REC_AVAILABLE) { LOG("[rec] video recording isn't available on this platform\n"); return; }
     bool on = !atomic_load(&want);
     atomic_store(&want, on);
     LOG("[rec] %s\n", on ? "start asked" : "stop asked");
+}
+//   LARECOMP_REC_AT=<start>,<stop>  (tests) toggle the recording at those game frames, as F12 does
+//   LARECOMP_REC_PAUSE_AT=<a>,<b>   (tests) pause and resume it at those game frames, as Shift+F12 does
+void rec_test_frame(void) {
+    static long at[2] = {-1, -1}, pause_at[2];
+    static uint64_t frame;
+    if (at[0] < 0) {
+        const char *e = getenv("LARECOMP_REC_AT");
+        at[0] = at[1] = 0;
+        if (e) sscanf(e, "%ld,%ld", &at[0], &at[1]);
+        if ((e = getenv("LARECOMP_REC_PAUSE_AT"))) sscanf(e, "%ld,%ld", &pause_at[0], &pause_at[1]);
+    }
+    frame++;
+    if ((at[0] && (long)frame == at[0]) || (at[1] && (long)frame == at[1])) rec_toggle();
+    if ((pause_at[0] && (long)frame == pause_at[0]) || (pause_at[1] && (long)frame == pause_at[1])) rec_pause_toggle();
+}
+// The height chosen in Settings > Recording (Window: the picture's size as it is), within 4K (8K with that chosen) and even
+bool rec_picture_size(double pw, double ph, uint32_t *w, uint32_t *h) {
+    static const double heights[N_REC_SIZES] = {0, 720, 1080, 1440, 2160, 4320};
+    int rs = g_settings.rec_size >= 0 && g_settings.rec_size < N_REC_SIZES ? g_settings.rec_size : REC_SIZE_WINDOW;
+    double s = heights[rs] > 0 && ph > 0 ? heights[rs] / ph : 1, most = rs == REC_SIZE_4320 ? 2 : 1;
+    pw *= s, ph *= s, s = 1;
+    if (pw > 3840 * most) s = 3840 * most / pw;
+    if (ph * s > 2160 * most) s = 2160 * most / ph;
+    *w = (uint32_t)(pw * s) & ~1u, *h = (uint32_t)(ph * s) & ~1u;
+    return *w >= 16 && *h >= 16;
 }
 // Before a frame is captured: the sound the frames before it go with has come in. The game's sound plays to the sound
 // device's clock and its frames to the vsync timer's, and those drift apart (a test run without a device, timed by
@@ -111,9 +140,13 @@ uint64_t rec_next_frame(void) {
     return i;
 }
 
-static bool item_add(uint64_t idx, uint8_t *data) {  // (lock held) false: no room
+// (lock held) false: no room. A repeat leaves REC_QFRAMES places: frames captured before it can still be on their way
+// (capture.c / capture.m CAP_SLOTS), and the encoder takes them in order. With the list filled by repeats in a
+// long stall, the frame it was waiting for had no place, and the game and the encoder waited for each other for good.
+static bool item_add(uint64_t idx, uint8_t *data) {
+    int left = data ? 0 : REC_QFRAMES;
     for (int i = 0; i < REC_ITEMS; i++)
-        if (!items[i].used) { items[i].idx = idx, items[i].data = data, items[i].used = true; return true; }
+        if (!items[i].used && left-- <= 0) { items[i].idx = idx, items[i].data = data, items[i].used = true; return true; }
     return false;
 }
 
@@ -122,7 +155,7 @@ void rec_frame(uint64_t index, const void *pixels, uint32_t stride) {
     int b = -1;
     for (;;) {  // (the game waits here while the encoder is behind: that's what keeps every frame)
         if (!atomic_load(&running)) { pthread_mutex_unlock(&lock); return; }
-        for (int i = 0; i < REC_QFRAMES && b < 0; i++) if (!buf_busy[i]) b = i;
+        for (int i = 0; i < nbufs && b < 0; i++) if (!buf_busy[i]) b = i;
         if (b >= 0) break;
         pthread_cond_wait(&cond, &lock);
     }
@@ -196,8 +229,8 @@ void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate) {
 
 // ------------------------------------------------------------------ the encoder (FFmpeg)
 // The video goes to the GPU's encoder: NVIDIA's NVENC or AMD's AMF directly (their own rate controls and presets), or
-// Windows' Media Foundation (any GPU's, Intel's too). Auto takes the first of those that opens for the codec. The
-// frames are converted to NV12 (BT.709, limited range) here, the sound from the game's 48 kHz s16 to what the sound
+// Windows' Media Foundation (any GPU's, Intel's too). Auto takes the first of those that opens for the codec. A Mac has
+// one, Apple's VideoToolbox. The frames are converted to NV12 (BT.709, limited range) here, the sound from the game's 48 kHz s16 to what the sound
 // encoder takes.
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -207,14 +240,11 @@ void rec_audio(const int16_t *s, uint32_t frames, uint32_t ch, uint32_t rate) {
 #include <libavutil/opt.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
-#include <stdio.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <sys/stat.h>
 #endif
-
-bool rec_available(void) { return true; }
 
 static char rec_path[1024];
 static int open_result;  // 0 opening, 1 open, -1 failed
@@ -248,12 +278,30 @@ static const char *const fmt_ext[N_REC_FMTS] = {"mp4", "mkv", "mov", "png"};
 static const enum AVCodecID vcodec_ids[N_REC_CODECS] = {AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1};
 static const enum AVCodecID acodec_ids[N_REC_ACODECS] = {AV_CODEC_ID_AAC, AV_CODEC_ID_OPUS, AV_CODEC_ID_FLAC, AV_CODEC_ID_PCM_S16LE};
 static const char *const acodec_names[N_REC_ACODECS] = {"aac", "opus", "flac", "pcm_s16le"};
+#ifdef __APPLE__
+#define N_VENC 1
+#define THIS_PC "this Mac"
+static const char *const venc_names[N_REC_CODECS][N_VENC] = {{"h264_videotoolbox"}, {"hevc_videotoolbox"}, {""}};
+static const char *const venc_titles[N_VENC] = {"Apple VideoToolbox"};
+#else
+#define N_VENC 3
+#define THIS_PC "this PC"
 // [codec][NVENC, AMF, Media Foundation]
-static const char *const venc_names[N_REC_CODECS][3] = {{"h264_nvenc", "h264_amf", "h264_mf"},
+static const char *const venc_names[N_REC_CODECS][N_VENC] = {{"h264_nvenc", "h264_amf", "h264_mf"},
                                                         {"hevc_nvenc", "hevc_amf", "hevc_mf"},
                                                         {"av1_nvenc", "av1_amf", "av1_mf"}};
-static const char *const venc_titles[3] = {"NVIDIA NVENC", "AMD AMF", "Media Foundation"};
+static const char *const venc_titles[N_VENC] = {"NVIDIA NVENC", "AMD AMF", "Media Foundation"};
+#endif
 static const char *const codec_titles[N_REC_CODECS] = {"H.264", "HEVC", "AV1"};
+// The codec the video gets: the chosen one, but no GPU's H.264 encoder goes past 4096 pixels a side.
+static bool big(void) { return vw > 4096 || vh > 4096; }
+static int rec_codec_used(void) {
+    int c = g_settings.rec_codec < 0 || g_settings.rec_codec >= N_REC_CODECS ? 0 : g_settings.rec_codec;
+#ifdef __APPLE__
+    if (c == REC_CODEC_AV1) c = REC_CODEC_HEVC;  // (no Mac encodes AV1: a settings file from elsewhere)
+#endif
+    return c == REC_CODEC_H264 && big() ? REC_CODEC_HEVC : c;
+}
 static const char *const acodec_titles[N_REC_ACODECS] = {"AAC", "Opus", "FLAC", "PCM"};
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -283,6 +331,7 @@ static bool open_video(int which, int codec) {
     int rc = clampi(g_settings.rec_rc, 0, N_REC_RCS - 1), cq = clampi(g_settings.rec_cq, 1, 51);
     int preset = clampi(g_settings.rec_preset, 0, N_REC_PRESETS - 1);
     int64_t bps = g_settings.rec_mbps > 0 ? (int64_t)g_settings.rec_mbps * 1000000 : (int64_t)((double)vw * vh * rec_hz * 0.25);
+    if (g_settings.rec_mbps <= 0 && bps > REC_AUTO_MBPS_MAX * 1000000ll) bps = REC_AUTO_MBPS_MAX * 1000000ll;
     if (rc != REC_RC_CQ) {
         vc->bit_rate = bps;
         vc->rc_max_rate = rc == REC_RC_CBR ? bps : bps * 3 / 2;
@@ -291,6 +340,16 @@ static bool open_video(int which, int codec) {
     AVDictionary *o = NULL;
     char v[16];
     if (hdr_nits[0] && codec == REC_CODEC_HEVC) av_dict_set(&o, "profile", "main10", 0);
+#ifdef __APPLE__
+    (void)v, (void)preset;
+    if (rc == REC_RC_CQ) {  // VideoToolbox's quality goes 0..100, higher better (CQ 1 -> 100, 51 -> 1), Apple chips only
+        vc->flags |= AV_CODEC_FLAG_QSCALE;
+        vc->global_quality = clampi(100 - (cq - 1) * 2, 1, 100) * FF_QP2LAMBDA;
+    } else if (rc == REC_RC_CBR) {
+        av_dict_set(&o, "constant_bit_rate", "1", 0);
+        vc->rc_max_rate = 0, vc->rc_buffer_size = 0;  // (a limit of its own: not both)
+    }
+#else
     if (which == 0) {  // NVENC: presets p1 (fastest) .. p7 (best); CQ is its VBR with a target quality and no bitrate
         static const char *const p[N_REC_PRESETS] = {"p1", "p3", "p4", "p6", "p7"};
         av_dict_set(&o, "preset", p[preset], 0);
@@ -300,6 +359,12 @@ static bool open_video(int which, int codec) {
             snprintf(v, sizeof v, "%d", cq);
             av_dict_set(&o, "cq", v, 0);
             vc->bit_rate = 0;
+            // Without a peak of its own the driver holds it to what the picture size's lowest level allows, whatever the
+            // quality level: 8K at 60 fps came out at 97 Mbit/s with CQ 20 and CQ 10 alike (167 and 519 with this;
+            // RTX 3060). 1.5 bits a pixel, and the 800 Mbit/s the encoders stop at.
+            int64_t peak = (int64_t)((double)vw * vh * rec_hz * 1.5);
+            vc->rc_max_rate = peak < 800000000ll ? peak : 800000000ll;
+            vc->rc_buffer_size = (int)(vc->rc_max_rate * 2);
         }
     } else if (which == 1) {  // AMF: speed / balanced / quality; CQ as constant QP (AV1's QP runs 0..255)
         static const char *const q[N_REC_PRESETS] = {"speed", "speed", "balanced", "quality", "quality"};
@@ -316,6 +381,7 @@ static bool open_video(int which, int codec) {
             av_dict_set(&o, "quality", v, 0);
         }
     }
+#endif
     int r = avcodec_open2(vc, c, &o);
     av_dict_free(&o);
     if (r < 0) {
@@ -386,7 +452,7 @@ static void write_packets(AVCodecContext *ctx, AVStream *st) {
 }
 
 static bool rec_open(void) {
-    int format = clampi(g_settings.rec_format, 0, N_REC_FMTS - 1), codec = clampi(g_settings.rec_codec, 0, N_REC_CODECS - 1);
+    int format = clampi(g_settings.rec_format, 0, N_REC_FMTS - 1), codec = rec_codec_used();
     last_error[0] = enc_used[0] = 0;
     if (!rec_combo_ok(format, codec, g_settings.rec_acodec, g_settings.rec_audio)) {
         snprintf(last_error, sizeof last_error, "That file type can't hold %s%s%s", codec_titles[codec],
@@ -409,13 +475,18 @@ static bool rec_open(void) {
         snprintf(enc_used, sizeof enc_used, "PNG pictures");
     }
     if ((!seq || with_audio) && (avformat_alloc_output_context2(&oc, NULL, fmt_names[format], rec_path) < 0 || !oc)) return false;
+#ifdef __APPLE__
+    int enc = REC_ENC_AUTO;  // (only one)
+#else
     int enc = clampi(g_settings.rec_encoder, 0, N_REC_ENCS - 1);
+#endif
     bool ok = seq;
-    for (int i = 0; i < (hdr_nits[0] ? 2 : 3) && !ok; i++)  // (HDR: FFmpeg's Media Foundation encoders take no 10-bit)
+    for (int i = 0; i < (hdr_nits[0] && N_VENC > 2 ? 2 : N_VENC) && !ok; i++)  // (HDR: FFmpeg's Media Foundation encoders take no 10-bit)
         if (enc == REC_ENC_AUTO || enc == i + 1) ok = open_video(i, codec);
     if (!ok) {
         if (hdr_nits[0] && enc == REC_ENC_MF) snprintf(last_error, sizeof last_error, "HDR needs the NVIDIA or AMD encoder");
-        else snprintf(last_error, sizeof last_error, "No %s%s encoder works on this PC%s", codec_titles[codec], hdr_nits[0] ? " HDR" : "",
+        else if (big()) snprintf(last_error, sizeof last_error, N_VENC == 1 ? "This Mac can't record %s%s at 8K" : "This graphics card can't record %s%s at 8K", codec_titles[codec], hdr_nits[0] ? " HDR" : "");
+        else snprintf(last_error, sizeof last_error, "No %s%s encoder works on " THIS_PC "%s", codec_titles[codec], hdr_nits[0] ? " HDR" : "",
                       enc == REC_ENC_AUTO ? "" : " with that encoder");
         return false;
     }
@@ -424,6 +495,10 @@ static bool rec_open(void) {
         avcodec_parameters_from_context(vst->codecpar, vc);
         vst->time_base = vc->time_base;
         vst->avg_frame_rate = vc->framerate;
+#ifdef __APPLE__
+        // (QuickTime and the Finder play HEVC only under this tag; FFmpeg writes hev1)
+        if (codec == REC_CODEC_HEVC && format != REC_FMT_MKV) vst->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+#endif
         if (hdr_nits[0]) {  // the display the video was made for (BT.2020, D65, the peak) and its light levels: players
             // and YouTube read them from the file
             size_t sz;
@@ -460,9 +535,15 @@ static bool rec_open(void) {
     pkt = av_packet_alloc();
     if (!pkt) return false;
     if (vf) return true;  // (a new part: the picture goes on)
-    sws = sws_getContext((int)vw, (int)vh, hdr_nits[0] ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA, (int)vw, (int)vh, vc->pix_fmt,
-                         SWS_BILINEAR, NULL, NULL, NULL);
+    sws = sws_alloc_context();
     if (!sws) return false;
+    av_opt_set_int(sws, "srcw", vw, 0), av_opt_set_int(sws, "srch", vh, 0);
+    av_opt_set_int(sws, "dstw", vw, 0), av_opt_set_int(sws, "dsth", vh, 0);
+    av_opt_set_int(sws, "src_format", hdr_nits[0] ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA, 0);
+    av_opt_set_int(sws, "dst_format", vc->pix_fmt, 0);
+    av_opt_set_int(sws, "sws_flags", SWS_BILINEAR, 0);
+    if (big()) av_opt_set_int(sws, "threads", 4, 0);  // (one thread takes longer than a 60 fps frame over an 8K picture)
+    if (sws_init_context(sws, NULL, NULL) < 0) return false;
     // RGB (full range) to BT.709 (HDR: BT.2020) limited range, as the stream says
     int cs = hdr_nits[0] ? SWS_CS_BT2020 : SWS_CS_ITU709;
     if (!seq) sws_setColorspaceDetails(sws, sws_getCoefficients(cs), 1, sws_getCoefficients(cs), 0, 0, 1 << 16, 1 << 16);
@@ -493,12 +574,25 @@ static void rec_close(void) {
     av_frame_free(&vf);
 }
 
+static void keep_buffer(void *opaque, uint8_t *data) { (void)opaque, (void)data; }  // (bufs: ours)
+
 static bool rec_write_video(uint64_t i, const uint8_t *data) {
     if (data) {
         if (av_frame_make_writable(vf) < 0) return false;
-        const uint8_t *src[1] = {data};
-        int stride[1] = {(int)(vw * bpp)};
-        sws_scale(sws, src, stride, 0, (int)vh, vf->data, vf->linesize);
+        if (big()) {  // (its threads work on whole frames only)
+            AVFrame *in = av_frame_alloc();
+            if (!in) return false;
+            in->width = (int)vw, in->height = (int)vh, in->format = hdr_nits[0] ? AV_PIX_FMT_RGBA64LE : AV_PIX_FMT_BGRA;
+            in->data[0] = (uint8_t *)data, in->linesize[0] = (int)(vw * bpp);
+            in->buf[0] = av_buffer_create((uint8_t *)data, (size_t)vw * vh * bpp, keep_buffer, NULL, AV_BUFFER_FLAG_READONLY);
+            int r = in->buf[0] ? sws_scale_frame(sws, vf, in) : -1;
+            av_frame_free(&in);
+            if (r < 0) return false;
+        } else {
+            const uint8_t *src[1] = {data};
+            int stride[1] = {(int)(vw * bpp)};
+            sws_scale(sws, src, stride, 0, (int)vh, vf->data, vf->linesize);
+        }
         have_frame = true;
     } else if (!have_frame) return true;  // (a repeat before the first frame: nothing to show yet)
     else if (av_frame_make_writable(vf) < 0) return false;  // (a repeat: the last picture again, the encoder may hold it)
@@ -704,6 +798,7 @@ static void *enc_thread(void *arg) {
     uint64_t total = parts_bytes + finish_file() + seq_bytes;
     rec_close();
     atomic_store(&st_bytes, total);
+    if (!leaving) for (int b = 0; b < REC_QFRAMES; b++) free(bufs[b]), bufs[b] = NULL;  // (hundreds of MB from 4K on)
     if (written > (uint64_t)rec_hz) last_mbps = (double)total * 8 / ((double)written / rec_hz) / 1e6;
     // (the file's name only: the user's name is in the path, and logs are posted with issues)
     const char *shown = seq ? rec_base : rec_path;  // (pictures: the folder)
@@ -730,6 +825,11 @@ void rec_folder(char *dir, size_t cap) {
     if (slash) slash[1] = 0;
     if (!slash || !WideCharToMultiByte(CP_UTF8, 0, w, -1, dir, (int)cap - 16, NULL, NULL)) { snprintf(dir, cap, "recordings"); return; }
     strcat(dir, "recordings");
+#elif defined(__APPLE__)
+    // (the data folder is one the Finder hides: videos go where a Mac's do)
+    const char *home = getenv("HOME");
+    if (home && *home) snprintf(dir, cap, "%s/Movies/Unbarreled", home);
+    else snprintf(dir, cap, "recordings");
 #else
     snprintf(dir, cap, "recordings");
 #endif
@@ -757,7 +857,7 @@ static void make_name(char *out, size_t cap) {
         size_t skip = 0;
         if (*p == '{') {
             static const char *const keys[] = {"{date}", "{time}", "{res}", "{fps}", "{codec}"};
-            const char *vals[] = {date, tm_, res, fps, codecs[clampi(g_settings.rec_codec, 0, N_REC_CODECS - 1)]};
+            const char *vals[] = {date, tm_, res, fps, codecs[rec_codec_used()]};
             for (int k = 0; k < 5 && !put; k++)
                 if (!strncmp(p, keys[k], strlen(keys[k]))) put = vals[k], skip = strlen(keys[k]);
         }
@@ -809,8 +909,14 @@ static bool rec_make_path(void) {
 // played at all).
 static void rec_at_exit(void) {
     if (!enc_started) return;
+    leaving = true;
     rec_stop();
     pthread_join(enc, NULL), enc_started = false;
+}
+
+void rec_fail(const char *why) {
+    snprintf(last_error, sizeof last_error, "%s", why);
+    atomic_store(&error_ns, now_ns()), atomic_store(&want, false);
 }
 
 bool rec_start(uint32_t w, uint32_t h, int hz, const float *hdr) {
@@ -831,7 +937,13 @@ bool rec_start(uint32_t w, uint32_t h, int hz, const float *hdr) {
     atomic_store(&st_written, 0), atomic_store(&st_repeats, 0), atomic_store(&st_bytes, 0);
     atomic_store(&paused, false);
     limit_frames = (uint64_t)g_settings.rec_limit_min * 60 * (uint64_t)hz;
-    for (int b = 0; b < REC_QFRAMES; b++) { free(bufs[b]); bufs[b] = malloc((size_t)w * h * bpp); buf_busy[b] = false; }
+    nbufs = big() ? REC_QFRAMES / 2 : REC_QFRAMES;
+    bool room = true;
+    for (int b = 0; b < REC_QFRAMES; b++) {
+        free(bufs[b]), bufs[b] = b < nbufs ? malloc((size_t)w * h * bpp) : NULL, buf_busy[b] = false;
+        room &= b >= nbufs || bufs[b];
+    }
+    if (!room) { rec_fail("Not enough memory for that size"); return false; }
     if (!audio) audio = malloc((size_t)REC_AUDIO * 4);
     memset(items, 0, sizeof items);
     a_in = a_out = 0;

@@ -26,6 +26,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner)
 #include "i18n.h"
+#include "folder_url.h"
 #include "option_rows.h"
 #include "osk.h"
 #include "pad_nav.h"
@@ -116,7 +117,7 @@ static void save_png(id<MTLTexture> tex, const char *path) {
 // test build (a pre-release for a few players to try a fix) is test-<name>: the start screen says "Test build <name>",
 // and it previews LARECOMP_TEST_OF - the update check offers that release (or a later one) as soon as it's out, so its
 // players move to it.
-#define LARECOMP_VERSION "v1.0.6"
+#define LARECOMP_VERSION "v1.0.7"
 #define LARECOMP_TEST_OF "v0.6.0"
 // Experimental builds (.github/workflows/experimental.yml sets these): the build's time (YYYYMMDDHHMM, UTC; 0: not an
 // experimental build). They only look for a newer experimental build of their own platform, never a normal release.
@@ -1181,7 +1182,7 @@ static void draw_folder_example(float w) {
 // The game files page's example: a Finder-style window (the same on every platform) with the folder to choose -
 // "Game files", opened: exefs in it opened (its files), romfs closed. All drawn here (shapes and the page's font, sized from the font: sharp at
 // any scale), up to w wide, at the cursor; it takes its space with a Dummy.
-enum { FOLDER_EXAMPLE_ROWS = 9 };
+enum { FOLDER_EXAMPLE_ROWS = 8 };
 static float folder_example_height(void) {  // (its window, without the Dummy's gap under it)
     float fs = ImGui::GetFontSize();
     return fs * 1.45f + fs * 0.35f * 2 + FOLDER_EXAMPLE_ROWS * fs * 1.12f;
@@ -1193,7 +1194,7 @@ static void draw_folder_example(float w) {
     float rh = fs * 1.12f, bar = fs * 1.45f, pad = fs * 0.35f, r = fs * 0.45f;
     struct Item { const char *name; int depth; int kind; };  // kind: 0 file, 1 folder opened, 2 folder closed
     static const Item items[] = {{LN("Game files"), 0, 1}, {"exefs", 1, 1}, {"main", 2, 0}, {"main.npdm", 2, 0},
-                                 {"rtld", 2, 0}, {"sdk", 2, 0}, {"subsdk0", 2, 0}, {"subsdk1", 2, 0}, {"romfs", 1, 2}};
+                                 {"rtld", 2, 0}, {"sdk", 2, 0}, {"subsdk0", 2, 0}, {"romfs", 1, 2}};
     const int n = FOLDER_EXAMPLE_ROWS;
     static_assert(sizeof items / sizeof items[0] == FOLDER_EXAMPLE_ROWS, "one row per item");
     w = fminf(w, fs * 15);
@@ -1520,16 +1521,7 @@ static void reveal_folder(const std::string &dir) {
     std::string path = dir;
     bool abs = !path.empty() && (path[0] == '/' || path[0] == '\\' || (path.size() > 1 && path[1] == ':'));
     if (!abs) path = std::string(rt_data_root()) + "/" + path;
-    std::string url = "file://";
-    if (path[0] != '/') url += "/";  // (Windows: file:///C:/...)
-    for (char ch : path) {
-        if (ch == '\\') ch = '/';
-        if (ch == ' ') url += "%20";
-        else if (ch == '%') url += "%25";
-        else if (ch == '#') url += "%23";
-        else url += ch;
-    }
-    SDL_OpenURL(url.c_str());
+    SDL_OpenURL(folder_url(path).c_str());
 }
 #endif
 
@@ -2726,8 +2718,8 @@ extern "C" void launcher_run(const char *root) {
                     dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
                 };
                 // (the descriptions put together here in the menus' language: the row finds no English for them)
-                std::string src_d = L("Pick the folder with your extracted exefs and romfs from The Legend of Zelda: Link's "
-                                      "Awakening for Switch. Unbarreled doesn't include the game.");
+                std::string src_d = L("Pick the folder with your own exefs and romfs from Donkey Kong Country Returns HD. "
+                                      "Unbarreled doesn't include the game.");
                 if (!src.empty()) src_d += std::string("\n\n") + L("Chosen:") + " " + folder_shown(src.c_str());
                 // the step that's running / its result, under the rows and in the Set up row's explanation
                 const std::string &job_line = job;
@@ -3096,8 +3088,9 @@ static void test_keys(ImGuiIO &io) {
     }
 }
 
-// The question before the first build: add the update's game files? 0 still asking, 1 not now, 2 added
-static int draw_update_ask(ImVec2 ds) {
+// The question before the first build: add the update's game files? 0 still asking, 1 not now, 2 added.
+// game: the player's own game files first, on a first start without any (1: quit)
+static int draw_update_ask(ImVec2 ds, bool game) {
     static int focus;  // 0 the first button, 1 the second
     int st = add_update_state();
     if (st == ADD_UPDATE_DONE) return 2;
@@ -3106,10 +3099,13 @@ static int draw_update_ask(ImVec2 ds) {
     const PlasticTheme &pt = plastic_theme();
     fg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(0, 0, 0, 150));
     bool copying = st == ADD_UPDATE_COPYING || st == ADD_UPDATE_PICKING, failed = st == ADD_UPDATE_FAILED;
-    const char *title = st == ADD_UPDATE_COPYING ? L("Adding the update") : L("Game update");
+    const char *title = st == ADD_UPDATE_COPYING ? game ? L("Copying your game files") : L("Adding the update")
+                        : game ? L("Welcome to Unbarreled") : L("Game update");
     std::string text = failed ? L(add_update_error())
-                              : st == ADD_UPDATE_COPYING ? "" : std::string(L("Do you have the update (1.1.0)? Add its game files to play the newest version."));
-    const char *b1 = failed ? L("Try again") : L("Add update"), *b2 = copying ? L("Cancel") : L("Not now");
+                              : st == ADD_UPDATE_COPYING ? "" : std::string(game ? L("Choose the folder with your own Donkey Kong Country Returns HD game files: the one that has the exefs and romfs folders in it.")
+                                                                                                : L("Do you have the update (1.1.0)? Add its game files to play the newest version."));
+    const char *b1 = failed ? L("Try again") : game ? L("Choose folder") : L("Add update"),
+               *b2 = copying ? L("Cancel") : game ? L("Quit") : L("Not now");
     float tfs = g_font_menu->FontSize * 0.75f, sfs = g_font_small->FontSize * 0.85f;
     float pw = fminf(ds.x - 32 * sc, 1000 * sc), pad = 56 * sc, wrap = pw - 2 * pad;
     ImVec2 ts = g_font_menu->CalcTextSizeA(tfs, FLT_MAX, 0, title);
@@ -3162,7 +3158,7 @@ static int draw_update_ask(ImVec2 ds) {
         if ((h2 && click) || ok || back) add_update_cancel();
         return 0;
     }
-    if ((h1 && click) || (ok && focus == 0)) { add_update_reset(); add_update_pick(ui_window()); return 0; }
+    if ((h1 && click) || (ok && focus == 0)) { add_update_reset(); (game ? add_game_pick : add_update_pick)(ui_window()); return 0; }
     if ((h2 && click) || (ok && focus == 1) || back) { add_update_reset(); return 1; }
     return 0;
 }
@@ -3173,14 +3169,18 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
     g_build_frac = 0, g_prep_frac = -1, g_fs_result = -2;
     set_job(LN("Starting..."));
 #ifdef __APPLE__
-    // (untested platform: the build with no window of its own)
-    int cores = SDL_GetNumLogicalCPUCores();
-    GameBuildOpts o = {build_progress, cores, build_cancelled};
-    bool built = gamebuild_run(root, &o, why, why_size);
-    g_start_screen = 0;
-    return built ? 1 : -1;
-#else
+    // (an hour behind another window: App Nap would slow the build down, and an idle Mac would go to sleep)
+    id<NSObject> activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated
+                                                                          reason:@"Preparing the game"];
+#endif
     ui_window_init();
+#ifdef __APPLE__
+    CAMetalLayer *layer = (__bridge CAMetalLayer *)ui_metal_layer();
+    id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
+    id<MTLCommandQueue> queue = [dev newCommandQueue];
+#else
+    GpuDevice dev = NULL;
+#endif
     IMGUI_CHECKVERSION();
     ImGuiContext *prev_ctx = ImGui::GetCurrentContext();
     ImGuiContext *ctx = ImGui::CreateContext();
@@ -3188,17 +3188,26 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
     ImGuiIO &io = ImGui::GetIO();
     io.IniFilename = NULL;
     load_fonts();
+#ifdef __APPLE__
+    ImGui_ImplSDL3_InitForMetal(ui_window());
+    ImGui_ImplMetal_Init(dev);
+#else
     ImGui_ImplSDL3_InitForVulkan(ui_window());
     vk_imgui_backend_init();
+#endif
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, NULL, 0);  // (controllers: launcher_pad_event)
     launcher_pad_open_all();
-    load_background(NULL, "Data/StreamingAssets/movies/attract02.mp4", 18.0);  // (a jungle sunset)
+    load_background(dev, "Data/StreamingAssets/movies/attract02.mp4", 18.0);  // (a jungle sunset)
 
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     const char *shot_path = getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png";
+#ifdef __APPLE__
+    if (shot_at) layer.framebufferOnly = NO;
+#endif
     bool shot_ask = shot_at && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":update");
     // (not when resuming a build that was stopped: that was asked already)
-    bool asking = shot_ask || (add_update_wanted() && !build_cache_resumable(root));
+    const bool no_game = !game_version_of(root);  // (runtime/main.c: a first start without game files)
+    bool asking = no_game || shot_ask || (add_update_wanted() && !build_cache_resumable(root));
     pthread_t th;
     bool building = false;
     auto start_build = [&] {
@@ -3225,6 +3234,23 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
             }
         }
         if (g_fs_result != -2) break;
+#ifdef __APPLE__
+        @autoreleasepool {
+        int dw, dh;
+        SDL_GetWindowSizeInPixels(ui_window(), &dw, &dh);
+        layer.drawableSize = CGSizeMake(dw, dh);
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (!drawable) { SDL_Delay(16); continue; }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = drawable.texture;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0.04, 0.05, 0.06, 1);
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+        ImGui_ImplMetal_NewFrame(rp);
+#else
+        {
         // one frame per refresh of the display (the swapchain doesn't wait: launcher_run)
         const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(ui_window()));
         uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();
@@ -3234,6 +3260,7 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
         static const float clear_col[4] = {0.04f, 0.05f, 0.06f, 1};
         if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
         ImGui_ImplVulkan_NewFrame();
+#endif
         ImGui_ImplSDL3_NewFrame();
         test_keys(io);
         if (SDL_HasGamepad()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
@@ -3256,33 +3283,65 @@ extern "C" int launcher_first_start_build(const char *root, char *why, size_t wh
         std::string job = g_job;
         pthread_mutex_unlock(&g_lock);
         if (asking) {
-            int r = draw_update_ask(ds);
-            if (r == 1) asking = false, start_build();
+            int r = draw_update_ask(ds, no_game);
+            if (r == 1 && no_game) g_fs_result = 0;
+            else if (r == 1) asking = false, start_build();
             if (r == 2) g_fs_result = 2;
         } else {
             draw_busy_overlay(ds, job, false);
         }
         ImGui::Render();
+        static const float no_uv[4] = {0, 0, 1, 1};
+        bool shot = shot_at && ++frame == shot_at;
+#ifdef __APPLE__
+        plastic_frame_begin(dev, cb, drawable.texture, nil, no_uv, io.MousePos, ds.y / 1080.0f);
+        plastic_set_encoder(enc);
+        ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);
+        plastic_set_encoder(nil);
+        [enc endEncoding];
+        id<MTLTexture> shot_tex = nil;
+        if (shot) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:drawable.texture.pixelFormat
+                                         width:drawable.texture.width height:drawable.texture.height mipmapped:NO];
+            td.storageMode = MTLStorageModeShared;
+            shot_tex = [dev newTextureWithDescriptor:td];
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            [bl copyFromTexture:drawable.texture toTexture:shot_tex];
+            [bl endEncoding];
+        }
+        [cb presentDrawable:drawable];
+        [cb commit];
+        if (shot) {
+            [cb waitUntilCompleted];
+            save_png(shot_tex, shot_path);
+        }
+#else
         int pw, ph;
         SDL_GetWindowSizeInPixels(ui_window(), &pw, &ph);
-        static const float no_uv[4] = {0, 0, 1, 1};
         plastic_frame_begin_vk(NULL, no_uv, (float)pw, (float)ph, io.MousePos, ds.y / 1080.0f);
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
-        bool shot = shot_at && ++frame == shot_at;
         vk_frame_end(shot ? shot_path : NULL);
+#endif
         if (shot) {
             g_cancel_build = true;
             if (!building) g_fs_result = 0;
         }
+        }
     }
     if (building) pthread_join(th, NULL);
     snprintf(why, why_size, "%s", g_fs_why);
+#ifdef __APPLE__
+    ImGui_ImplMetal_Shutdown();
+#else
     vk_imgui_backend_shutdown();
+#endif
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev_ctx);
     g_bg = 0;
     g_start_screen = 0;
-    return g_fs_result;
+#ifdef __APPLE__
+    [NSProcessInfo.processInfo endActivity:activity];
 #endif
+    return g_fs_result;
 }
