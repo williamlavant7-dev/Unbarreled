@@ -21,10 +21,10 @@
     }
   ],
   "start": {
-    "program": ["unbarreled.exe"]
+    "program": ["unbarreled.exe", "Unbarreled-linux-x86_64.AppImage"]
   },
   "prepare": {
-    "program": ["unbarreled.exe"],
+    "program": ["unbarreled.exe", "Unbarreled-linux-x86_64.AppImage"],
     "args": ["--prepare", "--game={input:game}", "--update={input:update}"],
     "label": "Building the game code from your game files (30 to 60 minutes, once)",
     "done": ["{data}/prepare.done"],
@@ -69,13 +69,14 @@
   ],
   "folders": {
     "game": [{ "path": "{data}" }],
-    "logs": [{ "path": "{install}" }],
+    "logs": [{ "path": "{install}", "if": "{install}/unbarreled.exe" }, { "path": "{data}" }],
     "mods": [{ "path": "{data}/mods" }]
   },
   "actions": [
     { "id": "mods", "label": "Open Mods Folder", "open": "mods" }
   ],
   "system": {
-    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } }
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
+    "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.3" } }
   }
 }
