@@ -52,6 +52,7 @@ cp -R "$L/helper/dkcrgen" build/zig "$APPDIR/usr/bin/"
 mkdir "$APPDIR/usr/bin/gamelib-src"
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
    "$APPDIR/usr/bin/gamelib-src/"
+cp recomplauncher.json "$APPDIR/"  # (RecompLauncher sets the game up from it: at the top of the AppImage)
 cp tools/linux/AppRun "$APPDIR/" && chmod +x "$APPDIR/AppRun"
 cp tools/linux/unbarreled.desktop "$APPDIR/"
 cp docs/icon/icon_1024.png "$APPDIR/unbarreled.png" && ln -sf unbarreled.png "$APPDIR/.DirIcon"
